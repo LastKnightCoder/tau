@@ -247,6 +247,44 @@ it.each(["Node", "WASM"])(
     ).toBe(true);
   }
 );
+it("插件评分回执在排期投影重建后仍可撤销，撤销结果可同步", async () => {
+  const left = await open("plugin-review");
+  const db = managedReplicaDatabase(left);
+  const material = await question("question");
+  db.transaction(() => {
+    const deck = FlashcardTable.createDeck(db, { name: "deck" });
+    FlashcardTable.createFlashcard(db, {
+      deckId: deck.id,
+      type: "qa",
+      ...material,
+      data: { answer: "a" },
+    });
+  })();
+  const right = await open("plugin-peer", left.checkpoint());
+  const before = state(left);
+  const [card] = FlashcardTable.listPluginCards(db, {});
+  const review = db.transaction(() =>
+    FlashcardTable.submitReview(db, {
+      cardId: card.id,
+      deckId: card.deckId,
+      rating: "normal",
+      expectedRevision: card.reviewRevision,
+    })
+  )();
+  if (!review) throw new Error("review absent");
+  await exchange(left, right);
+  expect(state(right)).toEqual(state(left));
+  expect(FlashcardTable.listPluginCards(db, {})[0].reviewRevision).toEqual(review.reviewRevision);
+  const restored = db.transaction(() =>
+    FlashcardTable.undoReview(db, { ...review.undo, expectedRevision: review.reviewRevision })
+  )();
+  await exchange(left, right);
+  expect(state(right)).toEqual(before);
+  expect(FlashcardTable.listPluginCards(db, {})[0].reviewRevision).toEqual(
+    restored?.card.reviewRevision
+  );
+});
+
 it("撤销只移除本人最近一次评分，另一端评分到达后旧撤销凭据不能覆盖合并排期", async () => {
   const left = await open("a"),
     right = await open("b", left.checkpoint());

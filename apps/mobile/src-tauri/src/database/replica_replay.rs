@@ -1,6 +1,6 @@
 //! 已落盘、单一来源且按顺序应用的发布历史，可逐事务证明与现有物化结果相同。
 //! 工作库仅保存活跃身份与尚未到达最终值的行；不在这里裁决冲突或改写业务行。
-use super::{capture_registration, pending, CaptureScope};
+use super::{capture::layout, capture_registration, pending, CaptureScope};
 use crate::database::{
     main_connection::MainConnection,
     replica_commit, replica_json, replica_reference_storage,
@@ -45,7 +45,7 @@ struct Start {
 
 pub(crate) struct Session {
     replay: rows::Replay,
-    _rewind: Option<storage::RewindFile>,
+    window: Option<layout::Window>,
     start: Start,
     path: PathBuf,
     _lock: fs::File,
@@ -72,7 +72,7 @@ impl Session {
             Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(sql)?;
         reader.execute_batch("PRAGMA query_only=ON; PRAGMA cache_size=-2048; PRAGMA mmap_size=0; PRAGMA temp_store=FILE").map_err(sql)?;
         let boundary = pending::read(&reader)?.ok_or(STALE)?;
-        boundary.check(&scope.configuration)?;
+        boundary.check_writer(&scope.configuration)?;
         let c = &scope.configuration;
         let baseline: Value = serde_json::from_str(include_str!(
             "../../../../../packages/db-schema/schema/replication-baseline.json"
@@ -87,7 +87,8 @@ impl Session {
             || start.build.len() > 256
             || start.build.is_empty()
             || !(-840..=840).contains(&start.zone)
-            || boundary.through != 0
+            || boundary.profile() != c.profile_hash
+            || boundary.has_originals(&reader)?
             || !replica_reference_storage::completed(&reader)?
         {
             return Err(FALLBACK.into());
@@ -187,7 +188,19 @@ impl Session {
         }
         compiled["definition"] = definition;
         start.profile = compiled;
-        let (reader, rewind) = storage::original(reader, scope, file)?;
+        let window = match boundary.layout.as_deref() {
+            Some(writer) => Some(
+                layout::replay_window(
+                    &reader,
+                    writer,
+                    c,
+                    prior["revision"].as_i64().ok_or(FALLBACK)?,
+                )?
+                .ok_or(FALLBACK)?,
+            ),
+            None => None,
+        };
+        let reader = storage::original(reader, scope, file, window.as_ref(), &start.profile)?;
         let eligible:bool=reader.query_row("SELECT
      NOT EXISTS(SELECT 1 FROM replica_capture_batches)
      AND NOT EXISTS(SELECT 1 FROM replica_capture_parts)
@@ -223,7 +236,7 @@ impl Session {
         }
         let (revision,total,sequence,clock):(i64,i64,i64,i64)=reader.query_row(
        "SELECT revision,(SELECT count(*) FROM replica_events),next_sequence,lamport FROM replica_state
-        WHERE id='main' AND source_id=? AND epoch=? AND actor_id=? AND profile_hash=? AND materialized=CAST('replica-rows-v3' AS BLOB)",
+        WHERE id='main' AND source_id=? AND epoch=? AND actor_id=? AND profile_hash=? AND materialized IN (CAST('replica-rows-v3' AS BLOB), CAST('replica-rows-v3-archive-v1' AS BLOB))",
        params![c.source_id,c.epoch,c.actor,c.profile_hash],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(sql)?;
         if total < 1 || total != sequence || clock != total {
             return Err(FALLBACK.into());
@@ -269,7 +282,7 @@ impl Session {
         let replay = rows::Replay::new(reader, work, basis, dictionary, target, scope, key)?;
         Ok(Self {
             replay,
-            _rewind: rewind,
+            window,
             start,
             path,
             _lock: lock,
@@ -321,7 +334,7 @@ impl Session {
         db: &Connection,
         scope: &CaptureScope,
         stamp: &str,
-    ) -> Result<(CaptureScope, String, receipt::UpgradeProof), String> {
+    ) -> Result<Option<(CaptureScope, String, receipt::UpgradeProof)>, String> {
         let previous = &scope.configuration;
         let mut next = scope.clone();
         next.configuration.profile_hash = self.start.profile["hash"]
@@ -333,25 +346,45 @@ impl Session {
             .map_err(|_| INVALID)?;
         let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)
             .map_err(sql)?;
-        super::ready(&tx, scope)?;
+        let boundary = pending::read(&tx)?.ok_or(STALE)?;
+        if self.window.is_some() {
+            super::ready_for_window(&tx, scope)?;
+        } else {
+            super::ready(&tx, scope)?;
+        }
         pending::check_stamp(&tx, stamp, true)?;
         if tx.execute("UPDATE replica_state SET profile_hash=?,revision=? WHERE id='main' AND profile_hash=? AND revision=?",
         params![next.configuration.profile_hash,revision,previous.profile_hash,self.revision]).map_err(sql)?!=1{return Err(STALE.into())}
         super::capture::validate(&tx, &next.configuration).map_err(sql)?;
+        super::migrator::set_meta(&tx, "replica:profile-path", &path)?;
+        if let Some(window) = &self.window {
+            // 这里只核准切换规则，队列仍由捕获规划器按旧水位逐笔确认。
+            if pending::install_window(&tx, window, &next.configuration, &self.start.profile)? {
+                return Err(STALE.into());
+            }
+            capture_registration::remember_upgrade_profile(
+                &tx,
+                previous,
+                &next.configuration,
+                &self.start.profile,
+            )?;
+            tx.commit().map_err(sql)?;
+            return Ok(None);
+        }
         tx.execute(
             "UPDATE replica_capture_state SET configuration=? WHERE id='main'",
             [serde_json::to_string(&next.configuration).map_err(|_| INVALID)?],
         )
         .map_err(sql)?;
-        super::migrator::set_meta(&tx, "replica:profile-path", &path)?;
         capture_registration::remember_profile(&tx, &next.configuration, &self.start.profile)?;
         pending::finish(&tx, previous, &next.configuration)?;
         tx.commit().map_err(sql)?;
-        Ok((
+        boundary.cleanup(db);
+        Ok(Some((
             next,
             replica_commit::token(db)?,
             receipt::UpgradeProof::complete(revision, self.start.zone),
-        ))
+        )))
     }
 }
 
@@ -383,7 +416,7 @@ pub(crate) fn run<D: Deref<Target = MainConnection>>(
         let state = slot.take().ok_or(STALE)?;
         let path = state.path.clone();
         let active = acquire()?;
-        installed = Some(state.install(&active, scope, stamp)?);
+        installed = state.install(&active, scope, stamp)?;
         drop(active);
         drop(state.replay);
         remove(&path);

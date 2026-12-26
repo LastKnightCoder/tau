@@ -3,6 +3,18 @@ import type { ReplicationStatus } from "./transport";
 export const replicaDeviceRetired =
   "REPLICA_DEVICE_RETIRED: 此设备已被移除，请重新配对。未同步的修改已保留在本机。";
 
+const unregisteredCode = "REPLICA_ARCHIVE_DEVICE_UNREGISTERED";
+export const replicaDeviceUnregistered =
+  unregisteredCode +
+  ": 同步服务无法确认这台设备，已停止同步。本机资料仍可编辑。请先另存未同步的修改，再用其他正常同步设备上的配对码下载一份新资料库。";
+export function isReplicaDeviceUnregistered(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : error;
+  return (
+    typeof message === "string" &&
+    (message === unregisteredCode || message.includes(unregisteredCode + ":"))
+  );
+}
+
 export type ReplicaSyncTrigger =
   | "manual"
   | "poll"

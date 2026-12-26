@@ -205,6 +205,7 @@ export const pluginOperationCodec: ReplicaValueCodec = {
           row
         );
       },
+      untrackedRestoreTables: [...Object.values(tables), "calendar_event_records", "plugin_links"],
       restoresSql(before, after) {
         if (
           before.restored_time?.kind !== "null" ||

@@ -18,7 +18,12 @@ import { OpeningPages } from "./commit-pages";
 import { nativeCommand } from "./native-connection";
 import { ReplicaDriver, appendReplicaEvents, pendingReplicaPages } from "./driver";
 import { backupDesktopRollup } from "./rollup-snapshot";
-import { hasWideReplicaField, runActivationWorker } from "./activation-worker";
+import {
+  hasWideReplicaField,
+  replicaWorkerHeap,
+  runActivationWorker,
+  type InstallationNotice,
+} from "./activation-worker";
 import { replicaMemoryAvailable, replicaPlanningBusy } from "./planning-load";
 
 // 只接管工作线程生成的私有事实镜像，避免把整份资料库从线程消息复制回主进程。
@@ -217,12 +222,22 @@ export function desktopBackgroundPlan(
   signal: AbortSignal,
   reportVerification?: (
     value: import("@tau/database-replication/progress").ReplicaSyncProgress | undefined
-  ) => void
+  ) => void,
+  localReplay?: { read(): Promise<string | undefined> }
 ): NonNullable<ReplicaStoreOptions["backgroundPlan"]> {
-  return async (source, verified, progress, request) => {
+  return async function plan(source, verified, progress, request, retryStamp?: string) {
     const started = Date.now();
     const { db } = source.driver;
-    const appendStamp = request?.appendRevision === undefined ? undefined : source.driver.stamp();
+    const frozenStamp = retryStamp ?? source.driver.stamp();
+    const append = request?.appendRevision !== undefined;
+    const recheck = append || request?.windowRevision !== undefined;
+    const localFirst = !!source.prepareTransfer;
+    // 完整规划同时持有历史地址、裁决和引用，即使每个字段都很小也可能超过常规堆。
+    const oldGenerationMb = localFirst
+      ? retryStamp !== undefined || !append || hasWideReplicaField(db)
+        ? replicaWorkerHeap.large
+        : replicaWorkerHeap.standard
+      : undefined;
     const eventSchema =
       request?.beforeInstall && request.workerMirror && !request.maintenance
         ? replicaEventSchema(db)
@@ -242,8 +257,19 @@ export function desktopBackgroundPlan(
           stamp: string;
           events: number;
           mode: ReplicaBackgroundPlan["mode"];
+          reordered: boolean;
         }
       | undefined;
+    let cached: string | undefined;
+    let installing = false;
+    let staged: InstallationNotice | undefined;
+    const takeCommitted = () => {
+      if (!staged || !Atomics.load(staged.committed, 0)) return;
+      const { change } = staged;
+      staged = undefined;
+      request?.committed?.(change);
+      return change;
+    };
     const snapshot = await backupDesktopRollup(source, check);
     const mirrorFile = request?.workerMirror ? undefined : snapshot.file + ".facts";
     const workerStart = Date.now();
@@ -254,14 +280,26 @@ export function desktopBackgroundPlan(
       durationMs: workerStart - started,
     });
     try {
-      if (appendStamp !== undefined && source.driver.stamp() !== appendStamp)
+      if ((recheck || retryStamp !== undefined) && source.driver.stamp() !== frozenStamp)
         throw new Error("REPLICA_PLAN_STALE");
+      if (
+        localReplay &&
+        source.protocolEpoch < 2 &&
+        !request?.maintenance &&
+        !recheck &&
+        retryStamp === undefined &&
+        db.prepare("SELECT 1 FROM replica_publications LIMIT 1").get()
+      )
+        cached = await localReplay.read().catch(() => undefined);
+      check();
       const result = await runActivationWorker(
         {
           kind: "plan",
-          localFirst: !!source.prepareTransfer,
-          wide: !!source.prepareTransfer && hasWideReplicaField(db),
+          localReplay: cached,
+          localFirst,
+          oldGenerationMb,
           appendRevision: request?.appendRevision,
+          windowRevision: request?.windowRevision,
           file: snapshot.file,
           mirrorFile,
           verified,
@@ -277,26 +315,34 @@ export function desktopBackgroundPlan(
         source.diagnostics,
         undefined,
         {
+          installationNotice(notice) {
+            staged = notice;
+          },
           installation(step) {
-            if (step.phase === "committed") request?.committed?.(step.notice);
+            installing = true;
             check();
             if (!target || !request?.beforeInstall || replicaEventSchema(db) !== target.eventSchema)
               throw new Error("REPLICA_PLAN_STALE");
             if (step.phase === "before") request.beforeInstall();
             else if (step.phase === "events") appendReplicaEvents(db, step.rows);
-            else
+            else {
+              const installed = takeCommitted();
+              if (!installed) throw new Error("REPLICA_PLAN_INVALID");
               receipt = {
-                installed: step.notice,
+                installed,
                 stamp: source.driver.stamp(),
                 events: step.events,
                 mode: step.mode,
+                reordered: step.reordered,
               };
+            }
           },
         }
       );
       source.diagnostics.emit("plan", "summary", {
         role: "candidate",
         step: "plan-worker",
+        oldGenerationMb,
         durationMs: Date.now() - workerStart,
       });
       check();
@@ -320,8 +366,41 @@ export function desktopBackgroundPlan(
       };
     } catch (error) {
       await snapshot.close();
+      if (error instanceof Error && "code" in error && error.code === "ERR_WORKER_OUT_OF_MEMORY") {
+        source.diagnostics.emit(
+          "plan",
+          installing ? "unconfirmed" : "stop",
+          {
+            role: "candidate",
+            step: "plan-worker",
+            oldGenerationMb,
+            count: retryStamp === undefined ? 1 : 2,
+            durationMs: Date.now() - workerStart,
+          },
+          error
+        );
+        // 安装握手后可能已提交。只有去掉缓存或升档能改变结果时才重建一次私有副本。
+        if (
+          !installing &&
+          retryStamp === undefined &&
+          (cached || oldGenerationMb === replicaWorkerHeap.standard)
+        ) {
+          check();
+          signal.throwIfAborted();
+          if (db.open && !db.inTransaction && source.driver.stamp() === frozenStamp) {
+            source.diagnostics.emit("plan", "start", {
+              role: "source",
+              step: "retry-scheduled",
+              trigger: "retry",
+            });
+            return plan(source, verified, progress, request, frozenStamp);
+          }
+        }
+      }
       throw error;
     } finally {
+      // 线程退出时若最终确认丢失，仍须交付已提交的变化，不接续其核验水位。
+      takeCommitted();
       report?.(undefined);
     }
   };

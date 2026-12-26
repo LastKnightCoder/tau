@@ -4,6 +4,7 @@ import {
   encodeReplicaCheckpoint,
   readObject,
   replicaVectorCovers,
+  referenceKey,
   sqlValue,
   type LogicalRow,
   type ReplicationProfile,
@@ -87,7 +88,7 @@ async function materials(
   }
   return output;
 }
-function* metadata(db: Database.Database): Generator<RollupItem> {
+function* metadata(db: Database.Database, clock?: bigint): Generator<RollupItem> {
   for (const table of REPLICA_ROLLUP_METADATA) {
     const columns = db.prepare(`PRAGMA table_info(${quoteIdentifier(table)})`).all() as {
       name: string;
@@ -99,9 +100,19 @@ function* metadata(db: Database.Database): Generator<RollupItem> {
       .map(column => column.name);
     if (!keys.length) throw new Error("REPLICA_ROLLUP_INVALID: 协议材料缺少持久主键");
     const order = keys.map(quoteIdentifier).join(",");
-    const first = db.prepare(`SELECT * FROM ${quoteIdentifier(table)} ORDER BY ${order} LIMIT 1`);
+    const tail =
+      clock === undefined || table === "replica_schema_versions"
+        ? ""
+        : table === "replica_events"
+          ? `lamport>${clock}`
+          : table === "replica_publications"
+            ? `EXISTS(SELECT 1 FROM replica_publication_members m JOIN replica_events e ON e.id=m.event_id WHERE m.publication_id=replica_publications.id AND e.lamport>${clock})`
+            : `EXISTS(SELECT 1 FROM replica_events e WHERE e.id=${quoteIdentifier(table)}.event_id AND e.lamport>${clock})`;
+    const first = db.prepare(
+      `SELECT * FROM ${quoteIdentifier(table)} ${tail ? "WHERE " + tail : ""} ORDER BY ${order} LIMIT 1`
+    );
     const next = db.prepare(
-      `SELECT * FROM ${quoteIdentifier(table)} WHERE (${order})>(${keys.map(() => "?").join(",")}) ORDER BY ${order} LIMIT 1`
+      `SELECT * FROM ${quoteIdentifier(table)} WHERE ${tail ? tail + " AND " : ""}(${order})>(${keys.map(() => "?").join(",")}) ORDER BY ${order} LIMIT 1`
     );
     let after: Scalar[] | undefined;
     for (;;) {
@@ -131,6 +142,7 @@ function* metadata(db: Database.Database): Generator<RollupItem> {
         }),
       ]);
       yield {
+        boundary: bytesHash(encodeStoredKey([sqlValue(table), ...after.map(sqlValue)])),
         fingerprint: createHash("sha256").update(key).digest("hex"),
         size: payloadSize + key.length,
         encode: () =>
@@ -156,14 +168,20 @@ export async function prepareReplicaRollupSource(
 export async function prepareRollupPages(
   store: ReplicaStore,
   schemaRevision: number,
-  prior?: { manifest: ReplicaRollupManifest; index?: string }
+  prior?: { manifest: ReplicaRollupManifest; index?: string },
+  cut?: {
+    retired?: ReadonlySet<string>;
+    clock: bigint;
+    changes: ReadonlyMap<string, LogicalRow | null>;
+  }
 ): Promise<ReplicaRollupSource<PlannedRollupPage>> {
   const protocolEpoch = store.protocolEpoch;
   if (protocolEpoch === undefined || protocolEpoch < 1)
     throw new Error("REPLICA_PROTOCOL_EPOCH_REQUIRED");
   if (!Number.isSafeInteger(schemaRevision) || schemaRevision < 1)
     throw new Error("REPLICA_SCHEMA_REVISION_INVALID");
-  await store.reconcileRemote();
+  if (!cut && store.archiveStart()) throw new Error("REPLICA_ROLLUP_WAITING");
+  if (!cut) await store.reconcileRemote();
   await store.preparePeerHorizon();
   const position = store.peerPosition(),
     own = store.peerView().devices.find(device => device.current);
@@ -186,7 +204,8 @@ export async function prepareRollupPages(
   const rawBaseline = new ReplicaRows(store.driver.db, profile),
     currentRows = new ReplicaRows(store.driver.db, store.profile);
   const profileMaterials = await materials(store, profiles);
-  const anchor = encodeReplicaCheckpoint(original.header);
+  const checkpoint = cut ? { ...original.header, profile: store.profile.hash } : original.header;
+  const anchor = encodeReplicaCheckpoint(checkpoint);
   const clock = store.driver.db
     .prepare("SELECT lamport FROM replica_state WHERE id='main'")
     .pluck()
@@ -206,30 +225,36 @@ export async function prepareRollupPages(
   const currentPages = function* (): Generator<RollupItem> {
     for (const page of store.rollupRowPages())
       for (const { record, size, read } of page)
-        yield {
-          fingerprint: createHash("sha256")
-            .update(record.row_key)
-            .update(bytesHash(record.payload))
-            .digest("hex"),
-          size,
-          encode: () => wireRow(read()),
-        };
+        if (!cut?.retired?.has(record.row_key))
+          yield {
+            boundary: bytesHash(encodeUtf8(record.row_key)),
+            fingerprint: createHash("sha256")
+              .update(record.row_key)
+              .update(bytesHash(record.payload))
+              .digest("hex"),
+            size,
+            encode: () => wireRow(read()),
+          };
   };
   const origins = function* (): Generator<RollupItem> {
     const pages: Iterable<readonly LogicalRow[]> =
-      profile.hash === store.profile.hash
+      !cut && profile.hash === store.profile.hash
         ? (function* () {
             for (const row of currentRows.modifiedRows()) yield [row];
           })()
         : store.logicalRowPages();
     for (const page of pages)
       for (const row of page) {
-        const baseline = rawBaseline.baseline(row.ref) ?? null;
+        const baseline = cut
+          ? cut.changes.get(referenceKey(row.ref))
+          : (rawBaseline.baseline(row.ref) ?? null);
+        if (baseline === undefined) continue;
         const original = baseline && canonicalJson(baseline);
         if (original !== null && original === canonicalJson(row)) continue;
         const ref = row.ref;
         const input = original ?? canonicalJson(ref);
         yield {
+          boundary: bytesHash(encodeUtf8(canonicalJson(ref))),
           fingerprint: createHash("sha256")
             .update(baseline ? "baseline" : "created")
             .update(input)
@@ -252,10 +277,14 @@ export async function prepareRollupPages(
     source: store.configuration.source,
     epoch: store.configuration.epoch,
     schemaRevision,
-    original: original.header,
+    original: checkpoint,
     current: { ...original.header, profile: store.profile.hash },
-    baselineRowCount: original.rowCount,
-    currentRowCount: currentRows.currentCount(),
+    baselineRowCount: cut
+      ? currentRows.currentCount() -
+        (cut.retired?.size ?? 0) -
+        [...cut.changes.values()].filter(row => !row).length
+      : original.rowCount,
+    currentRowCount: currentRows.currentCount() - (cut?.retired?.size ?? 0),
     profiles: profiles.map(profile => profile.hash),
     covered: position.applied,
     clock: clock.toString(),
@@ -264,6 +293,7 @@ export async function prepareRollupPages(
     prior && sameRollupEncoding(prior.manifest, header)
       ? previousPages(prior.manifest, prior.index)
       : undefined;
+  let stable = true;
   return {
     ...(fields && fieldScratch
       ? {
@@ -276,8 +306,11 @@ export async function prepareRollupPages(
       : {}),
     header,
     check,
+    useFixedPages() {
+      stable = false;
+    },
     async *pages(kind: ReplicaRollupSection) {
-      const pages = new RollupPages(kind, previous);
+      const pages = new RollupPages(kind, stable ? previous : undefined, stable);
       if (kind === "frames") {
         const seen = store.driver.scratch();
         try {
@@ -313,7 +346,7 @@ export async function prepareRollupPages(
               ? currentPages()
               : kind === "origins"
                 ? origins()
-                : metadata(store.driver.db);
+                : metadata(store.driver.db, cut?.clock);
       for (const item of values) yield* pages.add(item);
       yield* pages.finish();
       check();

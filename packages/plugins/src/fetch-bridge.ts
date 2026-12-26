@@ -1,3 +1,9 @@
+import {
+  networkFailure,
+  rememberNetworkFailure,
+  type NetworkFailure,
+} from "@tau/shared/network-failure";
+
 /** IPC 仅传可克隆元数据与字节，公共接口仍为原生 fetch。 */
 export interface FetchRequestData {
   url: string;
@@ -24,7 +30,33 @@ export interface FetchResponseData {
   hasBody: boolean;
 }
 export type FetchReply<T> =
-  { ok: true; value: T } | { ok: false; error: { name: string; message: string } };
+  | { ok: true; value: T }
+  | { ok: false; error: { name: string; message: string }; diagnostic?: NetworkFailure };
+
+export function fetchFailureReply(error: unknown, stage?: NetworkFailure["stage"]) {
+  return {
+    ok: false as const,
+    error: {
+      name: error instanceof Error ? error.name : "TypeError",
+      message: error instanceof Error ? error.message : "Fetch failed",
+    },
+    diagnostic: networkFailure(error, stage),
+  };
+}
+
+export function readFetchReply<T>(reply: FetchReply<T>): T {
+  if (reply.ok) return reply.value;
+  const { name, message } = reply.error;
+  let error: Error;
+  if (name === "AbortError" || name === "TimeoutError") error = new DOMException(message, name);
+  else {
+    error = name === "TypeError" ? new TypeError(message) : new Error(message);
+    error.name = name;
+  }
+  rememberNetworkFailure(error, reply.diagnostic);
+  throw error;
+}
+
 export interface FetchTransport {
   open(request: FetchRequestData): Promise<number>;
   upload(id: number, chunk: Uint8Array | null): Promise<boolean>;
@@ -34,7 +66,11 @@ export interface FetchTransport {
   buffer?(id: number): Promise<Uint8Array>;
 }
 
-function decorate(response: Response, metadata: FetchResponseData): Response {
+function decorate(
+  response: Response,
+  metadata: FetchResponseData,
+  stream?: { failure?: NetworkFailure }
+): Response {
   const clone = response.clone.bind(response);
   const headers = new Headers(metadata.headers);
   const immutable = () => {
@@ -50,8 +86,30 @@ function decorate(response: Response, metadata: FetchResponseData): Response {
     url: { value: metadata.url },
     redirected: { value: metadata.redirected },
     type: { value: metadata.type },
-    clone: { value: () => decorate(clone(), metadata) },
+    clone: { value: () => decorate(clone(), metadata, stream) },
   });
+  // Chromium 消费响应体时会把流异常替换为不带 cause 的 Failed to fetch。
+  if (stream) {
+    for (const method of ["arrayBuffer", "blob", "bytes", "text", "json", "formData"] as const) {
+      const consume: () => Promise<unknown> = response[method];
+      if (!consume) continue;
+      Object.defineProperty(response, method, {
+        configurable: true,
+        writable: true,
+        value(this: Response) {
+          return consume.call(this).catch((error: unknown) => {
+            if (
+              this === response &&
+              error instanceof TypeError &&
+              (error.message === "Failed to fetch" || error.message === "Load failed")
+            )
+              rememberNetworkFailure(error, stream.failure);
+            throw error;
+          });
+        },
+      });
+    }
+  }
   return response;
 }
 
@@ -71,6 +129,7 @@ export function createBridgeFetch(transport: FetchTransport): typeof fetch {
     let id: number | undefined;
     let finished = false;
     let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let stream: { failure?: NetworkFailure } | undefined;
     const release = () => {
       finished = true;
       signal.removeEventListener("abort", abort);
@@ -89,6 +148,18 @@ export function createBridgeFetch(transport: FetchTransport): typeof fetch {
     void aborted.catch(() => undefined);
     const abort = () => {
       if (finished) return;
+      if (
+        id !== undefined &&
+        signal.reason instanceof DOMException &&
+        signal.reason.name === "TimeoutError"
+      ) {
+        const failure: NetworkFailure = {
+          code: "ETIMEDOUT",
+          stage: controller ? "body" : "headers",
+        };
+        if (stream) stream.failure = failure;
+        rememberNetworkFailure(signal.reason, failure);
+      }
       controller?.error(signal.reason);
       rejectAbort(signal.reason);
       cancel();
@@ -153,6 +224,7 @@ export function createBridgeFetch(transport: FetchTransport): typeof fetch {
       });
       const metadata = await Promise.race([transport.response(requestId), failedUpload, aborted]);
       let bufferRequested = false;
+      if (metadata.hasBody) stream = {};
       signal.throwIfAborted();
       const body = metadata.hasBody
         ? new ReadableStream<Uint8Array>(
@@ -179,7 +251,13 @@ export function createBridgeFetch(transport: FetchTransport): typeof fetch {
                     release();
                   } else value.enqueue(chunk);
                 } catch (error) {
-                  if (!signal.aborted && !finished) value.error(error);
+                  if (!signal.aborted && !finished) {
+                    if (stream) {
+                      stream.failure = networkFailure(error, "body");
+                      if (error instanceof Error) rememberNetworkFailure(error, stream.failure);
+                    }
+                    value.error(error);
+                  }
                   cancel();
                   release();
                 }
@@ -202,7 +280,8 @@ export function createBridgeFetch(transport: FetchTransport): typeof fetch {
           statusText: metadata.statusText,
           headers: metadata.headers,
         }),
-        metadata
+        metadata,
+        stream
       );
       if (body && transport.buffer) {
         const original = response.arrayBuffer.bind(response);

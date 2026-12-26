@@ -1,15 +1,17 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { BroadcastChannel } from "node:worker_threads";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { canonicalJson, decodeReplicaEvent, encodeReplicaEvent } from "@tau/db-schema/replication";
 import type { ReplicaCheckpoint, ReplicaValueCodec } from "@tau/db-schema/replication";
 import { buildIncrementalReader, peer, binding, namespace, schema, policies } from "./fixture";
-import { ReplicaStore } from "@tau/database-replication/store";
+import { ReplicaStore, type ReplicaStoreOptions } from "@tau/database-replication/store";
 import { mainReplicaStoreOptions } from "@tau/database-replication/main/storage";
 import { desktopReconcileScheduler } from "../../main/modules/database-replication/background-plan";
 import { ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
+import { openDesktopReplicaRollupSnapshot } from "../../main/modules/database-replication/rollup-snapshot";
 import { reserveDesktopRollup } from "../../main/modules/database-replication/rollup-process";
 import { desktopIncrementalPlanner } from "../../main/modules/database-replication/incremental-plan";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
@@ -217,6 +219,99 @@ it.runIf(process.env.TAU_REPLICA_BATCH_LARGE === "1")(
   },
   90000
 );
+
+it("独立文件备份固定读取版本，复制时的同一行新编辑仍可提交和重开", async () => {
+  const { directory, backup } = await buildIncrementalReader();
+  const file = join(directory, "live.db");
+  const driver = new ReplicaDriver({}, file);
+  driver.db.pragma("journal_mode=WAL");
+  driver.db.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT)");
+  const scope = { source: "pinned", epoch: "epoch", actor: "writer" };
+  const policies = { entries: {} };
+  const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
+  const store = await ReplicaStore.open(driver, scope, policies, undefined, undefined, {}, options);
+  const key = directory;
+  const channel = new BroadcastChannel(key);
+  const started = Promise.withResolvers<void>();
+  channel.onmessage = () => started.resolve();
+  // 在 SQLite 开始实际复制之前停住读线程，确保写入发生在快照取得之后。
+  const entry = join(directory, "pause-backup.cjs");
+  writeFileSync(
+    entry,
+    `
+    const { BroadcastChannel } = require("node:worker_threads");
+    const prototype = require("better-sqlite3").prototype;
+    const backup = prototype.backup;
+    prototype.backup = async function(...args) {
+      const channel = new BroadcastChannel(${JSON.stringify(key)});
+      await new Promise(resolve => {
+        channel.onmessage = resolve;
+        channel.postMessage("ready");
+      });
+      channel.close();
+      return backup.apply(this, args);
+    };
+    require(${JSON.stringify(backup)});
+  `
+  );
+  const title = (db: typeof driver.db) => db.prepare("SELECT title FROM entries").pluck().get();
+  let reopened: ReplicaStore | undefined;
+  try {
+    store.write(db => db.exec("INSERT INTO entries(title) VALUES('original')"));
+    const copying = openDesktopReplicaRollupSnapshot(
+      store,
+      policies,
+      options,
+      () => undefined,
+      entry
+    );
+    try {
+      await Promise.race([
+        started.promise,
+        copying.then(() => {
+          throw new Error("备份未到达复制边界");
+        }),
+      ]);
+      store.write(db => db.exec("UPDATE entries SET title='new'"));
+    } finally {
+      channel.postMessage("continue");
+    }
+    const snapshot = await copying;
+    const temporary = snapshot.store.driver.db.name;
+    try {
+      expect(title(snapshot.store.driver.db)).toBe("original");
+      expect(snapshot.store.localSequence()).toBe("1");
+      expect(title(driver.db)).toBe("new");
+      expect(driver.db.pragma("wal_checkpoint(TRUNCATE)", { simple: true })).toBe(0n);
+    } finally {
+      await snapshot.close();
+    }
+    expect(existsSync(temporary)).toBe(false);
+    store.close();
+    reopened = await ReplicaStore.open(
+      new ReplicaDriver({}, file),
+      scope,
+      policies,
+      undefined,
+      undefined,
+      {},
+      { ...options, initialization: "resume" }
+    );
+    expect(title(reopened.driver.db)).toBe("new");
+    expect(
+      reopened.driver.db
+        .prepare("SELECT event_id FROM replica_outbox ORDER BY event_id")
+        .pluck()
+        .all()
+    ).toEqual(["writer#1", "writer#2"]);
+    reopened.assertOriginalReplay();
+  } finally {
+    channel.close();
+    reopened?.close();
+    if (driver.db.open) store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 it("另一资料库开始规划时整理让出备份，旧读线程关闭后可重新取得快照", async () => {
   const { directory, entry, backup } = await buildIncrementalReader();
@@ -1080,6 +1175,124 @@ it.each([true, false])("迟到的访问修改不能越过删除重建，重建=%
   if (!recreated) expect(warm.replayDiagnostics.events).toBeLessThan(source.frames().length);
 });
 
+const pluginPolicies = { ...policies, plugin_kv: { identity: "natural" as const } };
+async function pluginPeer(
+  actor: string,
+  checkpoint?: ReplicaCheckpoint,
+  storeOptions?: ReplicaStoreOptions,
+  file = ":memory:"
+) {
+  const { lateEventPolicy, replayByRow } = mainReplicaStoreOptions({}, {});
+  const store = await peer(checkpoint, file, actor, {
+    initialize(db) {
+      if (!db.memory) db.pragma("journal_mode=WAL");
+      db.exec(
+        "CREATE TABLE IF NOT EXISTS plugin_kv(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL)"
+      );
+      if (!checkpoint && db.memory) db.exec("INSERT INTO plugin_kv VALUES('position','start')");
+    },
+    policies: pluginPolicies,
+    storeOptions: { lateEventPolicy, replayByRow, ...storeOptions },
+  });
+  stores.push(store);
+  return store;
+}
+
+// 离线编辑补回时，同一发布组的 22 条等待和 115 条新收件曾让桌面重放全部历史。
+it("较大的迟到组逆序补齐后只重算相交记录，重开和重复投递仍与完整重放一致", async () => {
+  const { directory, entry } = await buildIncrementalReader();
+  directories.push(directory);
+  const file = join(directory, "receiver.db");
+  const controller = new AbortController();
+  const planner = desktopIncrementalPlanner(pluginPolicies, controller.signal, entry);
+  try {
+    const offline = await pluginPeer("offline");
+    const checkpoint = offline.checkpoint();
+    const source = await pluginPeer("source", checkpoint);
+    const target = await pluginPeer(
+      "receiver",
+      checkpoint,
+      {
+        incrementalPlanner: planner,
+        backgroundPlan: async () => {
+          throw new Error("迟到组不应触发全史重放");
+        },
+        onReconcileNeeded: () => undefined,
+      },
+      file
+    );
+    const limited = await pluginPeer("limited", checkpoint, {
+      eventWindow: { maxBytes: 32 * 1024 },
+    });
+    const oracle = await pluginPeer("oracle", checkpoint, { eventWindow: false });
+    const members = Array.from({ length: 137 }, (_, i) => "offline#" + (i + 1));
+    for (const id of members)
+      offline.write(db => db.prepare("UPDATE plugin_kv SET value=?").run(id));
+    offline.registerPublication({ id: "positions", events: members });
+    const group = offline.frames();
+    const partial = group.slice(0, 22);
+    for (let i = 0; i < 180; i++)
+      source.write(db => db.prepare("INSERT INTO folders(title) VALUES(?)").run(String(i)));
+    const suffix = source.frames();
+    for (const store of [target, limited, oracle]) {
+      await apply(store, suffix);
+      await apply(store, partial);
+      expect(store.driver.db.prepare("SELECT value FROM plugin_kv").pluck().get()).toBe("start");
+      expect(
+        store
+          .outcomes()
+          .filter(row => row.status === "waiting")
+          .map(row => row.event)
+      ).toEqual(members.slice(0, partial.length).sort());
+    }
+    equal(target, oracle);
+    equal(limited, oracle);
+    // 小预算能容纳已收片段，但不能忽略清单中尚未到达的成员。
+    expect(limited.replayDiagnostics.mode).toBe("full");
+    expect(target.replayDiagnostics.events).toBeLessThanOrEqual(partial.length);
+    const rest = group.slice(partial.length).reverse();
+    await apply(oracle, rest);
+    await apply(limited, rest);
+    equal(limited, oracle);
+    expect(limited.replayDiagnostics.mode).toBe("full");
+    for (const frame of rest) expect(await target.receive(frame)).toBe("known");
+    await target.reconcileRemote();
+    equal(target, oracle);
+    expect(target.driver.db.prepare("SELECT value FROM plugin_kv").pluck().get()).toBe(
+      members.at(-1)
+    );
+    expect(target.replayDiagnostics.events).toBeLessThanOrEqual(group.length);
+    target.close();
+    const reopened = await pluginPeer("receiver", undefined, undefined, file);
+    reopened.reconcile();
+    equal(reopened, oracle);
+    await apply(reopened, group);
+    equal(reopened, oracle);
+    reopened.assertOriginalReplay();
+  } finally {
+    controller.abort();
+    await planner.drain();
+  }
+});
+
+it("相交旧事件的外置字段展开后超过窗口预算时按完整历史重算", async () => {
+  const maxBytes = 64 * 1024;
+  const remote = await pluginPeer("remote");
+  const checkpoint = remote.checkpoint();
+  const warm = await pluginPeer("local", checkpoint, { eventWindow: { maxBytes } });
+  const full = await pluginPeer("local", checkpoint, { eventWindow: false });
+  remote.write(db => db.exec("UPDATE plugin_kv SET value='late'"));
+  for (const store of [warm, full]) {
+    store.write(db => db.prepare("UPDATE plugin_kv SET value=?").run("x".repeat(1024 * 1024 + 1)));
+    const [frame] = store.frames();
+    if (!frame) throw new Error("缺少外置字段的原始事件");
+    expect(frame.byteLength).toBeLessThan(maxBytes);
+    await apply(store, remote.frames());
+  }
+  equal(warm, full);
+  expect(warm.replayDiagnostics.mode).toBe("full");
+});
+
 // 离线端将漫步记录和一组修改分两批补回时，曾在缺片和到齐时各重放一次整库。
 it.each([false, true])("迟到组只重算相交的完整发布组，涉及删除时回退，删除=%s", async removed => {
   const { lateEventPolicy, replayByRow } = mainReplicaStoreOptions({}, {});
@@ -1188,6 +1401,40 @@ it("迟到事件跨过完整发布组时逐条检查无关原件，组内前半�
   expect(warm.replayDiagnostics.mode).toBe("window");
   expect(warm.replayDiagnostics.events).toBeLessThan(source.frames().length);
 });
+
+it.each([false, true])(
+  "两组交错跨过迟到切点时，最早成员也参与独立性判断，相交=%s",
+  async overlaps => {
+    const remote = await pluginPeer("remote");
+    const checkpoint = remote.checkpoint();
+    const source = await pluginPeer("source", checkpoint);
+    const warm = await pluginPeer("warm", checkpoint, {
+      eventWindow: { maxTransactions: 2, maxBytes: 16 * 1024 },
+    });
+    const full = await pluginPeer("full", checkpoint, { eventWindow: false });
+    const unrelated = (store: ReplicaStore) =>
+      store.write(db => db.exec("INSERT INTO opaque(wide) VALUES(1)"));
+    for (let i = 0; i < 20; i++) unrelated(source);
+    for (let i = 0; i < 23; i++) unrelated(remote);
+    remote.write(db => db.exec("UPDATE plugin_kv SET value='late'"));
+    if (overlaps) source.write(db => db.exec("UPDATE plugin_kv SET value='earlier'"));
+    else unrelated(source);
+    for (let i = 0; i < 4; i++) unrelated(source);
+    // 从 24 回到 22 后，第二次扩展才能看见 21。更早的无关前缀超过检查预算。
+    source.registerPublication({ id: "inner", events: ["source#21", "source#23"] });
+    source.registerPublication({ id: "outer", events: ["source#22", "source#25"] });
+    const prefix = remote.frames();
+    const late = prefix.pop();
+    if (!late) throw new Error("缺少迟到更新");
+    for (const store of [warm, full]) {
+      await apply(store, [...prefix, ...source.frames()]);
+      await apply(store, [late]);
+    }
+    equal(warm, full);
+    if (overlaps) expect(warm.replayDiagnostics.mode).toBe("full");
+    else expect(warm.replayDiagnostics).toMatchObject({ mode: "window", events: 1 });
+  }
+);
 
 // 普通窗口已被独立后台写入挤出，迟到正文仍须以整组前值撤回另一端编辑。
 it.each([true, false])("迟到正文只重算具有完整前值的编辑组，组预算足够=%s", async fits => {

@@ -227,6 +227,11 @@ fn submit_review_on_conn(
     .map_err(|e| format_db_error("FLASHCARD_REVIEW_FAILED", "begin transaction", e))?;
     let card = query_card_by_id(&tx, payload.card_id)?
         .ok_or_else(|| "FLASHCARD_NOT_FOUND: 卡片不存在".to_string())?;
+    if let Some(expected) = &payload.expected_revision {
+        if card.status == "suspended" || super::plugin_revision(&card)? != *expected {
+            return Err("FLASHCARD_CONFLICT: 闪卡已变化或暂停".into());
+        }
+    }
     if card.deck_id != payload.deck_id {
         return Err("FLASHCARD_CONFLICT: 闪卡所属卡组已变化，请重新打开复习".into());
     }
@@ -385,10 +390,10 @@ fn submit_review_on_conn(
     )
     .map_err(|e| format_db_error("FLASHCARD_REVIEW_FAILED", "insert review history", e))?;
     let review_id = tx.last_insert_rowid();
+    let updated = query_card_by_id(&tx, payload.card_id)?
+        .ok_or_else(|| "FLASHCARD_NOT_FOUND: 复习后读取失败".to_string())?;
     tx.commit()
         .map_err(|e| format_db_error("FLASHCARD_REVIEW_FAILED", "commit transaction", e))?;
-    let updated = query_card_by_id(conn, payload.card_id)?
-        .ok_or_else(|| "FLASHCARD_NOT_FOUND: 复习后读取失败".to_string())?;
     Ok(FlashcardReviewResult {
         card: updated,
         is_in_session_step: if leech_auto_suspended {
@@ -400,6 +405,7 @@ fn submit_review_on_conn(
         leech_auto_suspended,
         buried_sibling_ids,
         undo: FlashcardUndoReviewPayload {
+            expected_revision: None,
             card_id: card.id,
             review_id,
             leech_auto_suspended: if leech_auto_suspended {
@@ -447,6 +453,11 @@ pub(super) fn undo_review_on_conn(
     .map_err(|e| format_db_error("FLASHCARD_UNDO_FAILED", "begin transaction", e))?;
     let card = query_card_by_id(&tx, payload.card_id)?
         .ok_or_else(|| "FLASHCARD_NOT_FOUND: 卡片不存在".to_string())?;
+    if let Some(expected) = &payload.expected_revision {
+        if super::plugin_revision(&card)? != *expected {
+            return Err("FLASHCARD_CONFLICT: 闪卡已变化".into());
+        }
+    }
     let latest: Option<(i64, i64, f64, f64)> = tx
         .query_row(
             "SELECT id, review_time, stability, difficulty FROM flashcard_reviews \
@@ -1230,6 +1241,7 @@ mod tests {
         let res = submit_review_on_conn(
             &mut conn,
             SubmitFlashcardReviewPayload {
+                expected_revision: None,
                 card_id: 1,
                 deck_id: 1,
                 rating: "normal".into(),
@@ -1264,6 +1276,7 @@ mod tests {
         let review = submit_review_on_conn(
             &mut conn,
             SubmitFlashcardReviewPayload {
+                expected_revision: None,
                 card_id: 1,
                 deck_id: 1,
                 rating: "normal".into(),
@@ -1355,6 +1368,7 @@ mod tests {
         let review = submit_review_on_conn(
             &mut conn,
             SubmitFlashcardReviewPayload {
+                expected_revision: None,
                 card_id: 1,
                 deck_id: 1,
                 rating: "normal".into(),

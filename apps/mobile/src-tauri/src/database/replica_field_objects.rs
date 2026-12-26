@@ -508,24 +508,71 @@ pub(super) fn verify_rollup(
         return Err(INVALID.into());
     }
     let roots = roots.as_array().filter(|a| !a.is_empty()).ok_or(INVALID)?;
+    verify_root_inventory(
+        db,
+        count,
+        roots.iter().map(|root| digest(root).map(str::to_owned)),
+    )
+}
+
+pub(super) fn verify_archive(db: &Connection, declared: u64) -> Result<(), String> {
+    let count: usize = db
+        .query_row("SELECT count(*) FROM replica_field_objects", [], |row| {
+            row.get(0)
+        })
+        .map_err(|_| INVALID)?;
+    if (count == 0) != (declared == 0) {
+        return Err(INVALID.into());
+    }
+    if count == 0 {
+        return Ok(());
+    }
+    let mut query = db
+        .prepare(
+            "SELECT lower(hex(hash)) FROM replica_field_objects WHERE kind='roots' ORDER BY hash",
+        )
+        .map_err(|_| INVALID)?;
+    let keys = query
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|_| INVALID)?;
+    let mut seen = 0;
+    verify_root_inventory(
+        db,
+        count,
+        keys.map(|key| {
+            seen += 1;
+            key.map_err(|_| INVALID.to_string())
+        }),
+    )?;
+    if seen > declared {
+        return Err(INVALID.into());
+    }
+    Ok(())
+}
+
+fn verify_root_inventory(
+    db: &Connection,
+    count: usize,
+    roots: impl Iterator<Item = Result<String, String>>,
+) -> Result<(), String> {
     let inventory = Connection::open("").map_err(|_| INVALID)?;
     inventory.execute_batch("PRAGMA journal_mode=OFF;CREATE TABLE objects(kind TEXT,hash TEXT,PRIMARY KEY(kind,hash)) WITHOUT ROWID;BEGIN").map_err(|_|INVALID)?;
     let mut insert = inventory
         .prepare("INSERT OR IGNORE INTO objects VALUES(?1,?2)")
         .map_err(|_| INVALID)?;
-    let mut previous = "";
+    let mut previous = String::new();
     for root in roots {
-        let key = digest(root)?;
+        let key = root?;
         if key <= previous {
             return Err(INVALID.into());
         }
-        previous = key;
-        read_root_with(Source::existing(db), key, false, |kind, hash| {
+        read_root_with(Source::existing(db), &key, false, |kind, hash| {
             insert
                 .execute(params![kind, hash])
                 .map(|_| ())
                 .map_err(|_| INVALID.to_owned())
         })?;
+        previous = key;
     }
     let reachable: usize = inventory
         .query_row("SELECT COUNT(*) FROM objects", [], |r| r.get(0))

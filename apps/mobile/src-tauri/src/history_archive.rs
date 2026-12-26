@@ -163,7 +163,23 @@ fn capture_inner(
         let capture = (|| -> rusqlite::Result<bool> {
             trace.step = "history-recover";
             tx.execute_batch(archive_sql!("documents"))?;
-            let temporary = tx.execute(archive_sql!("select-documents"), [document])?;
+            let mut temporary = tx.execute(archive_sql!("select-documents"), [document])?;
+            let generation: Option<String> = tx
+                .query_row(
+                    "SELECT value FROM main.schema_meta WHERE key='local_generation'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(scope) = generation
+                .as_deref()
+                .and_then(crate::content_history::archive_scope)
+            {
+                temporary += tx.execute(
+                    "UPDATE temp.history_documents SET cache_id=json_insert(cache_id,'$[#]',?1)",
+                    [scope],
+                )?;
+            }
             crate::history_payload::prepare_backup(&tx)?;
             tx.execute_batch(archive_sql!("retirements-backup"))?;
             tx.execute_batch(archive_sql!("recover-retirements"))?;
@@ -250,7 +266,7 @@ fn bind_pending_baselines(tx: &Connection) -> rusqlite::Result<()> {
            AND EXISTS(SELECT 1 FROM history_cache.local_content_history n
              WHERE n.document_id=e.document_id AND n.sequence=e.sequence+1 AND json_extract(n.metadata,'$.kind')!='baseline')
            AND NOT EXISTS(SELECT 1 FROM content_history_versions v WHERE v.document_id=d.document_id
-             AND (v.version_key='observed-mobile-base:'||json_array(e.document_id,e.baseline_id,e.metadata)
+             AND (v.version_key='observed-mobile-base:'||json_array(CASE WHEN json_array_length(e.document_id)=3 THEN json_remove(e.document_id,'$[2]')||'' ELSE e.document_id END,e.baseline_id,e.metadata)
                OR (v.version_key='mobile-base:'||e.baseline_id AND v.metadata=e.metadata)))"
     )?.query_map([], |row|row.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     if ids.is_empty() {

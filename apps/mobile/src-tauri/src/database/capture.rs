@@ -78,6 +78,9 @@ fn notify_committed(db: &Connection, generation: String) {
     }
 }
 
+#[path = "capture_layout.rs"]
+pub(crate) mod layout;
+
 #[path = "capture_trail.rs"]
 mod trail;
 pub(crate) fn continuation_batches(before: &str, after: &str) -> Option<Vec<i64>> {
@@ -208,7 +211,7 @@ pub(crate) fn verify_configuration(
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(|_| "REPLICA_CAPTURE_STOPPED: 原生捕获尚未配置")?;
-    let stored: CaptureConfiguration = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let stored = layout::configuration(&raw)?;
     if stored != *configuration
         || cookie
             != db
@@ -258,7 +261,7 @@ fn replica_writes_allowed_for(
             .optional()
             .map_err(|e| e.to_string())?;
         let Some(raw) = raw else { return Ok(false) };
-        owned = serde_json::from_str::<CaptureConfiguration>(&raw).map_err(|e| e.to_string())?;
+        owned = layout::configuration(&raw)?;
         &owned
     };
     verify_configuration(db, configuration)?;
@@ -270,6 +273,7 @@ fn replica_writes_allowed_for(
     }) {
         return Ok(false);
     }
+    let profile = super::replica_upgrade::pending::applied_profile(db, configuration)?;
     let allowed = if replicated {
         "SELECT EXISTS(SELECT 1 FROM replica_state WHERE id='main' AND source_id=?1 AND epoch=?2 AND actor_id=?3 AND profile_hash=?4)"
     } else {
@@ -281,7 +285,7 @@ fn replica_writes_allowed_for(
             configuration.source_id,
             configuration.epoch,
             configuration.actor,
-            configuration.profile_hash
+            profile
         ],
         |row| row.get(0),
     )
@@ -423,7 +427,7 @@ pub(crate) fn transaction_with_behavior(
     };
     let mut diagnostic = None;
     let capture = if let Some((raw, schema_cookie)) = configuration {
-        let configuration: CaptureConfiguration = serde_json::from_str(&raw)
+        let configuration = layout::configuration(&raw)
             .map_err(|e| failure(format!("REPLICA_CAPTURE_INVALID: {e}")))?;
         validate(&transaction, &configuration)?;
         let actual: i64 =
@@ -573,7 +577,7 @@ impl CapturedTransaction<'_> {
             if let Some(mut capture) = capture {
                 if !capture.session.is_empty() {
                     let expected: CaptureConfiguration =
-                        serde_json::from_str(&capture.configuration)
+                        layout::configuration(&capture.configuration)
                             .map_err(|e| failure(e.to_string()))?;
                     validate(&transaction, &expected)?;
                     let current: String = transaction.query_row(
@@ -598,7 +602,8 @@ impl CapturedTransaction<'_> {
                     {
                         super::operation_counts::settle_captured(&transaction)?;
                     }
-                    transaction.execute("INSERT INTO replica_capture_batches(transaction_id,configuration,byte_length,part_count,payload_hash)VALUES(?1,?2,0,0,?3)",params![uuid::Uuid::new_v4().to_string(),capture.configuration,"0".repeat(64)])?;
+                    let transaction_id = uuid::Uuid::new_v4().to_string();
+                    transaction.execute("INSERT INTO replica_capture_batches(transaction_id,configuration,byte_length,part_count,payload_hash)VALUES(?1,?2,0,0,?3)",params![transaction_id,capture.configuration,"0".repeat(64)])?;
                     let batch = transaction.last_insert_rowid();
                     let mut sink = Parts {
                         db: &transaction,
@@ -621,6 +626,14 @@ impl CapturedTransaction<'_> {
                     } else {
                         let hash = digest_hex(sink.digest.finish());
                         transaction.execute("UPDATE replica_capture_batches SET byte_length=?1,part_count=?2,payload_hash=?3 WHERE id=?4",params![sink.total as i64,sink.count as i64,hash,batch])?;
+                        layout::advance(
+                            &transaction,
+                            &capture.configuration,
+                            batch,
+                            &transaction_id,
+                            &hash,
+                        )
+                        .map_err(failure)?;
                         if let Some(diagnostic) = diagnostic.as_mut() {
                             diagnostic.captured(sink.total, hash);
                         }

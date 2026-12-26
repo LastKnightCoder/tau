@@ -3,16 +3,75 @@ use capture::CaptureConfiguration;
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+// 本机表不改变同步指纹。与桌面按同一结构版本和指纹保存捕获声明，原指纹定义仍只写一次。
+pub(super) fn remember_capture_policies(
+    db: &Connection,
+    hash: &str,
+    policies: &Value,
+) -> Result<(), String> {
+    let Some(version) = super::migrator::get_meta(db, "main_schema_version")? else {
+        return Ok(());
+    };
+    let revision = version
+        .parse::<u32>()
+        .map_err(|_| "REPLICA_PROFILE_INVALID: 结构版本无效")?;
+    let key = format!("replica:definition:{hash}:rules:{revision}");
+    let material = super::replica_json::canonical_bytes(policies)?;
+    if material.len() + 64 > 4 * 1024 * 1024 {
+        return Err("REPLICA_PROFILE_MATERIAL_CAPACITY: 捕获声明超过保存预算".into());
+    }
+    let digest = Sha256::new()
+        .chain_update(key.as_bytes())
+        .chain_update(&material)
+        .finalize();
+    let value = format!(
+        "{digest:x}{}",
+        std::str::from_utf8(&material).map_err(|_| "REPLICA_PROFILE_INVALID")?
+    );
+    let inserted=db.execute("INSERT INTO schema_meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING",
+        params![key,value,super::common::now_millis()]).map_err(|e|e.to_string())?;
+    if inserted == 0
+        && !db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_meta WHERE key=? AND value=?)",
+                params![key, value],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())?
+    {
+        return Err("REPLICA_PROFILE_MATERIAL_DAMAGED: 同一结构版本的捕获声明不符".into());
+    }
+    Ok(())
+}
 
 pub(crate) fn remember_profile(
     db: &Connection,
     configuration: &CaptureConfiguration,
     profile: &Value,
 ) -> Result<(), String> {
+    remember_upgrade_profile(db, configuration, configuration, profile)
+}
+
+// 分段确认只存放已核准的规则，捕获仍须匹配尚未交接的写入身份。
+pub(crate) fn remember_upgrade_profile(
+    db: &Connection,
+    writer: &CaptureConfiguration,
+    configuration: &CaptureConfiguration,
+    profile: &Value,
+) -> Result<(), String> {
     if db.is_autocommit() {
         return Err("REPLICA_PROFILE_INVALID: 本机规则准备需要原事务".into());
     }
-    capture::verify_configuration(db, configuration)?;
+    capture::verify_configuration(db, writer)?;
+    let mut expected = writer.clone();
+    expected
+        .profile_hash
+        .clone_from(&configuration.profile_hash);
+    if expected != *configuration {
+        return Err("REPLICA_PROFILE_CONFLICT: 写入范围已变化".into());
+    }
     if profile["version"] != 1
         || profile["hash"].as_str() != Some(configuration.profile_hash.as_str())
     {
@@ -52,6 +111,7 @@ pub(crate) fn remember_profile(
         {
             return Err("REPLICA_PROFILE_INVALID: 结构与声明见证无效".into());
         }
+        remember_capture_policies(db, &configuration.profile_hash, &definition["policies"])?;
         let material = definition.to_string();
         if material.len() > 64 * 1024 * 1024 {
             return Err(
@@ -103,14 +163,19 @@ pub(crate) fn inspect(
             |row| row.get(0),
         )
         .map_err(|_| "REPLICA_CAPTURE_STOPPED: 原生捕获尚未配置")?;
-    let previous: CaptureConfiguration = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let previous = capture::layout::configuration(&raw)?;
     capture::verify_configuration(db, &previous)?;
     if !compatible(&previous, next) {
         return Err("REPLICA_CAPTURE_MIGRATION_REQUIRED: 捕获身份、profile或既有范围不匹配，原配置和队列保留".into());
     }
+    let applied = if raw.contains("\"writeLayout\":") {
+        super::replica_upgrade::pending::applied_profile(db, next)?
+    } else {
+        next.profile_hash.clone()
+    };
     let valid: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM replica_state WHERE id='main' AND source_id=?1 AND epoch=?2 AND actor_id=?3 AND profile_hash=?4)",
-        params![next.source_id, next.epoch, next.actor, next.profile_hash], |row| row.get(0)
+        params![next.source_id, next.epoch, next.actor, applied], |row| row.get(0)
     ).map_err(|e| e.to_string())?;
     if !valid {
         return Err("REPLICA_CAPTURE_MIGRATION_REQUIRED: 复制日志身份尚未接管，原材料保留".into());
@@ -156,7 +221,7 @@ pub(crate) fn extend(
     if current.stamp != request.expected {
         return Ok(None);
     }
-    if current.pending {
+    if current.pending || super::replica_upgrade::pending::read(&tx)?.is_some() {
         return Err("REPLICA_CAPTURE_PENDING: 旧增量尚未转换，原配置和批次保留".into());
     }
     let raw = serde_json::to_string(next).map_err(|e| e.to_string())?;

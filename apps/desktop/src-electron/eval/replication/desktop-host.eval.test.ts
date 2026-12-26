@@ -1,6 +1,9 @@
 import { encodeStoredKey } from "@tau/database-replication/stored-values";
 // @vitest-environment node
 import { createInitialNodeDocument } from "@tau/collaboration";
+import { replaceReplicaActor } from "@tau/database-replication/actor-replacement";
+import { rebindMainReplicaProfileActor } from "@tau/database-replication/main/profile-material";
+import DocumentTaskIdentitiesTable from "../../main/modules/tables/document-task-identities";
 import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
 import {
   admitReplicaHistoryGcPublication,
@@ -14,6 +17,7 @@ import { bytesHash, libraryObjectRoot } from "@tau/database-replication/transpor
 import { prepareContentContract } from "@tau/db-schema/content-contracts";
 import { auditMainReplicationCatalog } from "@tau/db-schema/main-replication";
 import { canonicalJson, type TableDefinition, type TablePolicy } from "@tau/db-schema/replication";
+import { libraryIdentityReplicationPolicy } from "@tau/db-schema/schema/main/11_content_contracts.replication.ts";
 import MAIN_SQL from "@tau/db-schema/schema/main.sql?raw";
 import METADATA_SQL from "@tau/db-schema/schema/main/54_replication.sql?raw";
 import { rootPayload, STORAGE_PROTOCOL } from "@tau/db-schema/sync-protocol";
@@ -24,7 +28,7 @@ import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
 import { installDesktopBaseline } from "../../main/modules/database-replication/isolated-baseline";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -67,167 +71,244 @@ function database() {
   return db;
 }
 
-it("正式宿主分别试算和执行历史整理，两端自动参与后保留原连接和完整元信息", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  const relay = await startLocalReplicaRelay({ database: ":memory:" });
-  relays.push(relay);
-  const source = new Database(":memory:"),
-    target = new Database(":memory:"),
-    left = new DesktopReplicaHost(() => undefined),
-    right = new DesktopReplicaHost(() => undefined),
-    output = resolve("../../output/replica-business/host-history-collection", randomUUID());
-  databases.push(source, target);
-  hosts.push(left, right);
-  mkdirSync(output, { recursive: true });
-  source.exec(historyGcSql + METADATA_SQL);
-  target.exec(historyGcSql + METADATA_SQL);
-  const states = seedHistoryGc(source),
-    id = (key: string) => canonicalJson(["document", key]);
-  for (const [host, actor, join] of [
-    [left, "a", false],
-    [right, "b", true],
-  ] as const)
-    host.register("data.db", {
-      configuration: { source: "host-history", epoch: "epoch", actor },
-      schemaRevision: 52,
-      join,
-      provider: async () => {
-        const provider = new LoopbackReplicaProvider(relay.url, relay.token);
-        return {
-          get: provider.get.bind(provider),
-          list: provider.list.bind(provider),
-          putImmutable: provider.putImmutable.bind(provider),
-        };
-      },
-      policies: () => historyGcPolicies,
-      storeOptions: {
-        protocolEpoch: 1,
-        projector: historyReplicaProjection,
-        admitMaintenancePublication: admitReplicaHistoryGcPublication,
-        prepareApply: prepareReplicaHistoryGcApply,
-        deferApply: deferReplicaHistoryGcApply,
-        localRoots: {
-          read: () => ({ complete: true, roots: [] }),
-          facts: () => ({ complete: true, identities: [] }),
+it.each(["旧协议试算后执行", "空闲自动完成", "自动发起端中止", "自动参与端中止"] as const)(
+  "宿主历史整理，%s，两端保留元信息且重开不重发",
+  async outcome => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(Date.UTC(2026, 11, 25, 12));
+    const { defaultReplicaSyncConfiguration } = await import("@tau/database-replication/schedule");
+    const relay = await startLocalReplicaRelay({ database: ":memory:" });
+    relays.push(relay);
+    const source = new Database(":memory:"),
+      target = new Database(":memory:"),
+      left = new DesktopReplicaHost(() => undefined),
+      right = new DesktopReplicaHost(() => undefined),
+      output = resolve("../../output/replica-business/host-history-collection", randomUUID());
+    databases.push(source, target);
+    hosts.push(left, right);
+    mkdirSync(output, { recursive: true });
+    source.exec(historyGcSql + METADATA_SQL);
+    target.exec(historyGcSql + METADATA_SQL);
+    const probes = new Map<string, DesktopReplicaHost>();
+    const states = seedHistoryGc(source),
+      id = (key: string) => canonicalJson(["document", key]);
+    for (const [host, actor, join] of [
+      [left, "a", false],
+      [right, "b", true],
+    ] as const)
+      host.register("data.db", {
+        configuration: { source: "host-history", epoch: "epoch", actor },
+        schemaRevision: 52,
+        join,
+        schedule: {
+          read: async () => ({ ...defaultReplicaSyncConfiguration, pollIntervalMs: 60_000 }),
+          write: async config => config,
         },
-        publicationPolicy: () => ({ scopes: () => ["history"], ready: () => true }),
-      },
-    });
-  try {
-    const a = await left.open("data.db", source, {
-      databaseName: "data.db",
-      connectionId: "history-left",
-    });
-    a.transaction(() => {
-      for (const key of ["v0", "v1", "v2", "unused"])
-        a.prepare("INSERT INTO content_history_retirements VALUES(?,'document',?)").run(
-          id(key),
-          key
-        );
-    })();
-    await left.start("data.db");
-    const b = await right.open("data.db", target, {
-      databaseName: "data.db",
-      connectionId: "history-right",
-    });
-    await right.start("data.db");
-    const round = async () => {
-      vi.setSystemTime(Date.now() + 20000);
-      await left.syncNow("data.db");
-      await right.syncNow("data.db");
-    };
-    for (let at = 0; at < 3; at++) await round();
-    const metadata = source
-        .prepare("SELECT id,metadata FROM content_history_versions ORDER BY id")
-        .all(),
-      trial = await left.beginCollection("data.db", {
-        action: "dry-run",
-        target: "history",
+        provider: async () => {
+          const provider = new LoopbackReplicaProvider(relay.url, relay.token);
+          return {
+            get: provider.get.bind(provider),
+            list: provider.list.bind(provider),
+            async putImmutable(name, bytes) {
+              await provider.putImmutable(name, bytes);
+              if (name.includes("/facts/gc/probes/")) probes.set(bytesHash(bytes), host);
+            },
+          };
+        },
+        policies: () => historyGcPolicies,
+        storeOptions: {
+          protocolEpoch: 1,
+          projector: historyReplicaProjection,
+          admitMaintenancePublication: admitReplicaHistoryGcPublication,
+          prepareApply: prepareReplicaHistoryGcApply,
+          deferApply: deferReplicaHistoryGcApply,
+          localRoots: {
+            read: () => ({ complete: true, roots: [] }),
+            facts: () => ({ complete: true, identities: [] }),
+          },
+          publicationPolicy: () => ({ scopes: () => ["history"], ready: () => true }),
+        },
       });
-    for (
-      let at = 0;
-      at < 8 &&
-      left.status("data.db").historyCollection?.plans.find(plan => plan.id === trial.id)?.phase !==
-        "dry-run";
-      at++
-    )
+    try {
+      const a = await left.open("data.db", source, {
+        databaseName: "data.db",
+        connectionId: "history-left",
+      });
+      a.transaction(() => {
+        for (const key of ["v0", "v1", "v2", "unused"])
+          a.prepare("INSERT INTO content_history_retirements VALUES(?,'document',?)").run(
+            id(key),
+            key
+          );
+      })();
+      await left.start("data.db");
+      const b = await right.open("data.db", target, {
+        databaseName: "data.db",
+        connectionId: "history-right",
+      });
+      await right.start("data.db");
+      const round = async () => {
+        vi.setSystemTime(Date.now() + 20000);
+        await left.syncNow("data.db");
+        await right.syncNow("data.db");
+      };
+      for (let at = 0; at < 3; at++) await round();
+      const metadata = source
+        .prepare("SELECT id,metadata FROM content_history_versions ORDER BY id")
+        .all();
+      const bodies = (db: Database.Database) =>
+        db.prepare("SELECT id,state FROM content_history_versions ORDER BY id").all();
+      const original = bodies(source);
+      const pair = [left, right];
+      const idlePoll = async (active: DesktopReplicaHost[]) => {
+        const since = Date.now();
+        await vi.advanceTimersByTimeAsync(60_000);
+        await vi.waitFor(() => {
+          for (const host of active) {
+            const status = host.status("data.db");
+            expect(status.phase).toBe("idle");
+            expect(status.recentRounds?.filter(item => item.finishedAt > since)).toContainEqual(
+              expect.objectContaining({ trigger: "poll", outcome: "no-change" })
+            );
+          }
+        });
+      };
+      // 两个相邻的轮值时段覆盖两端，不依赖哪台电脑先轮到。
+      const rotation = async (active = pair) => {
+        const first = Date.now();
+        await idlePoll(active);
+        vi.setSystemTime(first + 17 * 60_000);
+        await idlePoll(active);
+      };
+      expect(probes.size).toBe(0);
+      const legacy = outcome === "旧协议试算后执行";
+      if (legacy) {
+        await right.pause("data.db");
+        const trial = await left.beginCollection("data.db", {
+          action: "dry-run",
+          target: "history",
+        });
+        const status = () =>
+          left.status("data.db").historyCollection?.plans.find(plan => plan.id === trial.id);
+        await rotation([left]);
+        expect(status()).toMatchObject({ mode: "dry-run", phase: "waiting" });
+        expect([...probes.keys()]).toEqual([trial.id]);
+        await right.start("data.db");
+        for (let at = 0; at < 8 && status()?.phase !== "dry-run"; at++) await round();
+        expect(status()).toMatchObject({ phase: "dry-run", entries: 3 });
+        for (const db of [source, target]) {
+          expect(bodies(db)).toEqual(original);
+          expect(
+            Number(db.prepare("SELECT count(*) FROM replica_resource_gc_fences").pluck().get())
+          ).toBe(0);
+        }
+        expect([...probes.keys()]).toEqual([trial.id]);
+        probes.clear();
+        const execute = await left.beginCollection("data.db", {
+          action: "execute",
+          id: trial.id,
+          target: "history",
+        });
+        expect([...probes.keys()]).toEqual([execute.id]);
+      } else {
+        await rotation();
+        await vi.waitFor(() => expect(probes.size).toBe(1));
+      }
+      const [[probeId, issuer]] = [...probes];
+      const participant = issuer === left ? right : left;
+      const progress = (host: DesktopReplicaHost) =>
+        host.status("data.db").historyCollection?.plans.find(plan => plan.id === probeId);
+      vi.setSystemTime(Date.now() + 20_000);
+      await participant.syncNow("data.db");
+      for (const host of pair)
+        expect(progress(host)).toMatchObject({
+          mode: "execute",
+          entries: 3,
+          phase: expect.stringMatching(/^(waiting|quarantine)$/),
+        });
+      for (const db of [source, target]) {
+        expect(
+          db
+            .prepare("SELECT count(*) FROM content_history_versions WHERE state IS NULL")
+            .safeIntegers(false)
+            .pluck()
+            .get()
+        ).toBe(0);
+      }
+      const complete = legacy || outcome === "空闲自动完成";
+      if (!complete) {
+        const cancelling = outcome === "自动发起端中止" ? issuer : participant;
+        await cancelling.cancelCollection("data.db", probeId, undefined, "history");
+        expect(progress(cancelling)?.phase).toBe("aborted");
+      }
+      const terminal = complete ? "done" : "aborted";
+      for (let at = 0; at < 12 && pair.some(host => progress(host)?.phase !== terminal); at++)
+        await round();
+      for (const [at, host, db] of [
+        [0, left, source],
+        [1, right, target],
+      ] as const) {
+        expect(progress(host)).toMatchObject({ phase: terminal, entries: 3 });
+        expect(
+          db
+            .prepare(
+              "SELECT version_key FROM content_history_versions WHERE state IS NULL ORDER BY version_key"
+            )
+            .pluck()
+            .all()
+        ).toEqual(complete ? ["unused", "v0", "v1"] : []);
+        if (!complete) expect(bodies(db)).toEqual(original);
+        expect(
+          db.prepare("SELECT id,metadata FROM content_history_versions ORDER BY id").all()
+        ).toEqual(metadata);
+        expect(
+          db
+            .prepare(
+              "SELECT 1 FROM replica_resource_gc_fences f LEFT JOIN replica_resource_gc_releases r USING(plan_hash) WHERE r.phase IS NULL OR r.phase='observed'"
+            )
+            .get()
+        ).toBeUndefined();
+        expect(host.attached("data.db", at ? b : a)).toBe(true);
+        writeFileSync(join(output, `final-${at}.db`), db.serialize());
+      }
+      const reopened: Database.Database[] = [];
+      for (const [host, db, connectionId] of [
+        [left, source, "restart-left"],
+        [right, target, "restart-right"],
+      ] as const) {
+        const bytes = db.serialize();
+        await host.close("data.db");
+        const next = new Database(bytes);
+        databases.push(next);
+        reopened.push(next);
+        await host.open("data.db", next, { databaseName: "data.db", connectionId });
+        await host.start("data.db");
+      }
       await round();
-    expect(
-      left.status("data.db").historyCollection?.plans.find(plan => plan.id === trial.id)
-    ).toMatchObject({ phase: "dry-run", entries: 3 });
-    for (const db of [source, target]) {
-      expect(
-        db
-          .prepare("SELECT count(*) FROM content_history_versions WHERE state IS NULL")
-          .safeIntegers(false)
-          .pluck()
-          .get()
-      ).toBe(0);
-      expect(
-        Number(db.prepare("SELECT count(*) FROM replica_resource_gc_fences").pluck().get())
-      ).toBe(0);
-    }
-    const execute = await left.beginCollection("data.db", {
-      action: "execute",
-      id: trial.id,
-      target: "history",
-    });
-    for (
-      let at = 0;
-      at < 12 &&
-      [left, right].some(
-        host =>
-          host.status("data.db").historyCollection?.plans.find(plan => plan.id === execute.id)
-            ?.phase !== "done"
+      vi.setSystemTime(Date.now() + 24 * 60 * 60_000);
+      await rotation();
+      await round();
+      expect([...probes.keys()]).toEqual([probeId]);
+      for (const host of pair) expect(progress(host)?.phase).toBe(terminal);
+      if (!complete) for (const db of reopened) expect(bodies(db)).toEqual(original);
+      writeFileSync(
+        join(output, "host.json"),
+        JSON.stringify({
+          probeId,
+          outcome,
+          states: states.map(state => Buffer.from(state).toString("hex")),
+          left: left.status("data.db"),
+          right: right.status("data.db"),
+        })
       );
-      at++
-    )
-      await round();
-    for (const [at, host, db] of [
-      [0, left, source],
-      [1, right, target],
-    ] as const) {
-      expect(
-        host.status("data.db").historyCollection?.plans.find(plan => plan.id === execute.id)
-      ).toMatchObject({ phase: "done", entries: 3 });
-      expect(
-        db
-          .prepare(
-            "SELECT version_key FROM content_history_versions WHERE state IS NULL ORDER BY version_key"
-          )
-          .pluck()
-          .all()
-      ).toEqual(["unused", "v0", "v1"]);
-      expect(
-        db.prepare("SELECT id,metadata FROM content_history_versions ORDER BY id").all()
-      ).toEqual(metadata);
-      expect(
-        db
-          .prepare(
-            "SELECT 1 FROM replica_resource_gc_fences f LEFT JOIN replica_resource_gc_releases r USING(plan_hash) WHERE r.phase IS NULL OR r.phase='observed'"
-          )
-          .get()
-      ).toBeUndefined();
-      expect(host.attached("data.db", at ? b : a)).toBe(true);
-      writeFileSync(join(output, `final-${at}.db`), db.serialize());
+      console.info("[host-history-collection]", output);
+    } finally {
+      await left.close("data.db");
+      await right.close("data.db");
+      vi.useRealTimers();
     }
-    writeFileSync(
-      join(output, "host.json"),
-      JSON.stringify({
-        trial,
-        execute,
-        states: states.map(state => Buffer.from(state).toString("hex")),
-        left: left.status("data.db"),
-        right: right.status("data.db"),
-      })
-    );
-    console.info("[host-history-collection]", output);
-  } finally {
-    await left.close("data.db");
-    await right.close("data.db");
-    vi.useRealTimers();
   }
-});
+);
 const policies = (catalog: readonly TableDefinition[]): Record<string, TablePolicy> =>
   Object.fromEntries(
     catalog.map(table => [table.name, table.name === "home_panel_layout" ? {} : { scope: "local" }])
@@ -394,17 +475,52 @@ it("正式宿主接管原连接，普通业务写入自动传输，接收通知�
   expect(source.open).toBe(false);
 });
 
-it("退役来源仅在手动配对原库后保全离线原包并原位重新加入，登记丢确认重试后原缓存语句继续捕获", async () => {
+it("退役来源重新配对仅保留云端已确认数据，取消和后写保全原库，登记丢回执不重复安装", async () => {
   const relay = await startLocalReplicaRelay({ database: ":memory:" });
   relays.push(relay);
-  const source = database(),
+  const directory = resolve("../../output/replica-business/actor-rejoin-desktop", randomUUID());
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const source = new Database(join(directory, "data.db")),
     target = database(),
     values = new Map<string, string>();
+  source.exec(MAIN_SQL);
+  databases.push(source);
+  const sessionDir = join(directory, "sessions", "data");
+  const sessionFile = join(sessionDir, "session.jsonl");
+  const backup = join(directory, "backup", "session.jsonl");
+  const offlineSession =
+    '{"type":"session","version":3,"id":"offline","cwd":"local","timestamp":"2026-12-03T00:00:00Z"}\n';
+  mkdirSync(sessionDir, { recursive: true });
+  mkdirSync(join(directory, "backup"), { recursive: true });
+  writeFileSync(sessionFile, offlineSession);
+  writeFileSync(backup, offlineSession);
   for (const db of [source, target])
     db.exec(
       "PRAGMA foreign_keys=ON;CREATE TABLE guard_parent(id INTEGER PRIMARY KEY);CREATE TABLE guard_child(id INTEGER REFERENCES guard_parent(id) DEFERRABLE INITIALLY DEFERRED)"
     );
   ContentIdentityTable.establishBaseline(source);
+  const peerPolicies = (catalog: readonly TableDefinition[]) => ({
+    ...policies(catalog),
+    library_identity: libraryIdentityReplicationPolicy,
+  });
+  const uploads: string[] = [];
+  let onRead: (() => void) | undefined;
+  const connect = async () => {
+    const provider = new LoopbackReplicaProvider(relay.url, relay.token);
+    return {
+      get: async (name: string) => {
+        const trigger = onRead;
+        onRead = undefined;
+        trigger?.();
+        return provider.get(name);
+      },
+      list: provider.list.bind(provider),
+      putImmutable: async (name: string, bytes: Uint8Array) => {
+        uploads.push(name);
+        await provider.putImmutable(name, bytes);
+      },
+    };
+  };
   let lose = false;
   const registrations = new ReplicaRegistrations({
     read: async key => values.get(key),
@@ -428,7 +544,7 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
     locationId: "rejoin-location",
     registrations,
     enrollment: { initialization: "create", providerId: "bytes" },
-    policies,
+    policies: peerPolicies,
     check: () => undefined,
   });
   registration = await registrations.update(registration, { phase: "active" });
@@ -445,16 +561,17 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
     configuration: config,
     schemaRevision: registration.schemaRevision,
     join: false,
-    policies,
+    policies: peerPolicies,
     storeOptions: { protocolEpoch: 1, compatibleReadEpochs: [] },
-    provider: async () => new LoopbackReplicaProvider(relay.url, relay.token),
+    provider: connect,
     enabled: async () => (await registrations.read(original))!.enabled,
-    async rejoin(store, check) {
+    async rejoin(store, check, download) {
       registration = await rejoinDesktopReplicaActor(
         { registrations, generation: "rejoin" },
         registration,
         store,
-        check
+        check,
+        download
       );
     },
   });
@@ -478,13 +595,15 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
       .pluck()
       .get() as string
   );
+  DocumentTaskIdentitiesTable.prepare(source);
+  const previousProjection = DocumentTaskIdentitiesTable.requireReady(source);
   const insert = a.prepare("INSERT INTO home_panel_layout VALUES(?,0,0,1)");
   await left.start("data.db");
   right.register("data.db", {
     configuration: { ...config, actor: "other" },
     schemaRevision: registration.schemaRevision,
     join: true,
-    policies,
+    policies: peerPolicies,
     storeOptions: { protocolEpoch: 1, compatibleReadEpochs: [] },
     provider: async () => new LoopbackReplicaProvider(relay.url, relay.token),
   });
@@ -494,9 +613,13 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
   });
   await right.start("data.db");
   await left.start("data.db");
+  insert.run("shared");
+  await left.syncNow("data.db");
+  await right.syncNow("data.db");
   await left.pause("data.db");
+  uploads.length = 0;
   insert.run("offline-original");
-  const packet = source.prepare("SELECT id,payload FROM replica_events ORDER BY id").all();
+
   await right.retireDevice("data.db", config.actor);
   await expect(left.syncNow("data.db")).rejects.toThrow("REPLICA_DEVICE_RETIRED");
   await expect(left.start("data.db")).rejects.toThrow("REPLICA_DEVICE_RETIRED");
@@ -506,10 +629,34 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
     "REPLICA_PAIRING_MISMATCH"
   );
   expect(await registrations.actorReplacement(original)).toBeUndefined();
+  b.prepare("INSERT INTO home_panel_layout VALUES('tail',1,0,2)").run();
   await right.syncNow("data.db");
-  expect(b.prepare("SELECT panel_id FROM home_panel_layout").all()).toEqual([]);
+  const panels = (db: Database.Database) =>
+    db.prepare("SELECT panel_id FROM home_panel_layout ORDER BY panel_id").pluck().all();
+  expect(panels(target)).toEqual(["shared", "tail"]);
+  let cancelled = false;
+  onRead = () => {
+    cancelled = true;
+  };
+  await expect(
+    left.rejoin("data.db", replicaPairing(original), () => {
+      if (cancelled) throw new DOMException("cancelled", "AbortError");
+    })
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect(panels(source)).toEqual(["offline-original", "shared"]);
+  expect(readFileSync(sessionFile, "utf8")).toBe(offlineSession);
+  const updated =
+    offlineSession +
+    '{"type":"message","id":"edit","parentId":null,"timestamp":"2026-12-03T00:00:01Z","message":{"role":"user","content":"local"}}\n';
+  onRead = () => writeFileSync(sessionFile, updated);
+  await expect(pair()).rejects.toThrow("REPLICA_PLAN_STALE");
+  expect(readFileSync(sessionFile, "utf8")).toBe(updated);
+  onRead = () => insert.run("during-download");
+  await expect(pair()).rejects.toThrow("REPLICA_PLAN_STALE");
+  expect(panels(source)).toEqual(["during-download", "offline-original", "shared"]);
+  const packet = source.prepare("SELECT id,payload FROM replica_events ORDER BY id").all();
   source.exec(
-    "CREATE TEMP TRIGGER fail_actor AFTER UPDATE OF actor_id ON replica_state BEGIN INSERT INTO guard_child VALUES(404);END"
+    "CREATE TEMP TRIGGER fail_actor AFTER INSERT ON schema_meta WHEN NEW.key='replica:rejoin' BEGIN INSERT INTO guard_child VALUES(404);END"
   );
   await expect(pair()).rejects.toThrow(/FOREIGN KEY/i);
   expect(
@@ -523,23 +670,61 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
   expect(source.prepare("SELECT actor_id FROM replica_state").pluck().get()).toBe(original.actor);
   expect(source.prepare("SELECT id,payload FROM replica_events ORDER BY id").all()).toEqual(packet);
   source.exec("DROP TRIGGER fail_actor");
+  expect(readFileSync(sessionFile, "utf8")).toBe(updated);
+  expect(uploads).toEqual([]);
+  // 旧版已原地换身份时，原库没有新库安装凭据，重开对齐登记也不能解除停推。
+  await source.backup(join(directory, "legacy.db"));
+  const legacy = new Database(join(directory, "legacy.db"));
+  databases.push(legacy);
+  const reopenRegistration = () => {
+    const saved = new Map(values);
+    return new ReplicaRegistrations({
+      read: async key => saved.get(key),
+      compare: async (key, expected, value) => {
+        if (saved.get(key) !== expected) return false;
+        saved.set(key, value);
+        return true;
+      },
+    });
+  };
+  const legacyRegistrations = reopenRegistration();
+  const intent = await legacyRegistrations.actorReplacement(original);
+  if (!intent) throw new Error("缺少退役意图");
+  replaceReplicaActor(
+    { db: legacy, stamp: () => "before" },
+    { ...config, profile: original.profileHash, generation: original.generation, protocolEpoch: 1 },
+    {
+      intent,
+      expected: "before",
+      rebind: db => rebindMainReplicaProfileActor(db, original, intent.actor),
+    }
+  );
+  await confirmDesktopReplicaActor({
+    database: legacy,
+    generation: original.generation,
+    registrations: legacyRegistrations,
+  });
+  expect((await legacyRegistrations.read(original))?.actor).toBe(intent.actor);
+  expect(await legacyRegistrations.actorReplacement(original)).toEqual(intent);
+  expect(legacy.prepare("SELECT id,payload FROM replica_events ORDER BY id").all()).toEqual(packet);
   lose = true;
   await expect(pair()).rejects.toThrow("lost actor registration acknowledgement");
   expect(await registrations.actorReplacement(original)).toMatchObject({
     phase: "pending",
     previousActor: original.actor,
   });
-  const reopened = new Database(source.serialize()),
-    recoveredValues = new Map(values);
+  expect(uploads).toEqual([]);
+  expect(panels(source)).toEqual(["shared", "tail"]);
+  expect(existsSync(sessionFile)).toBe(false);
+  expect(readFileSync(backup, "utf8")).toBe(offlineSession);
+  insert.run("before-registration");
+  expect(panels(source)).toEqual(["before-registration", "shared", "tail"]);
+  expect(uploads).toEqual([]);
+  const installed = source.prepare("SELECT id,payload FROM replica_events ORDER BY id").all();
+  await source.backup(join(directory, "reopened.db"));
+  const reopened = new Database(join(directory, "reopened.db"));
   databases.push(reopened);
-  const reopenedRegistrations = new ReplicaRegistrations({
-    read: async key => recoveredValues.get(key),
-    compare: async (key, expected, value) => {
-      if (recoveredValues.get(key) !== expected) return false;
-      recoveredValues.set(key, value);
-      return true;
-    },
-  });
+  const reopenedRegistrations = reopenRegistration();
   await confirmDesktopReplicaActor({
     database: reopened,
     generation: original.generation,
@@ -550,7 +735,7 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
     reopened.prepare("SELECT actor_id FROM replica_state").pluck().get()
   );
   expect(reopened.prepare("SELECT id,payload FROM replica_events ORDER BY id").all()).toEqual(
-    packet
+    installed
   );
   await pair();
   expect(registration.actor).not.toBe(original.actor);
@@ -563,35 +748,44 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
         .get() as string
     )
   ).toEqual({ ...pathBefore, actor: registration.actor });
-  expect(
-    source
-      .prepare("SELECT id,payload FROM replica_events WHERE actor=? ORDER BY id")
-      .all(original.actor)
-  ).toEqual(packet);
+  expect(source.prepare("SELECT id,payload FROM replica_events ORDER BY id").all()).toEqual(
+    installed
+  );
+  expect(panels(source)).toEqual(["before-registration", "shared", "tail"]);
   insert.run("after-rejoin");
-  await vi.waitFor(async () => {
-    await left.syncNow("data.db");
-    await right.syncNow("data.db");
-    expect(
-      b.prepare("SELECT panel_id FROM home_panel_layout ORDER BY panel_id").pluck().all()
-    ).toEqual(["after-rejoin", "offline-original"]);
-  });
-  expect(
-    source
-      .prepare("SELECT actor,sequence,lamport FROM replica_events ORDER BY lamport")
+  await left.syncNow("data.db");
+  await right.syncNow("data.db");
+  expect(panels(target)).toEqual(["after-rejoin", "before-registration", "shared", "tail"]);
+  expect(panels(source)).toEqual(panels(target));
+  const actors = (db: Database.Database) =>
+    db
+      .prepare("SELECT actor,sequence FROM replica_events ORDER BY lamport")
       .safeIntegers(true)
-      .all()
-  ).toEqual([
-    { actor: original.actor, sequence: 1n, lamport: 1n },
-    { actor: registration.actor, sequence: 1n, lamport: 2n },
+      .all();
+  expect(actors(source)).toEqual([
+    { actor: original.actor, sequence: 1n },
+    { actor: "other", sequence: 1n },
+    { actor: registration.actor, sequence: 1n },
+    { actor: registration.actor, sequence: 2n },
   ]);
-  expect(
-    source.prepare("SELECT count(*) FROM replica_outbox").safeIntegers(true).pluck().get()
-  ).toBe(2n);
+  expect(actors(target)).toEqual(actors(source));
   expect(left.attached("data.db", a)).toBe(true);
   expect(source.open).toBe(true);
-  const directory = resolve("../../output/replica-business/actor-rejoin-desktop", randomUUID());
-  mkdirSync(directory, { recursive: true });
+  expect(DocumentTaskIdentitiesTable.prepare(source)).toBe(true);
+  expect(DocumentTaskIdentitiesTable.requireReady(source)).not.toBe(previousProjection);
+  for (const [domain, column, action] of [
+    ["data_change", "operation", "upsert"],
+    ["plugin_event", "action", "updated"],
+  ]) {
+    source.exec(`UPDATE ${domain}_state SET retention=1 WHERE id='main'`);
+    const log = source.prepare(
+      `INSERT INTO ${domain}_log(domain,entity_id,${column}) VALUES('content',?,?)`
+    );
+    log.run("first", action);
+    log.run("second", action);
+    expect(source.prepare(`SELECT entity_id FROM ${domain}_log`).pluck().all()).toEqual(["second"]);
+  }
+
   writeFileSync(join(directory, "source.sqlite"), source.serialize());
   writeFileSync(join(directory, "receiver.sqlite"), target.serialize());
   writeFileSync(
@@ -1447,7 +1641,7 @@ it("本机调度端口关闭自动网络但保留普通编辑，动态修改配�
   }
 });
 
-it("主动优化持有写入保护，恢复后原连接上的新修改仍能双向送达", async () => {
+it("自动恢复让路给编辑和切库，主动优化持有写入保护，恢复后原连接上的新修改仍能双向送达", async () => {
   const { ManualSpaceHost } =
     await import("../../main/modules/database-replication/manual-space-host");
   const { optimizeSpace } = await import("../../main/modules/database-replication/manual-space");
@@ -1483,11 +1677,13 @@ it("主动优化持有写入保护，恢复后原连接上的新修改仍能双�
     const write = a.prepare("INSERT INTO home_panel_layout VALUES(?,0,0,1)");
     const read = (db: Database.Database) =>
       db.prepare("SELECT panel_id FROM home_panel_layout ORDER BY panel_id").pluck().all();
-    write.run("earlier");
-    await vi.waitFor(() => {
-      expect(read(b)).toEqual(["earlier"]);
-      expect(left.status("data.db").phase).not.toBe("syncing");
+    const request = () => ({ database: "data.db", token: "left", runId: randomUUID() });
+    const recovery = () => ({
+      started: Promise.withResolvers<Int32Array>(),
+      release: Promise.withResolvers<void>(),
     });
+    let task = recovery();
+    let recovering = false;
     const host = new ManualSpaceHost(
       () => ({
         name: "data.db",
@@ -1497,6 +1693,7 @@ it("主动优化持有写入保护，恢复后原连接上的新修改仍能双�
         check: () => expect(source.open).toBe(true),
       }),
       async (file, control, progress) => {
+        expect(recovering).toBe(false);
         const worker = new Database(file);
         try {
           expect(() => write.run("blocked")).toThrow();
@@ -1504,12 +1701,60 @@ it("主动优化持有写入保护，恢复后原连接上的新修改仍能双�
         } finally {
           worker.close();
         }
+      },
+      async (_, control) => {
+        recovering = true;
+        task.started.resolve(control);
+        await task.release.promise;
+        recovering = false;
+        return "recovered";
       }
     );
-    const result = await host.run(
-      { database: "data.db", token: "left", runId: randomUUID() },
-      () => undefined
-    );
+    mkdirSync(source.name + ".tau-space.recovery-" + randomUUID());
+    const startRecovery = async () => {
+      await vi.waitFor(() => expect(left.status("data.db").phase).not.toBe("syncing"));
+      task = recovery();
+      const current = request();
+      const result = host.recover(current);
+      const control = await Promise.race([
+        task.started.promise,
+        result.then(status => {
+          throw Error(`Recovery ended before worker admission: ${status}`);
+        }),
+      ]);
+      return { current, result, control, release: task.release.resolve };
+    };
+
+    const editing = await startRecovery();
+    expect(host.busy).toBe(false);
+    write.run("earlier");
+    await vi.waitFor(() => {
+      expect(read(b)).toEqual(["earlier"]);
+      expect(Atomics.load(editing.control, 0)).toBe(1);
+    });
+    editing.release();
+    expect(await editing.result).toBe("deferred");
+
+    const stopping = await startRecovery();
+    expect(host.stop(request())).toBe(false);
+    expect(host.stop(stopping.current)).toBe(true);
+    expect(Atomics.load(stopping.control, 0)).toBe(1);
+    stopping.release();
+    expect(await stopping.result).toBe("deferred");
+
+    const switching = await startRecovery();
+    host.cancelRecovery();
+    expect(Atomics.load(switching.control, 0)).toBe(1);
+    switching.release();
+    expect(await switching.result).toBe("deferred");
+
+    const preempted = await startRecovery();
+    const manual = host.run(request(), () => undefined);
+    expect(Atomics.load(preempted.control, 0)).toBe(1);
+    expect(await host.recover(request())).toBe("deferred");
+    preempted.release();
+    expect(await preempted.result).toBe("deferred");
+    const result = await manual;
     expect(result.receipt).toEqual({
       databaseSafetyConfirmed: true,
       optimizationSucceededConfirmed: true,

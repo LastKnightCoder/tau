@@ -2,8 +2,8 @@ CREATE TEMP VIEW history_raw AS
 SELECT d.document_id,e.sequence,e.checkpoint,e.metadata,e.document_id AS native_id,
   CASE WHEN json_extract(e.metadata,'$.kind')='baseline' THEN
     CASE WHEN json_type(e.metadata,'$.stateHash')='text' THEN
-      'observed-base:'||json_array(e.document_id,json_extract(e.metadata,'$.stateHash'),e.metadata)
-    ELSE 'observed-mobile-base:'||json_array(e.document_id,e.baseline_id,e.metadata) END
+      'observed-base:'||json_array(CASE WHEN json_array_length(e.document_id)=3 THEN json_remove(e.document_id,'$[2]')||'' ELSE e.document_id END,json_extract(e.metadata,'$.stateHash'),e.metadata)
+    ELSE 'observed-mobile-base:'||json_array(CASE WHEN json_array_length(e.document_id)=3 THEN json_remove(e.document_id,'$[2]')||'' ELSE e.document_id END,e.baseline_id,e.metadata) END
   ELSE 'op:'||COALESCE(json_extract(e.metadata,'$.groupOperationId'),e.operation_id) END AS native_key,
   CASE WHEN json_extract(e.metadata,'$.kind')='baseline' THEN 'mobile-base:'||e.baseline_id END AS legacy_key
 FROM temp.history_documents d JOIN history_cache.local_content_history e ON e.document_id=d.cache_id;

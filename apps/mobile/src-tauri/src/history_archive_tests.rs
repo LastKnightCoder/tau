@@ -157,6 +157,63 @@ fn mobile_archive_binds_the_original_bytes_even_when_the_replica_seed_changes() 
 }
 
 #[test]
+fn rejoined_library_captures_only_new_local_history_without_publishing_generation() {
+    let directory = TempDir::new();
+    let path = directory.path().join("cache.db");
+    let cache = Connection::open(&path).unwrap();
+    content_history::prepare(&cache).unwrap();
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(include_str!(
+        "../../../../packages/db-schema/schema/main.sql"
+    ))
+    .unwrap();
+    db.execute_batch("INSERT INTO library_identity VALUES(1,'library','original',NULL,1);
+        INSERT INTO contents(id,create_time,update_time,content)VALUES(1,1,1,'[]');
+        INSERT INTO content_documents(content_id,document_id,format_version,contract_ids,revision)VALUES(1,'article',4,'[]','body');
+        INSERT OR REPLACE INTO schema_meta(key,value,updated_at) VALUES('local_generation','rejoin-isolated',1);").unwrap();
+    let write = |meta: &Value, base: &[u8], op: &str| {
+        content_history::record(&cache, meta, base, true, None).unwrap();
+        content_history::record(
+            &cache,
+            meta,
+            op.as_bytes(),
+            false,
+            Some(&edit(op, None, None)),
+        )
+        .unwrap();
+    };
+    write(&metadata(), b"old-base", "offline");
+    capture(&mut db, &path, None, false, None).unwrap();
+    assert!(!db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM content_history_versions)",
+            [],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap());
+    let mut current = metadata();
+    current["source"]["generation"] = json!("rejoin-isolated");
+    write(&current, b"fresh-base", "fresh");
+    capture(&mut db, &path, Some("article"), false, None).unwrap();
+    let state = db.query_row(
+        "SELECT p.state FROM content_history_versions v JOIN content_history_versions p ON p.id=v.previous_id WHERE v.version_key='op:fresh'",
+        [], |row|row.get::<_,Vec<u8>>(0)
+    ).unwrap();
+    assert_eq!(state, b"fresh-base");
+    assert!(!db.query_row("SELECT EXISTS(SELECT 1 FROM content_history_versions WHERE version_key='op:offline' OR instr(version_key,'rejoin-isolated')>0)", [], |row|row.get::<_,bool>(0)).unwrap());
+    assert_eq!(
+        cache
+            .query_row(
+                "SELECT state FROM local_content_history WHERE operation_id='offline'",
+                [],
+                |r| r.get::<_, Vec<u8>>(0)
+            )
+            .unwrap(),
+        b"offline"
+    );
+}
+
+#[test]
 fn downgraded_reader_keeps_the_local_undo_target() {
     let db = Connection::open_in_memory().unwrap();
     content_history::prepare(&db).unwrap();

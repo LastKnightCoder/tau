@@ -205,6 +205,7 @@ export async function requestMainReplicaRegistrationObservation(
           epoch: pairing.epoch,
           dataScope: pairing.dataScope,
           schemaHistory: pairing.schemaHistory,
+          archive: pairing.archive,
         }
       : {}),
   });

@@ -396,7 +396,8 @@ fn commit_changes(
             } else {
                 !BASELINE_METADATA.contains(&row.table())
                     && !(join.is_some_and(|join| join.rollup.is_some())
-                        && super::replica_rollup::INSTALL_METADATA.contains(&row.table()))
+                        && (super::replica_rollup::INSTALL_METADATA.contains(&row.table())
+                            || row.table() == "replica_rollup_frames"))
                     && !prepared_tables.iter().any(|table| table == row.table())
                     && !(join.is_some()
                         && configuration
@@ -477,8 +478,25 @@ fn commit_changes(
             db.execute("UPDATE replica_capture_state SET schema_cookie=(SELECT schema_version FROM pragma_schema_version)WHERE id='main'",[]).map_err(|e|e.to_string())?;
         }
         capture::verify_configuration(db, configuration)?;
+        if let Some(raw) = super::migrator::get_meta(
+            db,
+            &format!("replica:definition:{}", configuration.profile_hash),
+        )? {
+            let definition: serde_json::Value =
+                serde_json::from_str(&raw).map_err(|_| "REPLICA_PROFILE_INVALID")?;
+            if !definition["policies"].is_object() {
+                return Err("REPLICA_PROFILE_INVALID".into());
+            }
+            super::capture_registration::remember_capture_policies(
+                db,
+                &configuration.profile_hash,
+                &definition["policies"],
+            )?;
+        }
         if let Some(witness) = join.and_then(|join| join.rollup.as_ref()) {
             super::replica_rollup::verify(db, witness, configuration)?;
+        } else if db.query_row("SELECT CASE WHEN json_valid(CAST(checkpoint AS TEXT)) THEN json_type(CAST(checkpoint AS TEXT),'$.archive') IS NOT NULL ELSE 0 END FROM replica_state WHERE id='main'", [], |row|row.get::<_,bool>(0)).map_err(|_|"REPLICA_BOOTSTRAP_INVALID")? {
+            return Err("REPLICA_BOOTSTRAP_INVALID: 缺少归档见证".into());
         }
         if join.is_some() {
             crate::database::plugin_events::reset(db)?;

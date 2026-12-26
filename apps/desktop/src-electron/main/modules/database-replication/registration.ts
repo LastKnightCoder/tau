@@ -1,4 +1,5 @@
 import {
+  discardPreparations,
   prepareLocalSchema,
   hasPendingUpgrade,
   checkUpgrade,
@@ -9,7 +10,10 @@ import { activationDiagnostics, traceActivation } from "./activation-diagnostics
 import { runActivationWorker } from "./activation-worker";
 import type { ReplicaProgressListener } from "@tau/database-replication/progress";
 import { settleOperationDailyCounts } from "@tau/database-replication/main/operation-counts";
-import { replaceReplicaActor } from "@tau/database-replication/actor-replacement";
+import { replicaActorRetirement } from "@tau/database-replication/actor-replacement";
+import { resumeRejoinDocuments } from "./rejoin-documents";
+import { finishRejoinSessions } from "./rejoin-sessions";
+import { installedRejoin, type RejoinDownload } from "./rejoin";
 import {
   runReplicaUpgrade,
   verifiedUpgradeOpening,
@@ -22,7 +26,7 @@ import {
   describeMainReplicaSchemaHistory,
   initializeMainReplicaProfileHistory,
   readMainReplicaProfilePath,
-  rebindMainReplicaProfileActor,
+  rememberCapturePolicies,
   recoverMainReplicaProfilePath,
   rememberMainReplicaProfile,
 } from "@tau/database-replication/main/profile-material";
@@ -50,7 +54,6 @@ import {
 import { type TableDefinition, type TablePolicy } from "@tau/db-schema/replication";
 import replicaSchema from "@tau/db-schema/schema/main-replica.sql?raw";
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
-import replicaVersion from "@tau/db-schema/schema/replication-version.json";
 import type Database from "better-sqlite3";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -97,61 +100,69 @@ export async function confirmDesktopReplicaActor(input: {
     | { source_id: string; epoch: string; actor_id: string; profile_hash: string }
     | undefined;
   if (!state || state.actor_id !== intent.actor) return;
-  const result = replaceReplicaActor(
-    { db: database, stamp: () => "" },
-    {
-      source: saved.sourceId,
-      epoch: saved.epoch,
-      actor: saved.actor,
-      profile: state.profile_hash,
-      generation: saved.generation,
-      protocolEpoch: replicaVersion.protocolEpoch,
-    },
-    {
-      intent,
-      expected: "installed",
-      rebind: (db, actor) => rebindMainReplicaProfileActor(db, { ...saved, actor }, intent.actor),
-    }
-  );
-  if (result !== "known")
-    throw new Error("REPLICA_ACTOR_REPLACEMENT_WAITING: 已安装身份在确认期间变化");
-  await input.registrations.completeActorReplacement(intent, state.actor_id);
+  if (state.source_id !== intent.sourceId || state.epoch !== intent.epoch)
+    throw new Error("REPLICA_ACTOR_REPLACEMENT_INVALID");
+  if (installedRejoin(database, intent)) {
+    await resumeRejoinDocuments(database);
+    finishRejoinSessions(database);
+    await input.registrations.completeActorReplacement(intent, state.actor_id);
+    return;
+  }
+  // 旧版可能仅换了身份。对齐本地登记以便开库，保留未完成状态，禁止发送原队列。
+  await input.registrations.alignPendingActor(intent, state.actor_id);
 }
 
 export async function rejoinDesktopReplicaActor(
-  input: {
-    registrations: ReplicaRegistrations;
-    generation: string;
-  },
+  input: { registrations: ReplicaRegistrations; generation: string },
   registration: ReplicaRegistration,
   store: ReplicaStore,
-  check: () => void
+  check: () => void,
+  download: RejoinDownload
 ): Promise<ReplicaRegistration> {
   check();
-  const pending = await input.registrations.actorReplacement(registration);
+  const pending = await input.registrations.actorReplacement(registration, true);
   check();
-  const digest = pending?.retirement ?? store.retirement();
-  if (!digest)
-    return requireCurrentReplicaRegistration(input.registrations, {
-      ...registration,
-      actor: store.configuration.actor,
-    });
+  const db = store.driver.db;
+  if (
+    pending &&
+    installedRejoin(db, pending) &&
+    (pending.phase === "pending" || !store.retirement())
+  ) {
+    await resumeRejoinDocuments(db);
+    finishRejoinSessions(db);
+    return input.registrations.completeActorReplacement(pending, pending.actor);
+  }
+  const previousActor = pending?.phase === "pending" ? pending.previousActor : registration.actor;
+  const digest = replicaActorRetirement(db, { ...store.configuration, actor: previousActor });
+  if (
+    !digest ||
+    registration.generation !== input.generation ||
+    store.configuration.actor !== registration.actor
+  )
+    throw new Error("REPLICA_ACTOR_REPLACEMENT_WAITING");
   const intent =
-    pending ??
-    (await input.registrations.requestActorReplacement(
-      await requireCurrentReplicaRegistration(input.registrations, registration),
-      digest
-    ));
+    pending?.phase === "pending"
+      ? pending
+      : await input.registrations.requestActorReplacement(
+          await requireCurrentReplicaRegistration(input.registrations, registration),
+          digest
+        );
+  if (
+    intent.phase !== "pending" ||
+    intent.epoch !== registration.epoch ||
+    ![intent.actor, intent.previousActor].includes(registration.actor)
+  )
+    throw new Error("REPLICA_ACTOR_REPLACEMENT_INVALID");
   check();
-  const result = store.replaceActor({
-    intent,
-    expected: store.driver.stamp(),
-    generation: input.generation,
-    rebind: (db, actor) =>
-      rebindMainReplicaProfileActor(db, { ...registration, actor }, intent.actor),
+  await download(registration, intent, async () => {
+    const current = await requireCurrentReplicaRegistration(input.registrations, registration);
+    const known = await input.registrations.actorReplacement(current);
+    check();
+    if (!current.enabled || current.intentId !== registration.intentId || known?.id !== intent.id)
+      throw new Error("REPLICA_REGISTRATION_CONFLICT");
   });
-  if (result === "stale") throw new Error("REPLICA_ACTOR_REPLACEMENT_WAITING: 本机原增量已变化");
-  return input.registrations.completeActorReplacement(intent, store.configuration.actor);
+  if (!installedRejoin(db, intent)) throw new Error("REPLICA_ACTOR_REPLACEMENT_WAITING");
+  return input.registrations.completeActorReplacement(intent, intent.actor);
 }
 
 type RegistrationInput = {
@@ -539,8 +550,20 @@ async function upgradeDesktopReplicaRegistration(
     state.profileHash === path.steps.at(-1)?.profile &&
     replicaMetadataStorageReady(database) &&
     !hasPendingUpgrade(database)
-  )
+  ) {
+    if (input.backgroundUpgradeDirectory && !input.policies && !database.memory)
+      void discardPreparations(
+        database,
+        input.backgroundUpgradeDirectory,
+        input.generation,
+        () => {
+          input.signal?.throwIfAborted();
+          input.checkCurrent?.();
+        },
+        input.historicalFiles
+      ).catch(() => undefined);
     return;
+  }
   const capture = prepareReplicaDatabaseConnection(database);
   let directory: string | undefined;
   let completed = false;
@@ -556,7 +579,8 @@ async function upgradeDesktopReplicaRegistration(
         state.profileHash,
         input.backgroundUpgradeDirectory,
         input.migrateSchema,
-        check
+        check,
+        input.historicalFiles
       );
       input.assertCurrentSchema();
       completed = true;
@@ -655,6 +679,7 @@ export async function restoreDesktopReplicaRegistration(input: {
   readonly onUpgradeProgress?: ReplicaProgressListener;
   readonly diagnostics?: Parameters<typeof runActivationWorker>[3];
   readonly backgroundUpgradeDirectory?: string;
+  readonly historicalFiles?: readonly string[];
   readonly migrateSchema?: typeof import("../main-schema").ensureMainSchema;
   readonly upgradeVerification?: () => Promise<UpgradeJob["verification"]>;
   readonly policies?: DesktopReplicaRegistration["policies"];
@@ -692,6 +717,8 @@ export async function restoreDesktopReplicaRegistration(input: {
     return false;
   input.assertCurrentSchema();
   rememberMainReplicaProfile(database, inspected.profile);
+  if (!input.policies && !pending)
+    rememberCapturePolicies(database, inspected.profile, SCHEMA_REVISION);
   let registration = inspected.registration;
   const current = async () => {
     const saved = await requireCurrentReplicaRegistration(input.registrations, registration);
@@ -704,6 +731,7 @@ export async function restoreDesktopReplicaRegistration(input: {
     throw new Error("REPLICA_PROFILE_CHANGED");
   const syncUpgrade: DesktopSyncUpgrade | undefined = pending && {
     ...pending,
+    historicalFiles: input.historicalFiles,
     async current() {
       const expected = registration.intentId;
       const saved = await current();
@@ -778,8 +806,22 @@ export async function restoreDesktopReplicaRegistration(input: {
       registration = await input.registrations.update(registration, { phase: "active" });
     },
     enabled: async () => (await current()).enabled,
-    async rejoin(store, check) {
-      registration = await rejoinDesktopReplicaActor(input, registration, store, check);
+    pairingRequired: Boolean(await input.registrations.actorReplacement(registration)),
+    async rejoin(store, check, download) {
+      registration = await rejoinDesktopReplicaActor(
+        input,
+        registration,
+        store,
+        check,
+        async (saved, intent, authorize) => {
+          try {
+            await download(saved, intent, authorize);
+          } finally {
+            if (store.driver.db.open && installedRejoin(store.driver.db, intent))
+              registration = { ...registration, actor: intent.actor };
+          }
+        }
+      );
       check();
     },
     async provider(signal) {

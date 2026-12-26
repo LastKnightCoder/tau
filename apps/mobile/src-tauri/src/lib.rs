@@ -137,6 +137,7 @@ pub fn run() {
                     database::release_pdf_sessions();
                 }
                 database::replica_snapshot::pages::release_window(window.label());
+                database::replica_snapshot::release_window(window.label());
                 let owner = window.label().to_owned();
                 let destroyed = std::time::Instant::now();
                 tauri::async_runtime::spawn_blocking(move || {
@@ -306,7 +307,7 @@ pub fn run() {
             database::capture_exchange::replica_bootstrap_commit,
             database::replica_changeset_transfer::replica_changeset_transfer,
             database::capture_exchange::replica_capture_extend,
-            database::actor_replacement::replica_actor_replace,
+            database::actor_replacement::replica_actor_install,
             database::actor_replacement::replica_actor_observe,
             database::capture_exchange::replica_capture_snapshot,
             database::capture_exchange::replica_capture_observe,
@@ -325,6 +326,7 @@ pub fn run() {
             database::replica_exchange::replica_diagnostic_query,
             database::local_compaction::replica_compact_batch,
             database::manual_space::space_inspect,
+            database::manual_space::space_recover,
             database::manual_space::space_run,
             database::manual_space::space_stop,
             history_preparation::prepare_content_history,

@@ -186,7 +186,7 @@ pub(crate) fn assert_legacy_sync(root: &std::path::Path, name: &str) -> Result<(
     Ok(())
 }
 
-fn catalog(db: &Connection) -> rusqlite::Result<Vec<Value>> {
+pub(super) fn catalog(db: &Connection) -> rusqlite::Result<Vec<Value>> {
     let mut query = db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")?;
     let tables = query.query_map([], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -318,7 +318,7 @@ pub(crate) fn observe(
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        raw.map(|value| serde_json::from_str(&value))
+        raw.map(|value| super::capture::layout::configuration(&value))
             .transpose()
             .map_err(|_| {
                 "REPLICA_REGISTRATION_MIGRATION_REQUIRED: 原捕获配置须显式接管".to_string()
@@ -593,6 +593,10 @@ pub(super) fn exit_to_overwrite(
     if before != super::replica_commit::token(&tx)? {
         return Err("REPLICA_REGISTRATION_CONFLICT".into());
     }
+    let upgrade = super::replica_upgrade::pending::read(&tx)
+        .ok()
+        .flatten()
+        .filter(|marker| marker.original.generation == request.generation);
     tx.execute_batch(include_str!(
         "../../../../../packages/db-schema/src/replication/exit.sql"
     ))
@@ -606,7 +610,11 @@ pub(super) fn exit_to_overwrite(
     )
     .map_err(|e| e.to_string())?;
     super::replica_library_publication::mark_overwrite(root, &request.database, &tx)?;
-    tx.commit().map_err(|e| e.to_string())
+    tx.commit().map_err(|e| e.to_string())?;
+    if let Some(boundary) = upgrade {
+        boundary.cleanup(db);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -688,6 +696,7 @@ mod tests {
         let (root, db) = registration_fixture();
         db.execute_batch("PRAGMA foreign_keys=ON; INSERT INTO library_identity VALUES(1,'source','base',NULL,1);
           INSERT INTO schema_meta VALUES('replica_registration_generation','original-generation',0);
+          INSERT INTO schema_meta VALUES('replica:capture-layout:saved','original-layout',0);
           INSERT INTO replica_events VALUES('pending','actor',1,1,x'CAFE',0);
           INSERT INTO replica_outbox VALUES('pending');
           CREATE TEMP TRIGGER reject_exit BEFORE DELETE ON replica_events BEGIN SELECT RAISE(ABORT,'reject'); END;").unwrap();
@@ -760,6 +769,16 @@ mod tests {
                 )
                 .unwrap(),
             "CAFE"
+        );
+        let layout = "replica:capture-layout:saved";
+        assert!(super::super::migrator::get_meta(&db, layout)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            super::super::migrator::get_meta(&snapshot, layout)
+                .unwrap()
+                .as_deref(),
+            Some("original-layout")
         );
         drop(snapshot);
         drop(db);

@@ -189,6 +189,12 @@ export class MobilePluginRuntime {
         },
       },
       flashcards: {
+        listCards: (...args) => this.flashcardAdapter().listCards(...args),
+        getCard: (...args) => this.flashcardAdapter().getCard(...args),
+        getReviewQueue: (...args) => this.flashcardAdapter().getReviewQueue(...args),
+        previewReview: (...args) => this.flashcardAdapter().previewReview(...args),
+        submitReview: (...args) => this.flashcardAdapter().submitReview(...args),
+        undoReview: (...args) => this.flashcardAdapter().undoReview(...args),
         listDecks: (...args) => this.flashcardAdapter().listDecks(...args),
         createDeck: (...args) => this.flashcardAdapter().createDeck(...args),
         createCard: (...args) => this.flashcardAdapter().createCard(...args),

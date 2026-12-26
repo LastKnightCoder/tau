@@ -1,3 +1,5 @@
+import type { ReplicaArchiveState } from "./archive-coordinator";
+import { inspectReplicaArchiveSource } from "./archive-inspection";
 import type { ReplicaProgressListener } from "./progress";
 import {
   intakeLimit,
@@ -165,6 +167,19 @@ export class PlannedReplicaEndpoint {
   #listeners = new Set<(change: ReplicaCommitted) => void>();
   profile!: ReplicationProfile;
   #checkpoint!: ReplicaCheckpoint;
+  #archive?: import("./archive-boundary").ArchiveBoundary;
+  async resetArchivePlanning() {
+    await this.exclusive(async () => {
+      this.discardCache();
+      this.#receiptAttempt = undefined;
+      this.#blocked = undefined;
+      this.#archive = undefined;
+    });
+    await this.initialize();
+  }
+  archiveStart() {
+    return this.#archive;
+  }
   #history!: ReplicaProfileHistory;
   #cache: NativePlanningCache | undefined;
   #snapshots = 0;
@@ -193,6 +208,7 @@ export class PlannedReplicaEndpoint {
       async store => {
         this.profile = store.profile;
         this.#checkpoint = store.publicationCheckpointHeader();
+        this.#archive = store.archiveStart();
         this.#history = new ReplicaProfileHistory(
           store.driver,
           store.profile,
@@ -909,10 +925,20 @@ export class PlannedReplicaEndpoint {
       return store.preparePeerWatermark(input);
     });
   }
-  peerView() {
+  inspectArchive(state: ReplicaArchiveState) {
+    return this.mutate(
+      async store => {
+        await this.preparePageRead(store, "peers");
+        await this.preparePageRead(store, "horizon");
+        return inspectReplicaArchiveSource(store, state);
+      },
+      { verifyOnly: true }
+    );
+  }
+  peerView(mode?: "maintenance") {
     return this.mutate(async store => {
       await this.preparePageRead(store, "peers");
-      return store.peerView();
+      return store.peerView(mode);
     });
   }
   peerRecords() {
@@ -1216,7 +1242,13 @@ export class PlannedReplicaEndpoint {
         if (typeof stamp !== "string" || !stamp) throw new Error("手机原生水位无效");
         return stamp;
       });
-    return this.#frameReader.read(this.query.bind(this), after, await stamp(), stamp);
+    return this.#frameReader.read(
+      this.query.bind(this),
+      after,
+      await stamp(),
+      stamp,
+      this.#archive?.root
+    );
   }
   async knownEncodings(encodings: readonly string[]): Promise<readonly string[]> {
     const unique = [...new Set(encodings)];
@@ -1224,8 +1256,12 @@ export class PlannedReplicaEndpoint {
     const known: string[] = [];
     for (let offset = 0; offset < unique.length; offset += 256) {
       const page = unique.slice(offset, offset + 256);
+      const archived = this.#archive
+        ? ` UNION SELECT lower(hex(encoding_hash)) AS encoding_id FROM replica_rollup_frames WHERE manifest_hash=x'${this.#archive.root}' AND encoding_hash IN(${page.map(hash => `x'${hash}'`).join(",")})`
+        : "";
       const rows = await this.query(
-        `SELECT encoding_id FROM replica_inbox WHERE encoding_id IN(${page.map(hash => `'${hash}'`).join(",")})`
+        `SELECT encoding_id FROM replica_inbox WHERE encoding_id IN(${page.map(hash => `'${hash}'`).join(",")})` +
+          archived
       );
       for (const row of rows) {
         if (typeof row.encoding_id !== "string") throw new Error("手机收件身份损坏");

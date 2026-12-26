@@ -1,4 +1,4 @@
-import type { FlashcardsAdapter } from "@tau/plugins/host";
+import { createFlashcardReviewAdapter, type FlashcardsAdapter } from "@tau/plugins/host";
 import {
   assertFlashcardScope,
   generateFlashcardDrafts,
@@ -11,11 +11,16 @@ import {
   type PluginContext,
   type PluginFlashcardReference,
 } from "@tau/plugins";
-import type { CreateFlashcardInput, FlashcardReferenceInput } from "@/types";
+import type {
+  CreateFlashcardInput,
+  FlashcardReferenceInput,
+  FlashcardUndoReviewPayload,
+} from "@/types";
 import { toPluginFlashcard } from "@/services/flashcard-results";
 import { invalidateFlashcardViews } from "@/features/flashcards/queries";
 import { queryClient } from "@/queryClient";
 import { decodeContentRef } from "@/utils/plugin-content-ref";
+import { getWindowReadConnection } from "@/services/command-context";
 import { assertPluginUserActivation } from "./user-activation";
 
 async function resolveReferences(
@@ -64,11 +69,60 @@ export function createDesktopFlashcards(databaseName: string): FlashcardsAdapter
     databaseName,
     signal: context.signal,
   });
+  const bindings = new WeakMap<
+    PluginContext,
+    { connectionId: string; commands: ReturnType<typeof scopedFlashcardCommands> }
+  >();
+  const reviewCommands = (context: PluginContext) => {
+    context.signal.throwIfAborted();
+    const connection = getWindowReadConnection(databaseName);
+    if (!connection) throw new Error("闪卡所属资料库已切换");
+    const bound = bindings.get(context);
+    const { connectionId } = connection;
+    if (bound) {
+      if (bound.connectionId !== connectionId)
+        throw new Error("闪卡所属资料库已变化，请重新启用插件");
+      return bound.commands;
+    }
+    const commands = scopedFlashcardCommands({ ...scope(context), connectionId });
+    bindings.set(context, { connectionId, commands });
+    return commands;
+  };
   const validateDraft = (input: CreateFlashcardInput) => {
     if (!Number.isSafeInteger(input.deckId) || input.deckId <= 0) throw new Error("卡组 ID 无效");
     assertFlashcardDraft(input);
   };
   return {
+    ...createFlashcardReviewAdapter<FlashcardUndoReviewPayload>({
+      cards: (context, query) => reviewCommands(context).listPluginFlashcards(query),
+      async schedule(context) {
+        const api = reviewCommands(context);
+        const [decks, config] = await Promise.all([
+          api.listFlashcardDecks(),
+          api.getFlashcardSchedule(),
+        ]);
+        return { decks, config };
+      },
+      async candidates(context, nowMs) {
+        const api = reviewCommands(context);
+        const [cards, usage] = await Promise.all([
+          api.listFlashcards({ summaryOnly: true, includeReferenceContent: false }),
+          api.getFlashcardTodayUsage({ nowMs }),
+        ]);
+        return { cards, usage };
+      },
+      submit: (context, input) => reviewCommands(context).submitFlashcardReview(input),
+      async undo(context, receipt, expectedRevision) {
+        const result = await reviewCommands(context).undoFlashcardReview({
+          ...receipt,
+          expectedRevision,
+        });
+        return result?.card ?? null;
+      },
+      changed: () => {
+        void refresh();
+      },
+    }),
     async listDecks(context) {
       const current = scope(context);
       assertFlashcardScope(current);

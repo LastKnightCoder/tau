@@ -10,6 +10,16 @@ export type PermissionDecision = "once" | "always" | "deny";
 export type PermissionGrant = "granted" | "blocked";
 export type PermissionSnapshot = Record<string, Partial<Record<PluginPermission, PermissionGrant>>>;
 export type PermissionUsage = { read: number; write: number; delete: number };
+export function permissionUsageKind(
+  permission: PluginPermission
+): keyof PermissionUsage | undefined {
+  if (permission === "flashcards:readCards") return "read";
+  if (permission === "flashcards:review") return "write";
+  if (permission.startsWith("ai:")) return;
+  const action = permission.split(":")[1];
+  if (action === "read" || action === "write" || action === "delete") return action;
+}
+
 export interface PermissionPersistence {
   usage?(pluginId: string): Promise<PermissionUsage>;
   recover?(): Promise<void>;
@@ -253,8 +263,8 @@ export class PluginPermissionBroker implements PermissionsAdapter {
     if (this.persistence.record) {
       const counts = this.usage.get(plugin.id) ?? { read: 0, write: 0, delete: 0 };
       for (const permission of permissions) {
-        const kind = permission.split(":")[1];
-        if (kind === "read" || kind === "write" || kind === "delete") counts[kind]++;
+        const kind = permissionUsageKind(permission);
+        if (kind) counts[kind]++;
       }
       this.usage.set(plugin.id, counts);
       this.usageTimer ??= setTimeout(() => this.flushUsage(), 5000);

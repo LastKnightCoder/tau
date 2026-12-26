@@ -15,6 +15,8 @@ const requireFromDesktop = createRequire(join(root, "apps/desktop/package.json")
 const releases = {
   desktop: "v0.78.2",
   phone: "mobile-v0.13.1",
+  releasedDesktop: "v0.78.4",
+  releasedPhone: "mobile-v0.13.3",
   patched: "17cdaab171521548751d47579885819d7913c647",
 };
 export type Version = keyof typeof releases | "next";
@@ -51,12 +53,13 @@ export async function loadEngine(directory: string, version: Version): Promise<E
         cwd: root,
         encoding: "utf8",
       }).trim();
-      assert.equal(
-        commit,
-        version === "desktop"
-          ? "090652cda3787a41f7debf7ff94c7abdd0a90f31"
-          : "0b3ca6bd8d21744b7665f49525104413dc851865"
-      );
+      const expected = {
+        desktop: "090652cda3787a41f7debf7ff94c7abdd0a90f31",
+        phone: "0b3ca6bd8d21744b7665f49525104413dc851865",
+        releasedDesktop: "f0541da7a1882c1b191b708b04b2680b8f769d4e",
+        releasedPhone: "f0541da7a1882c1b191b708b04b2680b8f769d4e",
+      };
+      assert.equal(commit, expected[version]);
     }
     mkdirSync(source);
     const archive = execFileSync(
@@ -148,7 +151,7 @@ export async function loadEngine(directory: string, version: Version): Promise<E
   return requireFromDesktop(outfile);
 }
 
-export async function startVersionServer(directory: string) {
+export function bindVersionModules(directory: string) {
   const modules = join(directory, "node_modules");
   mkdirSync(modules);
   symlinkSync(
@@ -162,6 +165,10 @@ export async function startVersionServer(directory: string) {
       JSON.stringify(join(root, "packages/database-replication/package.json")) +
       ')("@sqlite.org/sqlite-wasm").default'
   );
+}
+
+export async function startVersionServer(directory: string) {
+  bindVersionModules(directory);
   const plugin = join(directory, "plugin");
   mkdirSync(plugin);
   const archive = execFileSync("git", ["archive", serverCommit, "server", "src"], {

@@ -98,16 +98,15 @@ async function run() {
       } else {
         const result = store.planReadOnly(input, changes);
         sample(input.warm ? "warm" : "reconcile");
-        if (result && requiresIsolatedInstall(result)) {
+        if (result && "prepared" in result && requiresIsolatedInstall(result)) {
           const { prepared } = result;
-          const append =
-            !input.replayRequired &&
-            prepared.ledger === "extend" &&
-            !prepared.windowed &&
-            !prepared.adoption &&
-            !prepared.reordered &&
-            result.events > 0;
-          send({ result: append ? { appendRevision: prepared.revision } : undefined });
+          const canRecheck =
+            !input.replayRequired && !prepared.adoption && !prepared.reordered && result.events > 0;
+          if (canRecheck && prepared.independentWindow)
+            send({ result: { windowRevision: prepared.revision } });
+          else if (canRecheck && prepared.ledger === "extend" && !prepared.windowed)
+            send({ result: { appendRevision: prepared.revision } });
+          else send({ result: undefined });
         } else send({ result });
       }
     } catch (error) {

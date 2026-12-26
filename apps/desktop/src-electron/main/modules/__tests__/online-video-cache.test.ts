@@ -1,5 +1,6 @@
 import { VideoHostFailure } from "../../../../shared/video-host-failure";
 // @vitest-environment node
+import log from "electron-log";
 import { EventEmitter } from "node:events";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { VideoCacheFailure } from "../../../../shared/video-cache-failure";
@@ -486,6 +487,7 @@ it("临时音频只能由原窗口凭句柄释放，释放命令不接受文件�
 });
 
 it("提取刚完成时取消仍会删除音频并关闭代理，错误不泄露代理令牌", async () => {
+  vi.mocked(log.warn).mockClear();
   const controller = new AbortController();
   let extracted = "";
   state.extractAudio.mockImplementationOnce(async (_input, output) => {
@@ -499,12 +501,53 @@ it("提取刚完成时取消仍会删除音频并关闭代理，错误不泄露�
   expect(existsSync(extracted)).toBe(false);
   const { onlineVideoStreamService } = await import("../../services/online-video-stream");
   expect(onlineVideoStreamService.size).toBe(0);
+  expect(log.warn).not.toHaveBeenCalled();
   state.extractAudio.mockRejectedValueOnce(
     new Error("http://127.0.0.1:24678/video-stream/secret/media")
   );
   await expect(cache.extractRemoteVideoAudio("https://cdn.test/v.mp4")).rejects.toMatchObject({
-    code: "playback",
+    code: "audioExtraction",
   });
+  expect(vi.mocked(log.warn).mock.calls.flat()).toContainEqual(
+    expect.objectContaining({ source: "remote" })
+  );
+  expect(JSON.stringify(vi.mocked(log.warn).mock.calls)).not.toContain("secret");
+});
+
+it("插件音轨提取失败只保留诊断分类，不暴露签名、请求头或 FFmpeg 原文", async () => {
+  vi.mocked(log.warn).mockClear();
+  state.call.mockImplementation(request =>
+    request.kind === "cacheKey"
+      ? "audio-failure"
+      : {
+          kind: "stream",
+          mimeType: "audio/mp4; token=secret",
+          stream: {
+            url: "https://secret.bilivideo.com/secret?sign=secret",
+            headers: { Cookie: "secret" },
+          },
+        }
+  );
+  state.extractAudio.mockImplementationOnce(
+    async (_input, _output, _progress, _signal, options) => {
+      options.onFailureStderr("Invalid data found when processing input /secret");
+      throw new Error("ffmpeg exited with code 1: secret");
+    }
+  );
+  await expect(cache.ensureOnlineVideoMedia(target)).rejects.toMatchObject({
+    code: "audioExtraction",
+  });
+  expect(vi.mocked(log.warn).mock.calls.flat()).toContainEqual(
+    expect.objectContaining({
+      providerId: target.providerId,
+      sourceKind: "stream",
+      mimeType: "audio/mp4",
+      domain: "bilivideo.com",
+      ffmpegExitCode: 1,
+      reason: "invalid-data",
+    })
+  );
+  expect(JSON.stringify(vi.mocked(log.warn).mock.calls)).not.toContain("secret");
 });
 
 it("窗口销毁会释放尚未交还的临时音频句柄", async () => {

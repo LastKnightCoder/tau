@@ -26,7 +26,7 @@ pub(crate) fn required(db: &Connection) -> Result<bool, String> {
     if !needs_schema {
         if let Some(boundary) = pending::read(db)? {
             // 重开只能使用与迁移同一事务发布的捕获范围，严禁无捕获写入。
-            capture::verify_configuration(db, &boundary.configuration())?;
+            boundary.verify_current(db)?;
             return Ok(false);
         }
     }
@@ -52,7 +52,7 @@ pub(crate) fn required(db: &Connection) -> Result<bool, String> {
                 return Ok(true);
             }
             if table == "replica_state" {
-                let ready:bool = db.query_row("SELECT materialized=CAST('replica-rows-v3' AS BLOB) FROM replica_state WHERE id='main'",[],|row|row.get(0)).map_err(|e|e.to_string())?;
+                let ready:bool = db.query_row("SELECT materialized IN (CAST('replica-rows-v3' AS BLOB), CAST('replica-rows-v3-archive-v1' AS BLOB)) FROM replica_state WHERE id='main'",[],|row|row.get(0)).map_err(|e|e.to_string())?;
                 if !ready || !super::replica_reference_storage::completed(db)? {
                     return Ok(true);
                 }
@@ -60,6 +60,19 @@ pub(crate) fn required(db: &Connection) -> Result<bool, String> {
         }
     }
     Ok(false)
+}
+
+pub(crate) fn ready_for_window(db: &Connection, scope: &CaptureScope) -> Result<(), String> {
+    if let Some(boundary) = pending::read(db)? {
+        if boundary.layout.is_some() {
+            boundary.check_writer(&scope.configuration)?;
+            if boundary.has_originals(db)? {
+                return Err("REPLICA_CAPTURE_PENDING: 旧副本仍有未确认编辑".into());
+            }
+            return capture::verify_configuration(db, &scope.configuration);
+        }
+    }
+    ready(db, scope)
 }
 
 pub(crate) fn ready(db: &Connection, scope: &CaptureScope) -> Result<(), String> {
@@ -197,6 +210,8 @@ pub(crate) fn materials(
 pub struct UpgradeCommit {
     #[serde(default)]
     pub protocol_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) layout: Option<capture::layout::Window>,
     pub scope: CaptureScope,
     pub next: capture::CaptureConfiguration,
     pub expected: String,
@@ -210,6 +225,8 @@ pub struct UpgradeCommit {
 pub struct UpgradePlan {
     #[serde(rename = "protocolEpoch", default)]
     pub protocol_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) layout: Option<capture::layout::Window>,
     pub next: capture::CaptureConfiguration,
     pub profile: Value,
     pub witness: String,
@@ -235,6 +252,7 @@ pub(crate) fn commit_stream(
 ) -> Result<String, String> {
     let request = UpgradeCommit {
         protocol_epoch: plan.protocol_epoch,
+        layout: plan.layout.clone(),
 
         scope: scope.clone(),
         expected: expected.into(),
@@ -561,7 +579,9 @@ fn commit_changes(
         readable_epochs.extend(previous.iter().cloned());
     }
     let readable_epochs = serde_json::to_string(&readable_epochs).map_err(|e| e.to_string())?;
-    let materializing_unknown = request.protocol_epoch == epoch["protocolEpoch"].as_u64()
+    // 分代捕获完成前仅切换元数据。原件仍由收件事务核验并物化。
+    let boundary = pending::read(db)?;
+    let materializing_unknown = boundary.is_none() && request.protocol_epoch == epoch["protocolEpoch"].as_u64()
         && request.protocol_epoch.is_some()
         && has_unknown
         && db.query_row("SELECT EXISTS(SELECT 1 FROM replica_unknown_state) AND NOT EXISTS(SELECT 1 FROM replica_schema_versions WHERE protocol_epoch NOT IN(SELECT value FROM json_each(?1)))", [readable_epochs], |row| row.get::<_, bool>(0))
@@ -595,9 +615,13 @@ fn commit_changes(
     } else {
         None
     };
-    let boundary = pending::read(db)?;
+    let complete = std::cell::Cell::new(true);
     let before = |tx: &Connection| {
-        ready(tx, &request.scope)?;
+        if request.layout.is_some() {
+            ready_for_window(tx, &request.scope)?;
+        } else {
+            ready(tx, &request.scope)?;
+        }
         pending::check_stamp(tx, &request.expected, !materializing_unknown).map(|_| ())
     };
     let install = |tx: &Connection| {
@@ -635,6 +659,20 @@ fn commit_changes(
             return Err("REPLICA_UPGRADE_INVALID: 升级后的复制身份不符".into());
         }
         capture::validate(tx, next).map_err(|e| e.to_string())?;
+        if let Some(window) = &request.layout {
+            complete.set(pending::install_window(tx, window, next, &request.profile)?);
+            if !complete.get() {
+                if window.is_writer() {
+                    capture_registration::remember_upgrade_profile(
+                        tx,
+                        previous,
+                        next,
+                        &request.profile,
+                    )?;
+                }
+                return Ok(());
+            }
+        }
         let cookie: i64 = tx
             .pragma_query_value(None, "schema_version", |row| row.get(0))
             .map_err(|e| e.to_string())?;
@@ -655,7 +693,9 @@ fn commit_changes(
         before(&tx)?;
         install(&tx)?;
         tx.commit().map_err(|e| e.to_string())?;
-        boundary.cleanup(db);
+        if complete.get() {
+            boundary.cleanup(db);
+        }
     } else {
         migrator::upgrade_main_schema(db, before, install)?;
     }
@@ -683,9 +723,14 @@ fn upgrade_timing(
 pub enum UpgradeRequest {
     Observe,
     Pending,
+    Handoff {
+        scope: CaptureScope,
+        id: String,
+    },
     Begin {
         scope: CaptureScope,
         tables: Vec<String>,
+        policies: Value,
     },
     Replay {
         scope: CaptureScope,
@@ -731,9 +776,13 @@ pub async fn replica_upgrade(
         match payload {
             UpgradeRequest::Replay{..}=>unreachable!(),
             UpgradeRequest::Pending => Ok(json!({"database":db.database_name(),"pending":pending::read(&db)?.is_some()})),
-            UpgradeRequest::Begin {scope,tables}=>{
+            UpgradeRequest::Handoff {scope,id}=>{
                 if db.database_name()!=scope.database{return Err("DATABASE_REPLACED".into())}
-                pending::begin(&db,&scope,tables)?;
+                Ok(json!({"database":db.database_name(),"pending":pending::handoff(&db,&scope,&id)?}))
+            }
+            UpgradeRequest::Begin {scope,tables,policies}=>{
+                if db.database_name()!=scope.database{return Err("DATABASE_REPLACED".into())}
+                pending::begin(&db,&scope,tables,&policies)?;
                 Ok(json!({"prepared":true}))
             }
             UpgradeRequest::Resume { scope } => {
@@ -775,6 +824,9 @@ mod tests {
     use std::ffi::{c_char, c_int, c_void, CStr};
 
     fn fixture(old: bool) -> (Connection, CaptureScope) {
+        fixture_with_tables(old, vec!["home_panel_layout".into()])
+    }
+    fn fixture_with_tables(old: bool, tables: Vec<String>) -> (Connection, CaptureScope) {
         let mut db = Connection::open_in_memory().unwrap();
         let sql = include_str!("../../../../../packages/db-schema/schema/main.sql");
         db.execute_batch(sql).unwrap();
@@ -790,7 +842,7 @@ mod tests {
             epoch: "epoch".into(),
             actor: "native".into(),
             profile_hash: "a".repeat(64),
-            tables: vec!["home_panel_layout".into()],
+            tables,
         };
         capture::configure(&mut db, &configuration).unwrap();
         db.execute("INSERT INTO replica_state VALUES('main','source','epoch',?1,'native',1,1,0,x'CAFE',x'BEEF')",[&configuration.profile_hash]).unwrap();
@@ -923,6 +975,23 @@ mod tests {
         assert_eq!(material(&db), before);
         assert!(!has_new_column(&db));
         drop(copy);
+        // 逆放可能在私有副本已变化后失败，旧摘要不能再用于导入。
+        let id = prepared["id"].as_str().unwrap();
+        let read =
+            serde_json::from_value(json!({"scope":raw_scope,"id":id,"offset":0,"length":100}))
+                .unwrap();
+        snapshots::read(&db, &read).unwrap();
+        let failure = snapshots::replay_snapshot(&scope, id, |path, _, _| {
+            Connection::open(path)
+                .unwrap()
+                .execute("UPDATE home_panel_layout SET hidden=1-hidden", [])
+                .unwrap();
+            Err::<(), _>("interrupted".to_owned())
+        });
+        assert_eq!(failure.unwrap_err(), "interrupted");
+        assert!(snapshots::read(&db, &read).is_err());
+        assert!(snapshots::replay_snapshot(&scope, id, |_, _, _| Ok(())).is_err());
+        assert_eq!(material(&db), before);
         let release =
             serde_json::from_value(json!({"scope":raw_scope,"id":prepared["id"]})).unwrap();
         snapshots::release(&release).unwrap();
@@ -964,6 +1033,7 @@ mod tests {
         session.changeset_strm(&mut bytes).unwrap();
         UpgradeCommit {
             protocol_epoch: None,
+            layout: None,
 
             scope,
             next,
@@ -1243,6 +1313,7 @@ mod tests {
                 &input.expected,
                 &UpgradePlan {
                     protocol_epoch: input.protocol_epoch,
+                    layout: input.layout.clone(),
 
                     next: input.next.clone(),
                     profile: input.profile.clone(),
@@ -1413,7 +1484,7 @@ mod tests {
             tx.commit().unwrap();
         };
         let db = open();
-        pending::begin(&db, &scope, vec![]).unwrap();
+        pending::begin(&db, &scope, vec![], &json!({})).unwrap();
         assert!(has_new_column(&db));
         assert!(!required(&db).unwrap());
         let broken = db.unchecked_transaction().unwrap();
@@ -1483,16 +1554,33 @@ mod tests {
         let db = Connection::open(&file).unwrap();
         db.execute_batch("PRAGMA journal_mode=WAL;PRAGMA foreign_keys=ON")
             .unwrap();
-        let edit = || {
-            let tx = capture::transaction(&db).unwrap();
+        let edit = |db: &Connection| {
+            let tx = capture::transaction(db).unwrap();
             tx.execute("UPDATE home_panel_layout SET hidden=1-hidden", [])
                 .unwrap();
             tx.commit().unwrap();
         };
-        edit();
-        edit();
-        pending::begin(&db, &scope, vec![]).unwrap();
-        edit();
+        edit(&db);
+        edit(&db);
+        let interrupted = replica_commit::snapshot(&db).unwrap().1;
+        pending::begin(&db, &scope, vec![], &json!({})).unwrap();
+        let orphan = pending::read(&db)
+            .unwrap()
+            .unwrap()
+            .original_file(&db)
+            .unwrap();
+        let foreign = directory.join(format!(".replica-original-{}.db", uuid::Uuid::new_v4()));
+        std::fs::write(&foreign, b"unowned").unwrap();
+        // 模拟副本已写完而主库的结构事务尚未提交时强退。
+        drop(db);
+        std::fs::write(&file, interrupted).unwrap();
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL;PRAGMA foreign_keys=ON")
+            .unwrap();
+        pending::begin(&db, &scope, vec![], &json!({})).unwrap();
+        assert!(!orphan.exists());
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"unowned");
+        edit(&db);
         let saved = pending::read(&db).unwrap().unwrap();
         let file = saved.original_file(&db).unwrap();
         let old = Connection::open(&file).unwrap();
@@ -1532,6 +1620,170 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
+    #[test]
+    fn takeover_allows_only_local_columns_of_a_fact_row() {
+        let (db, scope) =
+            fixture_with_tables(true, vec!["home_panel_layout".into(), "pdfs".into()]);
+        db.execute_batch("INSERT INTO pdfs(id,create_time,update_time,is_local,title) VALUES(1,1,1,0,'original')").unwrap();
+        let marker = json!({"id":uuid::Uuid::new_v4().to_string(),"revision":45,"through":0,
+            "original":scope.configuration,"tables":scope.configuration.tables,"archive":null});
+        migrator::set_meta(&db, "replica:mobile-pending-upgrade", &marker.to_string()).unwrap();
+        db.execute_batch("CREATE TEMP TRIGGER backfill AFTER INSERT ON main.schema_meta WHEN NEW.key='main_schema_hash' BEGIN UPDATE pdfs SET page_count=12,title='changed'; END").unwrap();
+        assert!(pending::begin(&db, &scope, vec![], &json!({}))
+            .unwrap_err()
+            .contains("REPLICA_UPGRADE_STALE"));
+        assert!(db
+            .query_row(
+                "SELECT title='original' AND page_count IS NULL FROM pdfs WHERE id=1",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
+        db.execute_batch("DROP TRIGGER backfill;CREATE TEMP TRIGGER backfill AFTER INSERT ON main.schema_meta WHEN NEW.key='main_schema_hash' BEGIN UPDATE pdfs SET page_count=12; END").unwrap();
+        pending::begin(&db, &scope, vec![], &json!({})).unwrap();
+        assert_eq!(
+            db.query_row("SELECT page_count FROM pdfs WHERE id=1", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            12
+        );
+    }
+
+    #[test]
+    fn pending_upgrade_keeps_partial_prefix_and_captures_after_another_migration() {
+        let (db, scope) = fixture(true);
+        let edit = |db: &Connection| {
+            let tx = capture::transaction(db).unwrap();
+            tx.execute("UPDATE home_panel_layout SET hidden=1-hidden", [])
+                .unwrap();
+            tx.commit()
+        };
+        edit(&db).unwrap();
+        edit(&db).unwrap();
+        let key = "replica:mobile-pending-upgrade";
+        let marker=json!({"id":uuid::Uuid::new_v4().to_string(),"revision":45,"through":2,
+            "original":scope.configuration,"tables":scope.configuration.tables,"archive":"b".repeat(64)}).to_string();
+        db.execute(
+            "INSERT INTO schema_meta VALUES(?1,?2,1)",
+            params![key, marker],
+        )
+        .unwrap();
+        // 模拟旧客户端已确认第一笔，第二笔仍依赖旧副本，第三笔来自中间版本。
+        db.execute("DELETE FROM replica_capture_batches WHERE id=1", [])
+            .unwrap();
+        edit(&db).unwrap();
+        let original = material(&db);
+        db.execute_batch("CREATE TEMP TRIGGER reject_takeover BEFORE UPDATE ON main.schema_meta WHEN OLD.key='replica:mobile-pending-upgrade' BEGIN SELECT RAISE(ABORT,'takeover fault');END").unwrap();
+        assert!(pending::begin(&db, &scope, vec![], &json!({}))
+            .unwrap_err()
+            .contains("takeover fault"));
+        assert_eq!(material(&db), original);
+        assert!(!has_new_column(&db));
+        db.execute_batch("DROP TRIGGER reject_takeover").unwrap();
+        pending::begin(&db, &scope, vec![], &json!({})).unwrap();
+        assert!(has_new_column(&db));
+        assert!(!required(&db).unwrap());
+        let boundary = pending::read(&db).unwrap().unwrap();
+        let id = boundary.layout.unwrap();
+        let value = migrator::get_meta(&db, &format!("replica:capture-layout:{id}"))
+            .unwrap()
+            .unwrap();
+        let saved: Value = serde_json::from_str(&value).unwrap();
+        assert_eq!(saved["marker"], marker);
+        assert_eq!(saved["first"]["id"], "2");
+        assert_eq!(saved["last"]["id"], "3");
+        pending::begin(&db, &scope, vec![], &json!({})).unwrap();
+        let before = material(&db);
+        db.execute_batch("CREATE TEMP TRIGGER reject_cursor BEFORE UPDATE ON main.replica_capture_state BEGIN SELECT RAISE(ABORT,'cursor fault');END").unwrap();
+        assert!(edit(&db).unwrap_err().to_string().contains("cursor fault"));
+        assert_eq!(before, material(&db));
+        db.execute_batch("DROP TRIGGER reject_cursor").unwrap();
+        edit(&db).unwrap();
+        let raw: String = db
+            .query_row(
+                "SELECT configuration FROM replica_capture_batches ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let config: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(config["writeLayout"]["id"], id);
+        assert_eq!(config["writeLayout"]["last"], "3");
+        let frozen = material(&db);
+        let tampered = db.unchecked_transaction().unwrap();
+        tampered
+            .execute(
+                "UPDATE schema_meta SET value=json_remove(value,'$.layout') WHERE key=?1",
+                [key],
+            )
+            .unwrap();
+        assert!(required(&tampered).is_err());
+        tampered.rollback().unwrap();
+        let heads = super::super::capture_exchange::capture_heads(&db, 1).unwrap();
+        assert!(super::super::capture_exchange::confirm(&db, &scope, &heads, false).is_err());
+        assert!(ready(&db, &scope).is_err());
+        assert_eq!(frozen, material(&db));
+        assert_eq!(capture::pending_for_test(&db), 3);
+    }
+
+    #[test]
+    fn disk_replay_requires_contiguous_current_generation_and_does_not_acknowledge_edits() {
+        let (db, scope) = fixture(true);
+        let marker = json!({"id":uuid::Uuid::new_v4().to_string(),"revision":45,"through":0,
+            "original":scope.configuration,"tables":scope.configuration.tables,"archive":null});
+        migrator::set_meta(&db, "replica:mobile-pending-upgrade", &marker.to_string()).unwrap();
+        pending::begin(&db, &scope, vec![], &json!({})).unwrap();
+        let writer = pending::read(&db).unwrap().unwrap().layout.unwrap();
+        let eligible = || capture::layout::replay_window(&db, &writer, &scope.configuration, 45);
+        assert!(eligible().unwrap().is_none());
+        // 批次号可能跳号，队首之前的任意编号不能冒充冻结时的确认位置。
+        db.execute(
+            "INSERT INTO sqlite_sequence(name,seq) VALUES('replica_capture_batches',7)",
+            [],
+        )
+        .unwrap();
+        let columns: String = db
+            .query_row(
+                "SELECT json_group_array(json_object('name',name,'type',type,'primaryKey',pk)) FROM pragma_table_info('home_panel_layout')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let profile = json!({"definition":{"catalog":[{
+            "name":"home_panel_layout","columns":serde_json::from_str::<Value>(&columns).unwrap()
+        }]}});
+        let admit = |through: &str| {
+            let window = serde_json::from_value(json!({
+                "writer":writer,"segment":writer,"through":through,
+                "revision":migrator::main_schema_version()
+            }))
+            .unwrap();
+            capture::layout::admit(&db, &writer, &window, &scope.configuration, &profile)
+        };
+        for _ in 0..2 {
+            let tx = capture::transaction(&db).unwrap();
+            tx.execute("UPDATE home_panel_layout SET hidden=1-hidden", [])
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        let saved = material(&db);
+        assert!(eligible().unwrap().is_some());
+        assert!(admit("0").unwrap().is_some());
+        assert!(matches!(admit("1"), Err(error) if error.contains("REPLICA_UPGRADE_STALE")));
+        assert_eq!(material(&db), saved);
+        for fault in [
+            "DELETE FROM replica_capture_batches WHERE id=(SELECT min(id) FROM replica_capture_batches)",
+            "UPDATE replica_capture_batches SET transaction_id='changed' WHERE id=(SELECT max(id) FROM replica_capture_batches)"
+        ] {
+            let tx=db.unchecked_transaction().unwrap();
+            tx.execute(fault,[]).unwrap();
+            assert!(!matches!(eligible(),Ok(Some(_))));
+            assert!(matches!(admit("0"), Err(error) if error.contains("REPLICA_UPGRADE_STALE")));
+            tx.rollback().unwrap();
+        }
+        assert_eq!(material(&db), saved);
+    }
+
     unsafe extern "C" fn deny_commit(
         _: *mut c_void,
         action: c_int,
@@ -1568,6 +1820,7 @@ mod tests {
                     &input.expected,
                     &UpgradePlan {
                         protocol_epoch: None,
+                        layout: None,
 
                         next: input.next.clone(),
                         profile: input.profile.clone(),
@@ -1731,6 +1984,7 @@ mod tests {
             &input.expected,
             &UpgradePlan {
                 protocol_epoch: None,
+                layout: None,
                 next: input.next,
                 profile: input.profile,
                 witness: input.witness,

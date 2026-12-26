@@ -1,6 +1,7 @@
 import { activationDiagnostics, traceActivation } from "./activation-diagnostics";
 import { throttleReplicaProgress } from "@tau/database-replication/progress";
 import { runActivationWorker } from "./activation-worker";
+import { exitingUpgradeDirectory } from "./pending-upgrade";
 import exitSql from "@tau/db-schema/src/replication/exit.sql?raw";
 import { randomUUID } from "node:crypto";
 import { mkdir, rename, rm } from "node:fs/promises";
@@ -128,6 +129,7 @@ export async function readDesktopReplicaControl(
 }
 
 type ControlChange = ControlInput & {
+  readonly backgroundUpgradeDirectory?: string;
   readonly locationId: string;
   readonly request: MainReplicaControlRequest;
   readonly signal?: AbortSignal;
@@ -210,6 +212,9 @@ async function changeControl(input: ControlChange): Promise<MainReplicaControlSt
           .pluck()
           .get();
       const before = stamp();
+      const upgrade =
+        input.backgroundUpgradeDirectory &&
+        exitingUpgradeDirectory(db, input.backgroundUpgradeDirectory, input.generation);
       await backupLibrary(db, undefined, "before-overwrite-" + randomUUID() + ".db");
       check();
       if ((await registration(input))?.intentId !== paused.intentId) throw conflict();
@@ -233,6 +238,7 @@ async function changeControl(input: ControlChange): Promise<MainReplicaControlSt
           "INSERT OR REPLACE INTO schema_meta(key,value,updated_at) VALUES('replica:exit',?,0)"
         ).run(paused.intentId);
       }).immediate();
+      if (upgrade) await rm(upgrade, { recursive: true, force: true }).catch(() => undefined);
       releaseReplicaDatabase(input.database);
       try {
         await input.host.close(input.name, true);

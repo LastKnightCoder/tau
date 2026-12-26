@@ -136,6 +136,23 @@ beforeEach(async () => {
   scroll.mockClear();
 });
 
+it.each([{ ctrlKey: true }, { metaKey: true }])(
+  "命令面板只响应 Mod+K，放行 Mod+P 和视频笔记的 Mod+Shift+P（%o）",
+  async mod => {
+    // 编辑视频笔记时，播放快捷键曾同时打开命令面板。
+    const press = async (key: string, shiftKey = false) => {
+      const event = new KeyboardEvent("keydown", { ...mod, key, shiftKey, cancelable: true });
+      await act(async () => window.dispatchEvent(event));
+      return event.defaultPrevented;
+    };
+    expect(await press("k")).toBe(true);
+    expect(useSearchStore.getState().open).toBe(false);
+    expect(await press("P", true)).toBe(false);
+    expect(await press("p")).toBe(false);
+    expect(useSearchStore.getState().open).toBe(false);
+  }
+);
+
 async function typeQuery(value: string) {
   await act(async () => {
     const element = input();

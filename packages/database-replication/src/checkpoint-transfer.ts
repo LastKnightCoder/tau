@@ -25,7 +25,13 @@ import type { ReplicaObjectProvider } from "./transport";
 
 export type ReplicaJoinOrigin = Pick<
   ReplicaRegistration,
-  "sourceId" | "epoch" | "profileHash" | "schemaRevision" | "dataScope" | "schemaHistory"
+  | "sourceId"
+  | "epoch"
+  | "profileHash"
+  | "schemaRevision"
+  | "dataScope"
+  | "schemaHistory"
+  | "archive"
 >;
 
 export function replicaCheckpointPrefix(
@@ -36,15 +42,12 @@ export function replicaCheckpointPrefix(
   return `${libraryRoot}data/epoch-${protocolEpoch}/checkpoints/${scope.schemaRevision}/${scope.profile}/`;
 }
 
-export async function readReplicaJoinCheckpoint(
+export async function readReplicaJoinHistory(
   provider: Pick<ReplicaObjectProvider, "get">,
   origin: ReplicaJoinOrigin,
   current: ReplicationProfile,
-  schemaRevision: number,
-  protocolEpoch = 1,
-  compatibleReadEpochs: readonly number[] = [],
-  onProgress?: ReplicaProgressListener
-): Promise<ReplicaCheckpointSource> {
+  schemaRevision: number
+) {
   const scope = origin.dataScope ?? {
     schemaRevision: origin.schemaRevision,
     profile: origin.profileHash,
@@ -81,6 +84,24 @@ export async function readReplicaJoinCheckpoint(
   const first = profileHistory[0];
   if (!first || first.profile.hash !== scope.profile)
     throw new Error("REPLICA_SCHEMA_HISTORY_INVALID: 原基线规则不符");
+  return { first, scope, profileHistory };
+}
+
+export async function readReplicaJoinCheckpoint(
+  provider: Pick<ReplicaObjectProvider, "get">,
+  origin: ReplicaJoinOrigin,
+  current: ReplicationProfile,
+  schemaRevision: number,
+  protocolEpoch = 1,
+  compatibleReadEpochs: readonly number[] = [],
+  onProgress?: ReplicaProgressListener
+): Promise<ReplicaCheckpointSource> {
+  const { first, scope, profileHistory } = await readReplicaJoinHistory(
+    provider,
+    origin,
+    current,
+    schemaRevision
+  );
   const libraryRoot = libraryObjectRoot(origin.sourceId, origin.epoch);
   const epochs = [...replicaReadProtocolEpochs(protocolEpoch, compatibleReadEpochs)].reverse();
   let prefix: string | undefined;

@@ -3,6 +3,7 @@
   "variants": "插件未返回可选的清晰度",
   "variant": "插件返回的清晰度无效",
   "playback": "插件返回的播放源无效",
+  "audioExtraction": "无法从在线视频中提取音频",
   "captions": "插件返回的字幕无效",
   "captionTime": "插件返回的字幕时间戳无效",
   "providerDuplicate": "该插件已注册过提供方",

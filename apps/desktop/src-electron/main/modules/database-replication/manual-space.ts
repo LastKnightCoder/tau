@@ -1,17 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
-import {
-  createReadStream,
-  lstatSync,
-  renameSync,
-  readFileSync,
-  writeFileSync,
-  existsSync,
-  mkdirSync,
-  statSync,
-  statfsSync,
-  unlinkSync,
-  rmdirSync,
-} from "node:fs";
+import { createHash } from "node:crypto";
+import { writeFileSync, existsSync, mkdirSync, statSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { readDocumentState } from "@tau/collaboration";
@@ -33,6 +21,14 @@ import policy from "@tau/db-schema/document-history-policy.json";
 import cold from "@tau/db-schema/src/history-archive/cold-next.sql?raw";
 import update from "@tau/db-schema/src/history-archive/compress.sql?raw";
 import { compressHistoryPayload, decodeHistoryPayload } from "../history-payload";
+import {
+  archiveManualInterruption,
+  reserveSnapshot,
+  removeDuplicate,
+  snapshotDigest,
+  verifySnapshot,
+  type Snapshot,
+} from "./space-snapshot";
 
 type Db = Database.Database;
 const stamp = "local:space-optimization";
@@ -91,7 +87,7 @@ export function inspectSpace(db: Db, token: string, full: boolean): SpaceInspect
   }
   return result;
 }
-function integrity(db: Db) {
+export function integrity(db: Db) {
   const rows = db.pragma("integrity_check") as { integrity_check: string }[];
   check(
     rows.length === 1 &&
@@ -100,7 +96,7 @@ function integrity(db: Db) {
   );
   return Number(db.prepare("SELECT count(*) FROM sqlite_schema WHERE type='table'").pluck().get());
 }
-function evidence(db: Db, cancel: () => void) {
+export function evidence(db: Db, cancel: () => void) {
   const hash = createHash("sha256");
   for (const [table, key, column] of [
     ["content_history_versions", "id", "state"],
@@ -119,7 +115,7 @@ function evidence(db: Db, cancel: () => void) {
       cancel();
       const bytes =
         table === "content_history_versions"
-          ? decodeHistoryPayload(row.codec!, row.data)
+          ? decodeHistoryPayload(row.codec ?? "", row.data)
           : table === "content_document_states"
             ? readDocumentState(row.data)
             : readPacket(db, row.data);
@@ -168,25 +164,6 @@ async function compressHistory(
       });
   }
 }
-function cleanupSnapshot(dir: string) {
-  const copy = join(dir, "snapshot.db");
-  for (const ext of ["-shm", "-wal", "-journal", ""])
-    if (existsSync(copy + ext)) unlinkSync(copy + ext);
-  const owner = join(dir, "owner");
-  if (existsSync(owner)) unlinkSync(owner);
-  rmdirSync(dir);
-}
-async function sealedDigest(dir: string) {
-  const file = join(dir, "snapshot.db");
-  if (!lstatSync(file).isFile()) return;
-  for (const ext of ["-wal", "-journal"]) {
-    const side = lstatSync(file + ext, { throwIfNoEntry: false });
-    if (side && (!side.isFile() || side.size)) return;
-  }
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(file)) hash.update(chunk);
-  return hash.digest("hex");
-}
 export async function optimizeSpace(
   db: Db,
   control: Int32Array,
@@ -209,14 +186,10 @@ export async function optimizeSpace(
   db.exec("PRAGMA foreign_keys=ON;PRAGMA synchronous=FULL");
   check(Number((db.pragma("wal_checkpoint(TRUNCATE)") as { busy: number }[])[0]?.busy) === 0);
   db.exec("BEGIN IMMEDIATE");
-  let committed = false,
-    created = false,
-    verified = false;
+  let committed = false;
+  let created: Snapshot | undefined;
   function cleanup() {
-    if (created) {
-      cleanupSnapshot(dir);
-      created = false;
-    }
+    if (created) removeDuplicate(created, () => check(!db.inTransaction));
   }
   try {
     check(eligible(db));
@@ -225,20 +198,16 @@ export async function optimizeSpace(
     stop();
     // 上一次意外退出的副本不参与本次发布，更不能覆盖此后已保存的输入。
     const marker = join(dir, "owner");
-    let previous: string | undefined;
+    let previous: Snapshot | undefined;
     if (existsSync(dir)) {
-      check(
-        lstatSync(dir).isDirectory() &&
-          lstatSync(marker).isFile() &&
-          readFileSync(marker, "utf8") === "tau-space-v1"
-      );
       integrity(db);
-      previous = dir + ".recovery-" + randomUUID();
-      renameSync(dir, previous);
+      stop();
+      previous = archiveManualInterruption(dir);
     }
     mkdirSync(dir, { mode: 0o700 });
-    created = true;
     writeFileSync(marker, "tau-space-v1", { flag: "wx", mode: 0o600 });
+    const reserved = reserveSnapshot(dir);
+    created = reserved;
     const reader = new Database(file, { readonly: true, fileMustExist: true, timeout: 0 });
     try {
       await reader.backup(copy, {
@@ -251,12 +220,15 @@ export async function optimizeSpace(
             total: totalPages,
             unit: "pages",
           });
+          stop();
+          verifySnapshot(reserved, "-journal");
           return 2048;
         },
       });
     } finally {
       reader.close();
     }
+    created = verifySnapshot(reserved, "committed");
     const backup = new Database(copy, { fileMustExist: true });
     let digest: string;
     try {
@@ -274,6 +246,7 @@ export async function optimizeSpace(
       check(JSON.stringify(original) === JSON.stringify(capture(backup)));
       if (original) {
         check(original.schema_cookie === number(db, "schema_version"));
+        verifySnapshot(created);
         check(
           backup
             .prepare(
@@ -282,6 +255,10 @@ export async function optimizeSpace(
             .run(number(backup, "schema_version"), original.configuration, original.schema_cookie)
             .changes === 1
         );
+        check(
+          Number((backup.pragma("wal_checkpoint(TRUNCATE)") as { busy: number }[])[0]?.busy) === 0
+        );
+        created = verifySnapshot(created, "committed");
       }
       check(eligible(backup));
       integrity(backup);
@@ -289,9 +266,17 @@ export async function optimizeSpace(
     } finally {
       backup.close();
     }
-    if (previous) {
-      const old = await sealedDigest(previous).catch(() => undefined);
-      if (old && old === (await sealedDigest(dir))) cleanupSnapshot(previous);
+    const current = verifySnapshot(created);
+    created = current;
+    if (
+      previous &&
+      previous.stat.size === current.stat.size &&
+      snapshotDigest(previous, stop) === snapshotDigest(current, stop)
+    ) {
+      removeDuplicate(previous, () => {
+        stop();
+        verifySnapshot(current);
+      });
     }
     stop();
     progress({ stage: "compact-content", taskCode: "compacting-records" });
@@ -314,6 +299,7 @@ export async function optimizeSpace(
     check(eligible(db) && evidence(db, stop) === digest && version === number(db, "data_version"));
     check(Atomics.compareExchange(control, 0, 0, 2) === 0);
     progress({ stage: "update-credentials", taskCode: "updating-sync-credentials" });
+    verifySnapshot(current);
     db.exec("COMMIT");
     committed = true;
     check(version === number(db, "data_version") && eligible(db));
@@ -329,7 +315,6 @@ export async function optimizeSpace(
       "INSERT INTO schema_meta(key,value,updated_at) VALUES(?,'1',?) ON CONFLICT(key) DO UPDATE SET updated_at=excluded.updated_at"
     ).run(stamp, Date.now());
     check(Number((db.pragma("wal_checkpoint(TRUNCATE)") as { busy: number }[])[0]?.busy) === 0);
-    verified = true;
     cleanup();
     const afterBytes = size(file);
     return {
@@ -347,7 +332,7 @@ export async function optimizeSpace(
     };
   } catch (error) {
     if (db.inTransaction) db.exec("ROLLBACK");
-    if ((!committed || verified) && !db.inTransaction) cleanup();
+    if (!committed && !db.inTransaction) cleanup();
     if (!committed && !db.inTransaction && Atomics.load(control, 0) === 1) {
       integrity(db);
       return {

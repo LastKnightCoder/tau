@@ -1,5 +1,6 @@
+import { deliverBusinessChanges } from "./deliver-business";
 import type { FilePlanningFixture } from "./file-planning.worker";
-import "./actor-rejoin-entry";
+import { browserNativePort } from "./actor-rejoin-entry";
 import {
   ReplicaDiagnostics,
   type ReplicaDiagnosticEvent,
@@ -10,6 +11,9 @@ import { mainReplicaProtocolOptions } from "@tau/database-replication/main/stora
 import type { CapturedSourceConfiguration } from "@tau/database-replication/captured-source";
 import { createMobileCapturePlanner, type ReplicaInvoke } from "../../src/services/replica-capture";
 import {
+  buildMobileLocalReplay,
+  bootstrapMobileReplicaWorker,
+  mobileReplicaArchive,
   createMobileReplicaWorker,
   prepareOfflineCaptures,
 } from "../../src/services/replica-worker/endpoint";
@@ -28,7 +32,12 @@ import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import { HttpReplicaProvider } from "@tau/database-replication/http-provider";
 import { AutomaticReplicaSync } from "@tau/database-replication/transport";
 import { Buffer } from "@tau/database-replication/bytes";
-import { canonicalJson, type TablePolicy } from "@tau/db-schema/replication";
+import {
+  canonicalJson,
+  encodeReplicaPeerRecord,
+  wrapReplicaPublicationFrame,
+  type TablePolicy,
+} from "@tau/db-schema/replication";
 
 const assert = (condition: unknown, message: string): void => {
   if (!condition) throw new Error(message);
@@ -39,6 +48,235 @@ export interface BrowserReplicaFixture {
   schema: string;
   relayToken: string;
 }
+export async function runMobileArchive(fixture: BrowserReplicaFixture) {
+  const { native, transport } = browserNativePort();
+  const scope = { database: "library", configuration: fixture.configuration };
+  const options = { policies: fixture.policies };
+  setActiveDatabase(scope.database);
+  const worker = await createMobileReplicaWorker(
+    scope,
+    { ...options, bootstrap: "create" },
+    () => undefined,
+    transport
+  );
+  let sync: AutomaticReplicaSync | undefined;
+  try {
+    const actor = scope.configuration.actor;
+    const token = await window.openArchiveRelay();
+    const provider = new HttpReplicaProvider(location.origin, fixture.relayToken, {
+      archive: { actor, token },
+    });
+    const write = (change = "") =>
+      native({
+        action: "write",
+        sql: "UPDATE browser_facts SET score=score+1 WHERE id=1;" + change,
+      });
+    await write("INSERT INTO browser_refs(owner) VALUES(1)");
+    await write("DELETE FROM browser_refs WHERE owner=1");
+    sync = new AutomaticReplicaSync(
+      worker.endpoint,
+      provider,
+      SCHEMA_REVISION,
+      60000,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "idle",
+      mobileReplicaArchive(
+        scope,
+        options,
+        worker,
+        provider,
+        SCHEMA_REVISION,
+        new AbortController().signal,
+        undefined,
+        transport
+      )
+    );
+    await sync.start();
+    await window.waitForArchive();
+    await write();
+    await sync.flush();
+    await window.waitForLocalCollection();
+    await sync.flush();
+    await window.waitForRemoteCollection();
+    return (await worker.endpoint.peerPosition?.())?.applied[actor];
+  } finally {
+    await sync?.stop();
+    await worker.close();
+    setActiveDatabase("");
+  }
+}
+
+export async function joinMobileArchive(input: {
+  fixture: BrowserReplicaFixture;
+  token: string;
+  archive?: ReplicaRegistration["archive"];
+}) {
+  const { native, transport } = browserNativePort();
+  const { fixture, archive, token } = input;
+  const { configuration, policies } = fixture;
+  const scope = { database: "library", configuration };
+  const provider = new HttpReplicaProvider(location.origin, fixture.relayToken, {
+    archive: { actor: configuration.actor, token },
+  });
+  const profileAnchor = { ...configuration, archive, schemaRevision: SCHEMA_REVISION };
+  setActiveDatabase(scope.database);
+  try {
+    await bootstrapMobileReplicaWorker(
+      scope,
+      { policies, bootstrap: "join", schemaRevision: SCHEMA_REVISION, profileAnchor },
+      () => undefined,
+      transport,
+      provider
+    );
+    await native({ action: "reopen" });
+    const worker = await createMobileReplicaWorker(
+      scope,
+      { policies, profileAnchor },
+      () => undefined,
+      transport
+    );
+    const sync = new AutomaticReplicaSync(worker.endpoint, provider, SCHEMA_REVISION, 60000);
+    try {
+      const before = await worker.endpoint.peerPosition?.();
+      await sync.start();
+      const through = await worker.endpoint.peerPosition?.();
+      await native({ action: "write", sql: "UPDATE browser_facts SET score=score+7 WHERE id=1" });
+      await sync.flush();
+      return {
+        before: before?.applied,
+        through: through?.applied,
+        sequence: await worker.endpoint.localSequence?.(),
+      };
+    } finally {
+      await sync.stop();
+      await worker.close();
+    }
+  } finally {
+    setActiveDatabase("");
+  }
+}
+
+export async function runMobileLocalReplay(fixture: BrowserReplicaFixture) {
+  const { native, transport } = browserNativePort();
+  const scope = { database: "library", configuration: fixture.configuration };
+  const options = { policies: fixture.policies };
+  const check = () => undefined;
+  const { signal } = new AbortController();
+  setActiveDatabase(scope.database);
+  let worker: Awaited<ReturnType<typeof createMobileReplicaWorker>> | undefined;
+  try {
+    worker = await createMobileReplicaWorker(
+      scope,
+      { ...options, bootstrap: "create" },
+      check,
+      transport
+    );
+    for (let i = 1; i <= 4; i++)
+      await native({ action: "write", sql: "UPDATE browser_facts SET score=score+1 WHERE id=1" });
+    const sync = new AutomaticReplicaSync(
+      worker.endpoint,
+      new HttpReplicaProvider(location.origin, fixture.relayToken),
+      SCHEMA_REVISION,
+      60000
+    );
+    try {
+      await sync.start();
+      await sync.flush();
+    } finally {
+      await sync.stop();
+    }
+    const current = (await worker.endpoint.peerView?.())?.devices.find(d => d.current)?.watermark;
+    if (!current || !current.settled || current.applied[current.actor] !== "4")
+      throw new Error("本机未确认四笔编辑");
+    // 无发布组的连续历史可直接接续。补入完整组后冷启动才需要重新核对旧裁决。
+    const manifest = canonicalJson({
+      id: "group",
+      events: [current.actor + "#1", current.actor + "#2"],
+    });
+    for (const frame of (await worker.endpoint.frames()).slice(0, 2))
+      await worker.endpoint.receive(wrapReplicaPublicationFrame(frame, manifest));
+    await worker.endpoint.reconcile();
+    const partial = encodeReplicaPeerRecord({
+      ...current,
+      actor: "slow",
+      issuer: "slow",
+      applied: { [current.actor]: "2" },
+    });
+    assert((await worker.endpoint.receivePeer?.(partial)) === "known", "慢端进度未被接纳");
+    const groups = await worker.endpoint.rows(
+      "SELECT 1 AS present FROM replica_publications LIMIT 1"
+    );
+    assert(groups.length > 0, "手机未识别需要重放的发布组");
+    const inventory = () => native<number>({ action: "snapshotInventory" });
+    const active = await inventory();
+    assert(active > 0, "前台未持有收件快照");
+    let dropped = false;
+    const loseArchiveReply: ReplicaInvoke = async <T>(
+      command: string,
+      args: { payload: unknown }
+    ) => {
+      const result = await transport<T>(command, args);
+      if (command === "replica_snapshot_open") {
+        const { purpose } = args.payload as { purpose: { archive: string } };
+        assert(
+          typeof purpose.archive === "string" && (result as { id?: string }).id === purpose.archive,
+          "归档租约回执不匹配"
+        );
+        assert((await inventory()) === active + 1, "原生归档快照未创建");
+        dropped = true;
+        throw new Error("injected lost archive open reply");
+      }
+      return result;
+    };
+    await buildMobileLocalReplay(scope, options, check, signal, undefined, loseArchiveReply).then(
+      () => {
+        throw new Error("没有归档租约回执却完成构建");
+      },
+      () => assert(dropped, "归档未到达回执丢失点")
+    );
+    assert((await inventory()) === active, "归档回执丢失后仍有孤立文件或误关前台租约");
+    assert((await worker.endpoint.peerPosition?.())?.localSequence === "4", "前台输入无法继续读取");
+    const cache = await buildMobileLocalReplay(scope, options, check, signal, undefined, transport);
+    if (!cache) throw new Error("归档未生成独立本机基线");
+    await worker.setLocalReplay(cache);
+    await worker.close();
+    const verify = async (value: string) => {
+      await native({ action: "reopen" });
+      worker = await createMobileReplicaWorker(
+        scope,
+        options,
+        check,
+        transport,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        value
+      );
+      try {
+        await worker.endpoint.reconcile();
+        return (await worker.diagnostics()).replay?.events;
+      } finally {
+        await worker.close();
+      }
+    };
+    const hit = await verify(cache);
+    const fallback = await verify(cache.slice(0, -1));
+    return { hit, fallback };
+  } finally {
+    await worker?.close();
+    setActiveDatabase("");
+  }
+}
+
 export async function runReplicationBrowser(fixture: BrowserReplicaFixture) {
   let closed = false,
     writes = 0,
@@ -1562,15 +1800,26 @@ export async function runReplicationBrowser(fixture: BrowserReplicaFixture) {
 
 declare global {
   interface Window {
+    openArchiveRelay(): Promise<string>;
+    waitForArchive(): Promise<void>;
+    waitForLocalCollection(): Promise<void>;
+    waitForRemoteCollection(): Promise<void>;
+    joinMobileArchive: typeof joinMobileArchive;
+    runMobileArchive: typeof runMobileArchive;
+    runMobileLocalReplay: typeof runMobileLocalReplay;
     runReplicationBrowser: typeof runReplicationBrowser;
     runReplicaFilePlanning: typeof runReplicaFilePlanning;
     runReplicationUpgrade: typeof runReplicationUpgrade;
   }
 }
+window.joinMobileArchive = joinMobileArchive;
+window.runMobileArchive = runMobileArchive;
+window.runMobileLocalReplay = runMobileLocalReplay;
 window.runReplicationBrowser = runReplicationBrowser;
 window.runReplicationUpgrade = runReplicationUpgrade;
 
 export async function runReplicationUpgrade(input: {
+  peerFrames?: string[];
   localFirst?: boolean;
   registration: ReplicaRegistration;
   prepareOffline?: "once" | "pause";
@@ -1736,6 +1985,35 @@ export async function runReplicationUpgrade(input: {
       : after.observation.capture.profileHash !== input.registration.profileHash,
     "ordinary host did not activate the expected field profile"
   );
+  if (input.peerFrames && input.policies) {
+    const worker = await createMobileReplicaWorker(
+      { database: "library", configuration: after.observation.capture },
+      {
+        policies: input.policies,
+        profileAnchor: input.registration,
+        ...mainReplicaProtocolOptions(),
+      },
+      () => undefined,
+      transport
+    );
+    try {
+      await worker.endpoint.prepareLocal?.();
+      for (;;) {
+        const publication = await worker.endpoint.flushPublications?.();
+        if (
+          !publication ||
+          publication.failed.length ||
+          (publication.pending && !publication.hasMore)
+        )
+          throw new Error("移动端发布未完成");
+        if (!publication.pending) break;
+      }
+      await deliverBusinessChanges(worker.endpoint, input.peerFrames);
+      await worker.endpoint.reconcile();
+    } finally {
+      await worker.close();
+    }
+  }
   if (input.upgradeOnly) {
     setActiveDatabase("");
     return {

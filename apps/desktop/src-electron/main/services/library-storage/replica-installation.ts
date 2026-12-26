@@ -1,3 +1,4 @@
+import { createReplicaList } from "@tau/database-replication/object-listing";
 import type { ReplicaProgressListener } from "@tau/database-replication/progress";
 import { prepareDriverReplicaJoin } from "@tau/database-replication/bootstrap-driver";
 import {
@@ -103,6 +104,7 @@ export async function installOwnedDesktopReplicaLibrary(input: DesktopReplicaJoi
     const pages = desktopReplicaJoinPages(pageDirectory);
     const cacheRead = cachedReplicaJoinRead(name => input.checkpointProvider.get(name), pages);
     let planningDirectory: string | undefined;
+    let ordinaryJoin = false;
     try {
       await prepareDriverReplicaJoin(
         new ReplicaDriver({}, db),
@@ -145,6 +147,7 @@ export async function installOwnedDesktopReplicaLibrary(input: DesktopReplicaJoi
                 storeOptions.protocolEpoch,
                 storeOptions.compatibleReadEpochs
               );
+            if (ordinaryJoin) await input.checkpointProvider.guardArchiveJoin?.();
             await current();
           },
           async createDriver(image) {
@@ -160,9 +163,17 @@ export async function installOwnedDesktopReplicaLibrary(input: DesktopReplicaJoi
           },
           async checkpoint(profile) {
             await current();
-            const list = input.checkpointProvider.list?.bind(input.checkpointProvider);
+            await input.checkpointProvider.ensureConnected?.();
+            ordinaryJoin = !input.checkpointProvider.archive;
+            const list =
+              input.checkpointProvider.list && createReplicaList(input.checkpointProvider);
             return readReplicaJoinSource(
               {
+                get targetIdentity() {
+                  return input.checkpointProvider.targetIdentity;
+                },
+                isCurrent: () => input.checkpointProvider.isCurrent?.() !== false,
+                archive: input.checkpointProvider.archive?.bind(input.checkpointProvider),
                 async get(name) {
                   await current();
                   const value = await cacheRead(name);

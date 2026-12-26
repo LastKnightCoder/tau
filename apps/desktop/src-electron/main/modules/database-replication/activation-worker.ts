@@ -1,3 +1,7 @@
+import {
+  createReplicaList,
+  type ReplicaListingProvider,
+} from "@tau/database-replication/object-listing";
 import type { SyncUpgradeJob, SyncUpgradeResult } from "./sync-upgrade";
 import type { DesktopCaptureJob, DesktopCaptureCommit } from "./local-capture";
 import type { FactRepair } from "./fact-repair";
@@ -25,7 +29,9 @@ import type {
   ReplicaSyncProgress,
 } from "@tau/database-replication/progress";
 
-// 只给需要解码不可拆分大值的任务留出额外空间。常规批量事务仍使用固定工作集。
+export const replicaWorkerHeap = { standard: 128, large: 384 } as const;
+
+// 严格追加、捕获与升级仍需为不可拆分的大字段预留解码空间。
 export function hasWideReplicaField(db: Database.Database) {
   return !!db
     .prepare(`SELECT 1 FROM replica_field_objects WHERE kind='roots'
@@ -40,15 +46,21 @@ export interface JoinJob {
   inode: bigint;
   configuration: ReplicaConfiguration;
   anchor: ProfileAnchor;
+  archiveAvailable?: boolean;
   profileHash: string;
   schemaRevision: number;
   policies: Readonly<Record<string, TablePolicy>>;
 }
-export type JoinRequest = { id: number; op: "get" | "list"; name: string; after?: string };
+export type JoinRequest = {
+  id: number;
+  op: "get" | "list" | "read" | "register" | "guardJoin";
+  name: string;
+  after?: string;
+};
 export type JoinReply =
   | {
       id: number;
-      value: Uint8Array | Awaited<ReturnType<ReplicaObjectProvider["list"]>> | undefined;
+      value: unknown;
     }
   | { cancelled: true };
 
@@ -58,14 +70,18 @@ export interface InstallationTarget {
   inode: bigint;
   eventSchema: string;
 }
+export interface InstallationNotice {
+  change: ReplicaCommitted;
+  committed: Int32Array;
+}
 export type InstallationStep =
   | { phase: "before" }
   | { phase: "events"; rows: string[] }
   | {
       phase: "committed";
-      notice: ReplicaCommitted;
       events: number;
       mode: ReplicaBackgroundPlan["mode"];
+      reordered: boolean;
     };
 
 export type ActivationJob =
@@ -111,10 +127,12 @@ export type ActivationJob =
       | { kind: "references"; targetIndex: string | boolean; device: bigint; inode: bigint }
       | {
           kind: "plan";
+          localReplay?: string;
           localFirst?: boolean;
-          wide?: boolean;
+          oldGenerationMb?: number;
           verified: boolean;
           appendRevision?: bigint;
+          windowRevision?: bigint;
           mirrorFile?: string;
           maintenance?: unknown;
           target?: InstallationTarget;
@@ -133,6 +151,7 @@ export type ActivationMessage =
   | { confirm: UpgradeStep }
   | { installBaseline: "before" | "committed" }
   | { installation: InstallationStep }
+  | { installationNotice: InstallationNotice }
   | { references: true }
   | { ranges: ReturnType<ReplicaStore["collectAdmissionRanges"]> }
   | { join: JoinRequest }
@@ -155,8 +174,10 @@ export function runActivationWorker(
   diagnostics?: Pick<ReplicaStore["diagnostics"], "forward">,
   confirm?: (step: UpgradeStep) => Promise<void>,
   handlers?: {
-    join?: Pick<ReplicaObjectProvider, "get" | "list">;
+    join?: Pick<ReplicaObjectProvider, "get" | "list" | "archive" | "guardArchiveJoin"> &
+      ReplicaListingProvider;
     installation?: (step: InstallationStep) => void;
+    installationNotice?: (notice: InstallationNotice) => void;
     references?: () => void;
     capture?: (commit: DesktopCaptureCommit) => void;
     upgraded?: (commit: SyncUpgradeResult) => Promise<void>;
@@ -174,18 +195,24 @@ export function runActivationWorker(
   trace?.at(job.kind);
   const cancel = new Int32Array(new SharedArrayBuffer(4));
   return new Promise<ReplicaBackgroundPlan | undefined>((resolve, reject) => {
+    const oldGenerationMb =
+      job.kind === "sync-upgrade" || job.kind === "capture"
+        ? job.wide
+          ? replicaWorkerHeap.large
+          : replicaWorkerHeap.standard
+        : job.kind === "plan"
+          ? job.oldGenerationMb
+          : undefined;
     const worker = new Worker(join(__dirname, "replica-activation-worker.js"), {
       workerData: { job, cancel },
       // 独立转换超出堆预算时保留队首，不能以主进程内存兜底。
-      resourceLimits:
-        job.kind === "sync-upgrade" ||
-        job.kind === "capture" ||
-        (job.kind === "plan" && job.localFirst)
-          ? { maxOldGenerationSizeMb: job.wide ? 384 : 128, maxYoungGenerationSizeMb: 8 }
-          : undefined,
+      resourceLimits: oldGenerationMb
+        ? { maxOldGenerationSizeMb: oldGenerationMb, maxYoungGenerationSizeMb: 8 }
+        : undefined,
     });
     worker.once("exit", beginReplicaPlanning());
     const { threadId } = worker;
+    const list = handlers?.join && createReplicaList(handlers.join);
     const root =
       job.kind === "join"
         ? libraryObjectRoot(job.configuration.source, job.configuration.epoch)
@@ -203,6 +230,8 @@ export function runActivationWorker(
       failure: Error | undefined;
     worker.on("message", (message: ActivationMessage) => {
       if ("memory" in message) return recordMemory(message.memory);
+      if ("installationNotice" in message)
+        return handlers?.installationNotice?.(message.installationNotice);
       if ("join" in message) {
         void (async () => {
           try {
@@ -211,12 +240,41 @@ export function runActivationWorker(
             if (
               !root ||
               !handlers?.join ||
+              !list ||
               !name.startsWith(root) ||
               name.split("/").includes("..")
             )
               throw new Error("REPLICA_JOIN_INVALID: 读取超出配对范围");
-            const value =
-              op === "list" ? await handlers.join.list(name, after) : await handlers.join.get(name);
+            let value: unknown;
+            if (op === "guardJoin") {
+              if (
+                job.kind !== "join" ||
+                job.archiveAvailable ||
+                job.anchor.archive ||
+                name !== root
+              )
+                throw new Error("REPLICA_JOIN_INVALID");
+              await handlers.join.guardArchiveJoin?.();
+            } else if (op === "read" || op === "register") {
+              if (job.kind !== "join" || !after || !handlers.join.archive || name !== root)
+                throw new Error("REPLICA_JOIN_INVALID");
+              const pin = job.anchor.archive;
+              value = await handlers.join.archive({
+                command: op,
+                ...(op === "register" ? { actor: job.configuration.actor } : {}),
+                scope: {
+                  source: job.configuration.source,
+                  epoch: job.configuration.epoch,
+                  protocolEpoch: 1,
+                  profile: job.profileHash,
+                  schemaRevision: job.schemaRevision,
+                  checkpoint: pin?.checkpoint ?? after,
+                },
+                ...(op === "register" && pin
+                  ? { pin: { target: pin.target, root: pin.root } }
+                  : {}),
+              });
+            } else value = op === "list" ? await list(name, after) : await handlers.join.get(name);
             signal?.throwIfAborted();
             worker.postMessage({ id, value } satisfies JoinReply);
           } catch (error) {

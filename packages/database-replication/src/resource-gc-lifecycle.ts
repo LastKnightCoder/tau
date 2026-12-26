@@ -1,6 +1,7 @@
 import { canonicalJson, readObject, readReplicaAppliedVector } from "@tau/db-schema/replication";
 import { CHUNK_BYTES } from "@tau/db-schema/sync-protocol";
 import { decodeUtf8, encodeUtf8 } from "./bytes";
+import { createReplicaList } from "./object-listing";
 import { bytesHash, libraryObjectRoot } from "./objects";
 import {
   readReplicaResourceGcScope,
@@ -314,10 +315,11 @@ export async function loadReplicaResourceLifecycle(
     known.set(item.id, item.bytes);
   }
   if (noRemoteCollection && !known.size) return builder.finish();
+  const list = createReplicaList(provider);
   let after: string | undefined;
   do {
     check();
-    const page = await provider.list(prefix, after);
+    const page = await list(prefix, after);
     check();
     if (
       !page ||

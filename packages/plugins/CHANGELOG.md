@@ -1,5 +1,11 @@
 # 更新记录
 
+## 0.82.0
+
+- `context.flashcards` 新增 `listCards`、`getCard`、`getReviewQueue` 和 `previewReview`。插件可申请 `flashcards:readCards` 读取题目、答案、复习进度和今日队列，预览四档评分后的排期。
+- 申请 `flashcards:review` 后可调用 `submitReview` 和 `undoReview` 提交或撤销评分。评分使用 `again`、`hard`、`good`、`easy`。建议传入出题时的 `expectedRevision`，避免重复记分或覆盖已变化的进度。
+- 声明任一新增权限要求 Tau 桌面端 0.78.4 及以上，Android 和 iOS 0.13.3 及以上。仅查询卡组或制卡的插件沿用原有最低版本，配套的 `@tau/ui` 仍为 0.10.0。
+
 ## 0.81.0
 
 - 新增 `context.ocr.register`，插件可以提供本地或远程文字识别引擎，按页处理 Notebook 的 PDF。根入口导出 `OCRImage`、`OCRBlock`、`OCRResult`、`OCRInstance`、`OCRProviderDefinition` 和 `PluginOCR`。

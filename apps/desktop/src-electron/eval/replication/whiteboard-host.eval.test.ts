@@ -16,6 +16,7 @@ import { CollaborationClient } from "../../main/modules/collaboration/client";
 import { CollaborationAssetService } from "../../main/modules/collaboration/asset-service";
 import { ContentLocalState } from "../../main/modules/collaboration/content-local-state";
 import { mainReplicaStoreOptions } from "@tau/database-replication/main/storage";
+import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { ReplicaStore as SharedReplicaStore } from "@tau/database-replication/store";
 import { mobileReplicaCodecs } from "../../../../mobile/src/services/replica-codecs";
@@ -27,6 +28,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import type { ReplicaStore } from "@tau/database-replication/store";
+import { readReplicaPublicationFrame } from "@tau/db-schema/replication";
+import { collectWhiteboardDocumentResources } from "@tau/collaboration";
 import schema from "@tau/db-schema/schema/main.sql?raw";
 import replicaSchema from "@tau/db-schema/schema/main-replica.sql?raw";
 import { whiteboardReplicaProjection } from "@tau/database-replication/main/whiteboard-projection";
@@ -188,6 +191,301 @@ it("原白板仓库的目录、稳定页身份和正文在接收端同事务投�
   expect(left.store.logicalRows()).toEqual(right.store.logicalRows());
   expect(right.db.pragma("foreign_key_check")).toEqual([]);
 });
+
+// 离线移动到齐时，另一块白板的后续写入曾让接收端重放整库。
+it.each(["无关后缀", "同板并发", "同时删除正文", "同时删除元素"])(
+  "迟到的位置更新整组投影并与全史收敛，%s",
+  async scenario => {
+    let ready = false;
+    const source = await peer("source"),
+      checkpoint = source.store.checkpoint(),
+      offline = await peer("offline", checkpoint, ":memory:", {
+        fail: false,
+        publicationPolicy: () => ({ scopes: () => ["moves"], ready: () => ready }),
+      }),
+      target = await peer("target", checkpoint, ":memory:", { fail: false, maxTransactions: 2 }),
+      oracle = await peer("oracle", checkpoint, ":memory:", { fail: false }, true),
+      f = await create(source.db),
+      geometry = { x: 0, y: 0, width: 100, height: 80, rotation: 0 },
+      [second] = f.model.submit(
+        [
+          {
+            type: "create",
+            parent: { kind: "page", id: f.page },
+            contractId: f.shape,
+            data: {},
+            body: "插画",
+            geometry,
+          },
+        ],
+        "seed"
+      ).createdIds;
+    update(source.db, f.model);
+    await create(source.db, "other");
+    await exchange(source.store, offline.store);
+    const model = board(repository(offline.db).read("document")?.state);
+    for (const [id, x] of [
+      [f.id, 36],
+      [second, 91],
+    ] as const) {
+      model.submit(
+        [{ type: "set_node", id, patch: { geometry: { ...geometry, x, y: 42 } } }],
+        "move"
+      );
+      if (id === second && scenario === "同时删除正文")
+        model.submit(
+          [{ type: "edit_text", id, field: null, edit: { offset: 1, remove: 1, text: "" } }],
+          "delete"
+        );
+      // 移除元素通过追加墓碑实现，仅检查 Yjs 的删除集会把它当作普通移动。
+      if (id === second && scenario === "同时删除元素")
+        model.submit([{ type: "remove_nodes", ids: [id] }], "delete");
+      update(offline.db, model);
+    }
+    ready = true;
+    offline.store.flushPublications();
+    const moves = offline.store
+      .frames()
+      .filter(
+        frame =>
+          readReplicaPublicationFrame(frame, offline.store.profile, offline.store.limits)?.event
+            .actor === "offline"
+      );
+    const [first, last] = moves;
+    if (!first || !last) throw new Error("白板位置发布组不完整");
+    if (scenario === "同板并发") {
+      f.model.submit(
+        [
+          {
+            type: "edit_text",
+            id: f.id,
+            field: null,
+            edit: { offset: 4, remove: 0, text: "并发" },
+          },
+        ],
+        "edit"
+      );
+      update(source.db, f.model);
+    }
+    for (let i = 0; i < 5; i++)
+      source.db
+        .prepare("UPDATE white_boards SET description=? WHERE document_id='other'")
+        .run(String(i));
+    const projected = (receiver: typeof target) => {
+      const data = receiver.db
+        .prepare("SELECT data FROM white_board_contents WHERE page_key=json_array('document',?)")
+        .pluck()
+        .get(f.page);
+      return JSON.parse(data as string).children;
+    };
+    for (const receiver of [target, oracle]) {
+      await exchange(source.store, receiver.store);
+      await receiver.store.receive(first);
+      receiver.store.reconcile();
+      expect(projected(receiver)).toMatchObject([{ geometry }, { geometry }]);
+      expect(receiver.store.outcomes()).toContainEqual(
+        expect.objectContaining({ event: "offline#1", status: "waiting" })
+      );
+      await receiver.store.receive(last);
+      receiver.store.reconcile();
+      const expected = [
+        {
+          id: f.id,
+          body: scenario === "同板并发" ? "真实白板并发" : "真实白板",
+          geometry: { x: 36, y: 42 },
+        },
+        {
+          id: second,
+          body: scenario === "同时删除正文" ? "插" : "插画",
+          geometry: { x: 91, y: 42 },
+        },
+      ];
+      expect(projected(receiver)).toMatchObject(
+        scenario === "同时删除元素" ? expected.slice(0, 1) : expected
+      );
+    }
+    expect(target.store.logicalRows()).toEqual(oracle.store.logicalRows());
+    expect(target.store.outcomes()).toEqual(oracle.store.outcomes());
+    expect(target.db.pragma("foreign_key_check")).toEqual([]);
+    if (scenario === "无关后缀") expect(target.store.replayDiagnostics.events).toBe(moves.length);
+    if (scenario === "同时删除正文" || scenario === "同时删除元素")
+      expect(target.store.replayDiagnostics.mode).toBe("full");
+    await exchange(offline.store, target.store, true);
+    expect(target.store.logicalRows()).toEqual(oracle.store.logicalRows());
+    expect(target.store.outcomes()).toEqual(oracle.store.outcomes());
+    target.store.assertOriginalReplay();
+  }
+);
+
+// 跨板离线编辑补齐时，另一块板跨过切点的封存组曾让接收端重放全部历史。
+it("迟到手写和跨板移动只重算待收组，整组投影与规范重放一致", async () => {
+  let ready = true;
+  const control = {
+    fail: false,
+    publicationPolicy: () => ({ scopes: () => ["board"], ready: () => ready }),
+  };
+  const source = await peer("source", undefined, ":memory:", control),
+    checkpoint = source.store.checkpoint(),
+    offline = await peer("offline", checkpoint, ":memory:", control),
+    target = await peer("target", checkpoint, ":memory:", { fail: false, maxTransactions: 2 }),
+    oracle = await peer("oracle", checkpoint, ":memory:", { fail: false }, true),
+    sketch = await create(source.db),
+    left = await create(source.db, "left"),
+    right = await create(source.db, "right");
+  await create(source.db, "other");
+  if (fullLibrary) source.db.exec("INSERT INTO cards(create_time,update_time) VALUES(1,1)");
+  const { types, prepared } = await prepareBuiltinWhiteboardTypes();
+  const geometry = { x: 3, y: 0, width: 100, height: 80, rotation: 0 };
+  const src = "https://example.org/illustration.png";
+  const [image] = sketch.model.submit(
+    [
+      {
+        type: "create",
+        contractId: types.image.contractId,
+        parent: { kind: "page", id: sketch.page },
+        geometry,
+        data: { src },
+      },
+    ],
+    "image",
+    prepared.filter(entry => entry.id === types.image.contractId)
+  ).createdIds;
+  update(source.db, sketch.model);
+  if (!left.document.boardId) throw new Error("缺少白板拥有者");
+  const entity = ContentIdentityTable.reference(source.db, "whiteboard", left.document.boardId);
+  right.model.submit(
+    [
+      {
+        type: "create",
+        contractId: types.document.contractId,
+        parent: { kind: "page", id: right.page },
+        geometry,
+        data: { title: "关联白板" },
+        entity,
+      },
+    ],
+    "link",
+    prepared.filter(entry => entry.id === types.document.contractId)
+  );
+  update(source.db, right.model, "right");
+  await exchange(source.store, offline.store);
+  // 与另一组首成员同钟的左板前置已独立生效，不能随清单向前扩展而被撤回。
+  offline.db.exec("UPDATE white_boards SET update_time=update_time+1 WHERE document_id='left'");
+  for (const receiver of [target, oracle]) await exchange(offline.store, receiver.store);
+  const prefix = BigInt(offline.store.localSequence());
+  const groupSize = fullLibrary ? 128 : 4;
+  const waiting = fullLibrary ? 22 : 2;
+  const unrelated = source.db.prepare(
+    "UPDATE white_boards SET description=? WHERE document_id='other'"
+  );
+  ready = false;
+  unrelated.run("before");
+  unrelated.run("middle");
+  unrelated.run("after");
+  ready = true;
+  source.store.flushPublications();
+  for (let i = 0; i < groupSize + 9; i++) unrelated.run(String(i));
+  const move = (model: typeof sketch.model, id: string, x: number) =>
+    model.submit([{ type: "set_node", id, patch: { geometry: { ...geometry, x } } }], "move");
+  const ink = types.handwrite.contractId,
+    segment = types["host.whiteboard.stroke-segment"].contractId;
+  const model = board(repository(offline.db).read("document")?.state);
+  const draw = (id: string) =>
+    model.submit(
+      [
+        {
+          type: "create",
+          id,
+          parent: { kind: "page", id: sketch.page },
+          contractId: ink,
+          geometry,
+          data: { segmented: true, points: [], outline: [] },
+        },
+        {
+          type: "create",
+          parent: { kind: "element", id },
+          contractId: segment,
+          geometry,
+          data: {
+            points: [
+              { x: 3, y: 0, pressure: 0.3 },
+              { x: 90, y: 70, pressure: 0.5 },
+            ],
+          },
+        },
+      ],
+      "ink",
+      prepared.filter(entry => entry.id === ink || entry.id === segment)
+    ).createdIds;
+  ready = false;
+  draw("ink-block");
+  update(offline.db, model);
+  let erased: readonly string[] = [];
+  for (let i = 1; i < groupSize; i++) {
+    // 新笔迹的创建落在先收的片段，擦除落在补齐的片段，二者都未物化。
+    if (i === waiting - 1) erased = draw("erased-ink");
+    else if (i === waiting) model.submit([{ type: "remove_nodes", ids: erased }], "erase");
+    else if (i === waiting + 1) model.submit([{ type: "remove_nodes", ids: [image] }], "remove");
+    else move(model, sketch.id, i);
+    update(offline.db, model);
+  }
+  expect(model.read().pages[0].children.map(node => node.id)).toEqual([sketch.id, "ink-block"]);
+  ready = true;
+  offline.store.flushPublications();
+  for (const { id, document } of [left, right]) {
+    const drawing = board(repository(offline.db).read(document.documentId)?.state);
+    for (let i = 1; i <= 4; i++) {
+      move(drawing, id, i);
+      update(offline.db, drawing, document.documentId);
+    }
+  }
+  if (fullLibrary)
+    offline.db.exec("INSERT INTO walk_visits SELECT 'card',id,100,1,0,1,1 FROM cards LIMIT 1");
+  const frames = offline.store.frames().filter(frame => {
+    const event = readReplicaPublicationFrame(
+      frame,
+      offline.store.profile,
+      offline.store.limits
+    )?.event;
+    return event?.actor === "offline" && BigInt(event.sequence) > prefix;
+  });
+  const pages = (db: typeof source.db) =>
+    db
+      .prepare<[], { page_key: string; data: string }>(
+        "SELECT page_key,data FROM white_board_contents ORDER BY page_key"
+      )
+      .all()
+      .map(row => [row.page_key, JSON.parse(row.data).children]);
+  for (const receiver of [target, oracle]) {
+    await exchange(source.store, receiver.store);
+    const before = pages(receiver.db);
+    for (const frame of frames.slice(0, waiting)) await receiver.store.receive(frame);
+    receiver.store.reconcile();
+    expect(pages(receiver.db)).toEqual(before);
+    expect(receiver.store.outcomes().filter(o => o.status === "waiting")).toHaveLength(waiting);
+    for (const frame of frames.slice(waiting).reverse()) await receiver.store.receive(frame);
+    receiver.store.reconcile();
+    for (const name of ["document", "left", "right"]) {
+      const received = board(repository(receiver.db).read(name)?.state);
+      expect(received.read()).toEqual(board(repository(offline.db).read(name)?.state).read());
+      if (name === "document")
+        expect(collectWhiteboardDocumentResources(received.doc)).toContain(src);
+    }
+    if (fullLibrary)
+      expect(
+        Number(
+          receiver.db.prepare("SELECT seen_count FROM walk_visits WHERE kind='card'").pluck().get()
+        )
+      ).toBe(1);
+    expect(receiver.db.pragma("foreign_key_check")).toEqual([]);
+  }
+  expect(pages(target.db)).toEqual(pages(oracle.db));
+  expect(target.store.logicalRows()).toEqual(oracle.store.logicalRows());
+  expect(target.store.outcomes()).toEqual(oracle.store.outcomes());
+  expect(target.store.replayDiagnostics.events).toBe(frames.length);
+  target.store.assertOriginalReplay();
+}, 30000);
+
 it("页面投影失败回滚整组目录和协同状态，解除故障后沿原输入恢复", async () => {
   const left = await peer("a"),
     control = { fail: false },

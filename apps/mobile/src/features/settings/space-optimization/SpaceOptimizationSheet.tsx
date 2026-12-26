@@ -1,16 +1,16 @@
 import "./adapter";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Lock } from "lucide-react";
 import {
   askStopSpaceOptimization,
   cancelStopSpaceOptimization,
   collapseSpaceOptimizationDialog,
   confirmStopSpaceOptimization,
-  dismissSpaceOptimizationBanner,
   openSpaceOptimizationPrecheck,
   retrySpaceOptimizationSync,
   startSpaceOptimization,
   useSpaceOptimization,
+  watchSpaceRecovery,
 } from "@tau/shared/space-optimization";
 import { BottomSheet } from "../../../components/BottomSheet";
 import { toast } from "../../../components/toast";
@@ -35,6 +35,7 @@ const DANGER_BTN =
 export function SpaceOptimizationSheet({ database }: { database: string }) {
   const { t, locale } = useMobileSpaceOptimizationI18n();
   const state = useSpaceOptimization(database);
+  useEffect(() => watchSpaceRecovery(database), [database]);
   const [retryingSync, setRetryingSync] = useState(false);
 
   if (!database || state.phase === "idle") return null;
@@ -161,12 +162,7 @@ export function SpaceOptimizationSheet({ database }: { database: string }) {
           {reason === "no-need" ? t("action.gotIt") : t("action.done")}
         </button>
       );
-    } else if (
-      reason === "sync-busy" ||
-      reason === "disk-full" ||
-      reason === "unconfirmed" ||
-      reason === "interrupted"
-    ) {
+    } else if (reason === "sync-busy" || reason === "disk-full" || reason === "unconfirmed") {
       footerNode = (
         <div className="space-y-1.5 pt-1">
           <button
@@ -176,15 +172,8 @@ export function SpaceOptimizationSheet({ database }: { database: string }) {
           >
             {t("action.recheck")}
           </button>
-          <button
-            type="button"
-            className={GHOST_BTN}
-            onClick={() => {
-              if (reason === "interrupted") dismissSpaceOptimizationBanner(database);
-              else collapse();
-            }}
-          >
-            {reason === "interrupted" ? t("action.gotIt") : t("action.close")}
+          <button type="button" className={GHOST_BTN} onClick={collapse}>
+            {t("action.close")}
           </button>
         </div>
       );

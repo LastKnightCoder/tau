@@ -49,6 +49,7 @@ pub(crate) enum Purpose {
     Page,
 }
 struct Lease {
+    archive: bool,
     opened: std::time::Instant,
     scope: CaptureScope,
     owner: String,
@@ -83,6 +84,11 @@ pub(crate) enum Session {
         task: String,
         protocol: u32,
     },
+    Archive {
+        scope: CaptureScope,
+        task: String,
+        protocol: u32,
+    },
     Close {
         scope: CaptureScope,
         task: String,
@@ -91,7 +97,9 @@ pub(crate) enum Session {
 impl Session {
     pub(crate) fn scope(&self) -> &CaptureScope {
         match self {
-            Self::Open { scope, .. } | Self::Close { scope, .. } => scope,
+            Self::Open { scope, .. } | Self::Archive { scope, .. } | Self::Close { scope, .. } => {
+                scope
+            }
         }
     }
 }
@@ -130,12 +138,15 @@ pub(crate) fn recover(cache: &Path) -> Result<(), String> {
 
 pub(crate) fn session(root: &Path, owner: &str, request: Session) -> Result<Value, String> {
     let task = match &request {
-        Session::Open { task, .. } | Session::Close { task, .. } => task,
+        Session::Open { task, .. }
+        | Session::Archive { task, .. }
+        | Session::Close { task, .. } => task,
     };
     if Uuid::parse_str(task).map_err(|_| INVALID)?.to_string() != *task {
         return Err(INVALID.into());
     }
     let mut state = registry()?;
+    let archive = matches!(request, Session::Archive { .. });
     let (scope, task, protocol) = match request {
         Session::Close { scope, task } => {
             state.leases.retain(|_, lease| {
@@ -150,6 +161,11 @@ pub(crate) fn session(root: &Path, owner: &str, request: Session) -> Result<Valu
             scope,
             task,
             protocol,
+        }
+        | Session::Archive {
+            scope,
+            task,
+            protocol,
         } => (scope, task, protocol),
     };
     let version: Value = serde_json::from_str(include_str!(
@@ -159,10 +175,13 @@ pub(crate) fn session(root: &Path, owner: &str, request: Session) -> Result<Valu
     if version["protocolEpoch"] != protocol {
         return Err(INVALID.into());
     }
-    if state.leases.len() >= 2
+    // 归档只占用独立的临时文件，不占用收发和候选接入的两个名额。
+    if (archive && state.leases.values().any(|lease| lease.archive))
+        || (!archive && state.leases.values().filter(|lease| !lease.archive).count() >= 2)
         || state.leases.values().any(|lease| {
             lease.directory.ends_with(&task)
-                || (lease.scope.database == scope.database
+                || (lease.archive == archive
+                    && lease.scope.database == scope.database
                     && lease.scope.configuration.generation == scope.configuration.generation)
         })
     {
@@ -186,6 +205,7 @@ pub(crate) fn session(root: &Path, owner: &str, request: Session) -> Result<Valu
     state.leases.insert(
         token.clone(),
         Lease {
+            archive,
             opened: std::time::Instant::now(),
             scope,
             owner: owner.into(),
@@ -283,6 +303,21 @@ pub(crate) fn execute(
         .get_mut(token)
         .filter(|l| l.owner == owner)
         .ok_or(CLOSED)?;
+    if lease.archive
+        && !matches!(
+            op,
+            Operation::Create {
+                purpose: Purpose::Plan | Purpose::Changes
+            } | Operation::Seal { slot: None, .. }
+                | Operation::Read { .. }
+                | Operation::Write { .. }
+                | Operation::Truncate { .. }
+                | Operation::Flush { .. }
+                | Operation::Dispose { .. }
+        )
+    {
+        return Err(INVALID.into());
+    }
     if bytes.len() > PART
         || (!bytes.is_empty()
             && !matches!(op, Operation::Write { .. } | Operation::JoinDelta { .. }))
@@ -312,12 +347,13 @@ pub(crate) fn execute(
             }
             // 复制后的校验或头部改写失败时也必须退役句柄，不能留下未计入预算的副本。
             let imported = (|| -> Result<(), String> {
-                super::replica_snapshot::copy_for_planning(
+                super::replica_snapshot::import_for_planning(
                     &lease.scope,
                     &snapshot,
                     size,
                     &hash,
                     &mut m.file,
+                    &m.path,
                 )?;
                 if m.file.metadata().map_err(io)?.len() != size || digest(&mut m.file)? != hash {
                     return Err(DAMAGED.into());
@@ -628,7 +664,7 @@ pub async fn replica_storage(
     crate::plugin_transport::window_allowed(&window)?;
     let owner = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
-        if matches!(payload, Session::Open { .. }) {
+        if matches!(payload, Session::Open { .. } | Session::Archive { .. }) {
             let db = super::schema::open_active_replica_database(&app)?;
             if db.database_name() != payload.scope().database {
                 return Err("DATABASE_REPLACED".into());

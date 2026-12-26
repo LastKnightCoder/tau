@@ -68,6 +68,7 @@ export interface ReplicaRollupManifest extends ReplicaRollupHeader {
 }
 export interface ReplicaRollupSource<Page = readonly Uint8Array[]> {
   readonly fieldObjects?: Pick<ReplicaFieldObjects, "readFieldObject">;
+  useFixedPages?(): void;
   close?(): void | Promise<void>;
   readonly header: ReplicaRollupHeader;
   pages(kind: ReplicaRollupSection): AsyncIterable<Page>;
@@ -275,7 +276,7 @@ async function put(provider: ReplicaObjectProvider, name: string, bytes: Uint8Ar
   if (!saved || saved.byteLength !== bytes.byteLength || bytesHash(saved) !== bytesHash(bytes))
     return invalid();
 }
-function fieldPayload(item: Uint8Array, kind: ReplicaRollupSection) {
+export function fieldPayload(item: Uint8Array, kind: ReplicaRollupSection) {
   if (kind === "frames" && item.byteLength > 16 * 1024 * 1024) return invalid();
   if (kind === "current" || kind === "frames") return item;
   if (kind === "origins") {
@@ -378,7 +379,8 @@ export async function publishReplicaRollup(
   onProgress?: ReplicaProgressListener,
   report?: (index: string | undefined, reused: number) => void
 ): Promise<VerifiedReplicaRollup> {
-  try {
+  const overflow = new Error("REPLICA_ROLLUP_CAPACITY");
+  const publish = async () => {
     source.check();
     if (source.header.protocolEpoch < 1) throw new Error("REPLICA_PROTOCOL_EPOCH_REQUIRED");
     const declared = new Set<string>();
@@ -430,7 +432,7 @@ export async function publishReplicaRollup(
           reused.set(`${prefix}parts/${part.hash}.bin`, part);
           for (const root of plan.source.roots ?? []) declared.add(root);
           bytesCompleted += part.bytes;
-          if (parts.length * 170 > MANIFEST_BYTES) throw new Error("REPLICA_ROLLUP_CAPACITY");
+          if (parts.length * 170 > MANIFEST_BYTES) throw overflow;
           continue;
         }
         const page = "materialize" in input ? input.materialize() : input;
@@ -476,7 +478,7 @@ export async function publishReplicaRollup(
           bytes: bytes.byteLength,
         });
         bytesCompleted += bytes.byteLength;
-        if (parts.length * 170 > MANIFEST_BYTES) throw new Error("REPLICA_ROLLUP_CAPACITY");
+        if (parts.length * 170 > MANIFEST_BYTES) throw overflow;
         if (batch.size >= TRANSFER_PAGES || pendingBytes >= TRANSFER_BYTES) await flush();
       }
     await flush();
@@ -489,6 +491,7 @@ export async function publishReplicaRollup(
         })
       ),
       id = bytesHash(bytes);
+    if (bytes.byteLength > MANIFEST_BYTES) throw overflow;
     const manifest = decodeReplicaRollupManifest(bytes, {
       id,
       source: source.header.source,
@@ -520,6 +523,15 @@ export async function publishReplicaRollup(
       report(index && index.length <= rollupIndexLimit ? index : undefined, reused.size);
     }
     return verified(provider, id, manifest);
+  };
+  try {
+    return await publish();
+  } catch (error) {
+    // 稳定切页可能增加页数。只在清单封口前超限时，用同一快照紧凑重排一次。
+    if (error !== overflow || !source.useFixedPages) throw error;
+    source.check();
+    source.useFixedPages();
+    return await publish();
   } finally {
     await source.close?.();
   }

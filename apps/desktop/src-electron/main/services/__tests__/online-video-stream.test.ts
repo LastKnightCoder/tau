@@ -248,7 +248,9 @@ describe("online-video-stream", () => {
     });
 
     harness = await startHarness({ fetchImpl: fetchMock, now: () => clock });
+    const statuses = new Set<number>();
     const opened = harness.service.openStream({
+      onUpstreamStatus: status => statuses.add(status),
       kind: "stream",
       stream: {
         url: "https://cdn.test/movie.mp4?t=expired",
@@ -267,6 +269,8 @@ describe("online-video-stream", () => {
     expect(await r1.text()).toBe("ok-bytes");
     expect(await r2.text()).toBe("ok-bytes");
     expect(refresh).toHaveBeenCalledTimes(1);
+
+    expect(statuses).toEqual(new Set([403, 206]));
 
     // 冷却期（10s）内持续 403：不再重复刷新，干净返回 403（不退化为 502）
     failAll = true;

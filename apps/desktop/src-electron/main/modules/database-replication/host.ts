@@ -1,3 +1,5 @@
+import { replicaArchivePin } from "@tau/database-replication/archive-coordinator";
+import { createReplicaList } from "@tau/database-replication/object-listing";
 import { runActivationWorker } from "./activation-worker";
 import { recordReplicaPerformance } from "./write-diagnostics";
 import { observeResourceWork, recordRetry, type ResourceWork } from "./resource-diagnostics";
@@ -28,14 +30,23 @@ import {
   mainReplicaMaterial,
   type ReplicaCollectionTarget,
 } from "@tau/database-replication/main/registration";
-import { assertReplicaRejoinPairing } from "@tau/database-replication/registration";
-import { replicaDeviceRetired, throttleReplicaProgress } from "@tau/database-replication/progress";
+import {
+  assertReplicaRejoinPairing,
+  readReplicaPairing,
+} from "@tau/database-replication/registration";
+import {
+  isReplicaDeviceUnregistered,
+  replicaDeviceRetired,
+  replicaDeviceUnregistered,
+  throttleReplicaProgress,
+} from "@tau/database-replication/progress";
 import {
   completeReplicaMetadataStorage,
   packReplicaMetadata,
   replicaMetadataStorageReady,
 } from "@tau/database-replication/metadata-maintenance";
 import { ReplicaProviderSession } from "@tau/database-replication/provider-session";
+import { replicaResourceGcMembership } from "@tau/database-replication/resource-gc-control";
 import { ReplicaResourceGcChannel } from "@tau/database-replication/resource-gc-channel";
 import {
   replicaLocalFactGcPlans,
@@ -95,10 +106,12 @@ import log from "electron-log";
 import type { DatabaseReplicaNotice } from "../../../../shared/database-reads";
 import { desktopReplicaCodecs } from "./codecs";
 import { ReplicaDriver } from "./driver";
+import { installedRejoin, downloadDesktopRejoin, type RejoinDownload } from "./rejoin";
 import { desktopReplicaJoinPages } from "./join-pages";
 import { connectReplicaQueryNotifications } from "./live";
 import {
   prepareReplicaDatabaseConnection,
+  releaseReplicaDatabase,
   replicaDatabaseConnection,
   replicaDatabasePhysicalConnection,
 } from "./managed";
@@ -113,8 +126,12 @@ import {
   desktopReconcileScheduler,
   desktopImageCheckpoints,
 } from "./background-plan";
-import { reserveDesktopRollup } from "./rollup-process";
-import { desktopRollupPageKey, desktopRollupProofs } from "./registration-storage";
+import { desktopReplicaArchive, reserveDesktopRollup } from "./rollup-process";
+import {
+  desktopRollupPageKey,
+  desktopRollupProofs,
+  desktopLocalReplayCache,
+} from "./registration-storage";
 import { desktopRollupReader } from "./rollup-reader";
 import { perfBuildId } from "../../../../shared/perf-build";
 
@@ -146,7 +163,12 @@ export interface DesktopReplicaRegistration {
   readonly ready?: () => Promise<void>;
   readonly repairContent?: (database: Database.Database, check: () => void) => Promise<void>;
   readonly enabled?: () => Promise<boolean>;
-  readonly rejoin?: (store: ReplicaStore, check: () => void) => Promise<void>;
+  readonly pairingRequired?: boolean;
+  readonly rejoin?: (
+    store: ReplicaStore,
+    check: () => void,
+    download: RejoinDownload
+  ) => Promise<void>;
 }
 interface Session {
   checkpoints?: ReturnType<typeof desktopImageCheckpoints>;
@@ -165,10 +187,12 @@ interface Session {
   lifecycle: Promise<void>;
   generation: number;
   wanted: boolean;
-  createSync: () => AutomaticReplicaSync;
+  readonly connection: DatabaseConnection;
+  readonly policies: Readonly<Record<string, TablePolicy>>;
   stopStatus: () => void;
   recovering?: Promise<void>;
   pairingRequired?: boolean;
+  deviceUnregistered?: boolean;
   verification?: ReplicationStatus["progress"];
   activationError?: Error;
   confirming?: Promise<void>;
@@ -241,8 +265,28 @@ export class DesktopReplicaHost {
     }
     this.notifyProgress?.(name, progress);
   }
+  async archivePin(name: string) {
+    const session = this.sessions.get(key(name));
+    const registration = this.registrations.get(key(name));
+    if (session?.deviceUnregistered) throw new Error(replicaDeviceUnregistered);
+    if (!session || !registration || session.closing || !session.provider.archive) return;
+    const { store, provider } = session;
+    const pin = await replicaArchivePin(provider, {
+      source: store.configuration.source,
+      epoch: store.configuration.epoch,
+      protocolEpoch: store.protocolEpoch,
+      schemaRevision: registration.schemaRevision,
+      profile: store.profile.hash,
+      checkpoint: store.publicationCheckpointHeader().id,
+    });
+    if (this.sessions.get(key(name)) !== session || session.closing)
+      throw new Error("REPLICA_CLOSED");
+    if (session.deviceUnregistered) throw new Error(replicaDeviceUnregistered);
+    return pin;
+  }
   status(name: string): ReplicationStatus & { readonly validationTables?: readonly string[] } {
     const session = this.sessions.get(key(name));
+    const canMaintain = !!session?.wanted && !session.closing && !session.deviceUnregistered;
     return session
       ? {
           ...session.sync.status,
@@ -253,9 +297,8 @@ export class DesktopReplicaHost {
           ...(session.historyCollection
             ? {
                 historyCollection: {
-                  canPlan: session.wanted && !session.closing && session.historyCollection.canPlan,
-                  canExecute:
-                    session.wanted && !session.closing && session.historyCollection.canPlan,
+                  canPlan: canMaintain && session.historyCollection.canPlan,
+                  canExecute: canMaintain && session.historyCollection.canPlan,
                   plans: session.historyCollection.status,
                 },
               }
@@ -263,8 +306,8 @@ export class DesktopReplicaHost {
           ...(session.collection
             ? {
                 collection: {
-                  canPlan: session.wanted && !session.closing && session.collection.canPlan,
-                  canExecute: session.wanted && !session.closing && session.collection.canExecute,
+                  canPlan: canMaintain && session.collection.canPlan,
+                  canExecute: canMaintain && session.collection.canExecute,
                   plans: session.collection.status,
                 },
               }
@@ -273,6 +316,14 @@ export class DesktopReplicaHost {
             ? {
                 phase: "error" as const,
                 error: session.activationError?.message ?? replicaDeviceRetired,
+              }
+            : {}),
+          ...(session.deviceUnregistered
+            ? {
+                phase: "error" as const,
+                error: replicaDeviceUnregistered,
+                retryAt: undefined,
+                retryError: undefined,
               }
             : {}),
           validationTables: session.validationTables,
@@ -554,6 +605,15 @@ export class DesktopReplicaHost {
         registration.storeOptions?.initialization
           ? desktopIncrementalPlanner(policies, opening.planning.signal)
           : undefined;
+      const localReplay =
+        database.name && !database.memory
+          ? desktopLocalReplayCache(
+              database.name + ".replica-replay",
+              registration.joinGeneration,
+              registration.configuration,
+              perfBuildId
+            )
+          : undefined;
       const storeOptions = {
         diagnostics,
         onBootstrapProgress: throttleReplicaProgress(progress =>
@@ -582,7 +642,8 @@ export class DesktopReplicaHost {
                   } catch (error) {
                     diagnostics.changed("plan", "state", { step: "write-verification" }, error);
                   }
-                }
+                },
+                localReplay
               ),
               onReconcileNeeded: scheduleReconcile,
             }
@@ -620,14 +681,19 @@ export class DesktopReplicaHost {
         registration.join && database.name && database.name !== ":memory:"
           ? desktopReplicaJoinPages(database.name + ".replica-join-pages")
           : undefined;
-      const origin = registration.joinOrigin ?? {
+      const origin: ReplicaJoinOrigin = registration.joinOrigin ?? {
         sourceId: registration.configuration.source,
         epoch: registration.configuration.epoch,
         profileHash: profile.hash,
         schemaRevision: registration.schemaRevision,
         dataScope: registration.dataScope,
       };
+      if (joining) {
+        await provider.ensureConnected();
+        check();
+      }
       const protocolEpoch = storeOptions.protocolEpoch;
+      const ordinaryJoin = joining && !provider.archive;
       const initialOptions =
         joining && protocolEpoch !== undefined && protocolEpoch >= 1
           ? {
@@ -642,6 +708,7 @@ export class DesktopReplicaHost {
                   protocolEpoch,
                   storeOptions.compatibleReadEpochs
                 );
+                if (ordinaryJoin) await provider.guardArchiveJoin();
                 check();
               },
             }
@@ -655,6 +722,7 @@ export class DesktopReplicaHost {
         await runActivationWorker(
           {
             kind: "join",
+            archiveAvailable: !!provider.archive,
             file: database.name,
             device: file.dev,
             inode: file.ino,
@@ -666,6 +734,7 @@ export class DesktopReplicaHost {
               schemaRevision,
               dataScope,
               schemaHistory,
+              ...(origin.archive ? { archive: origin.archive } : {}),
               generation: joinGeneration,
               actor: registration.configuration.actor,
             },
@@ -693,11 +762,12 @@ export class DesktopReplicaHost {
           ? await readReplicaJoinSource(
               pages
                 ? {
+                    archive: provider.archive?.bind(provider),
                     get: cachedReplicaJoinRead(name => provider.get(name), pages),
-                    list: provider.list.bind(provider),
+                    list: createReplicaList(provider),
                   }
                 : provider,
-              origin,
+              { ...origin, actor: registration.configuration.actor },
               profile,
               registration.schemaRevision,
               storeOptions.protocolEpoch,
@@ -854,7 +924,10 @@ export class DesktopReplicaHost {
               provider,
               policies,
               registration.schemaRevision,
-              check
+              check,
+              undefined,
+              undefined,
+              localReplay
             ),
           undefined,
           desktopRollupProofs(registration.joinGeneration, activeStore.configuration, perfBuildId),
@@ -891,17 +964,18 @@ export class DesktopReplicaHost {
           )
             throw new Error("REPLICA_CLOSED");
         };
+        const collectionScope = {
+          source: activeStore.configuration.source,
+          epoch: activeStore.configuration.epoch,
+          profile: activeStore.profile.hash,
+          checkpoint: activeStore.publicationCheckpointSource().header.id,
+          protocolEpoch: activeStore.protocolEpoch ?? 0,
+          schemaRevision: registration.schemaRevision,
+        };
         const gc =
           resources && (activeStore.protocolEpoch ?? 1) >= 1
             ? new ReplicaResourceGcChannel(provider, {
-                scope: {
-                  source: activeStore.configuration.source,
-                  epoch: activeStore.configuration.epoch,
-                  profile: activeStore.profile.hash,
-                  checkpoint: activeStore.publicationCheckpointSource().header.id,
-                  protocolEpoch: activeStore.protocolEpoch ?? 0,
-                  schemaRevision: registration.schemaRevision,
-                },
+                scope: collectionScope,
                 actor: activeStore.configuration.actor,
                 local: () =>
                   replicaLocalResourceGcPlans(activeStore.driver.db, activeStore.configuration),
@@ -977,14 +1051,7 @@ export class DesktopReplicaHost {
                 replicaHistoryGcPorts(
                   historyEndpoint,
                   {
-                    scope: {
-                      source: activeStore.configuration.source,
-                      epoch: activeStore.configuration.epoch,
-                      profile: activeStore.profile.hash,
-                      checkpoint: activeStore.publicationCheckpointSource().header.id,
-                      protocolEpoch: activeStore.protocolEpoch ?? 0,
-                      schemaRevision: registration.schemaRevision,
-                    },
+                    scope: collectionScope,
                     actor: activeStore.configuration.actor,
                     local: () =>
                       replicaLocalFactGcPlans(activeStore.driver.db, activeStore.configuration),
@@ -994,6 +1061,8 @@ export class DesktopReplicaHost {
               )
             : undefined;
         historyCollection = historyGc;
+        let controlGeneration: number | undefined;
+        let nextCollection = 0;
         return (sync = new AutomaticReplicaSync(
           activeStore,
           provider,
@@ -1082,15 +1151,61 @@ export class DesktopReplicaHost {
           context => maintenance.run(context),
           (gc || historyGc) &&
             (async context => {
+              controlGeneration = undefined;
               await gc?.run(context);
               await historyGc?.run(context);
+              controlGeneration = context.generation;
             }),
           this.configurations.get(key(name)) ?? defaultReplicaSyncConfiguration,
           process.type === "browser" ? encodeDesktopCheckpointPart : undefined,
           database.name && database.name !== ":memory:"
             ? desktopReplicaJoinPages(database.name + ".replica-rollup-pages")
             : undefined,
-          "idle"
+          "idle",
+          desktopReplicaArchive(activeStore, provider, policies, registration.schemaRevision),
+          (gc || historyGc) &&
+            (async (context, peers) => {
+              const now = Date.now();
+              if (
+                now < nextCollection ||
+                controlGeneration !== context.generation ||
+                peers.localPending
+              )
+                return false;
+              const group = replicaResourceGcMembership(peers, collectionScope);
+              if (!group) return false;
+              // 错开多台电脑的发起时间，手机所在时段跳过。时钟不参与回收授权。
+              const slot = Math.floor(now / (17 * 60_000)) % group.actors.length;
+              if (group.actors[slot] !== activeStore.configuration.actor) return false;
+              const channels = Math.floor(now / 86_400_000) % 2 ? [historyGc, gc] : [gc, historyGc];
+              if (
+                channels.some(channel =>
+                  channel?.status.some(
+                    plan => plan.phase === "waiting" || plan.phase === "quarantine"
+                  )
+                )
+              )
+                return false;
+              nextCollection = now + 24 * 60 * 60_000;
+              for (const channel of channels) {
+                if (!channel?.canPlan || (channel === gc && !gc.canExecute)) continue;
+                current();
+                context.check();
+                try {
+                  await channel.begin(context, "automatic");
+                  return true;
+                } catch (error) {
+                  if (
+                    !(
+                      error instanceof Error &&
+                      /^REPLICA_(FACT|RESOURCE)_GC_WAITING:/.test(error.message)
+                    )
+                  )
+                    throw error;
+                }
+              }
+              return false;
+            })
         ));
       };
       let activationError: Error | undefined;
@@ -1134,7 +1249,9 @@ export class DesktopReplicaHost {
       const sync = createSync();
       const session: Session = {
         localCapture,
-        pairingRequired: Boolean(registration.rejoin && store.retirement()),
+        pairingRequired: Boolean(
+          registration.rejoin && (registration.pairingRequired || store.retirement())
+        ),
         activationError,
         planning: opening.planning,
         drainPlanner: incrementalPlanner?.drain,
@@ -1153,7 +1270,8 @@ export class DesktopReplicaHost {
         lifecycle: Promise.resolve(),
         generation: 0,
         wanted: false,
-        createSync,
+        connection,
+        policies,
         stopStatus: () => undefined,
       };
       capture.complete(store);
@@ -1169,7 +1287,7 @@ export class DesktopReplicaHost {
           check();
           if (this.preparation.get(key(name))?.phase === "syncing")
             this.reportPreparation(name, { stage: "registering" });
-          await registration.ready?.();
+          if (!session.pairingRequired) await registration.ready?.();
           await pages?.clear().catch(() => undefined);
           check();
         } catch (error) {
@@ -1281,6 +1399,7 @@ export class DesktopReplicaHost {
     const session = this.sessions.get(key(name));
     if (!session || session.closing) throw new Error("REPLICA_CLOSED");
     if (this.openings.has(key(name))) throw new Error("REPLICA_CONNECTION_OPENING");
+    if (session.deviceUnregistered) throw new Error(replicaDeviceUnregistered);
     if (approved.length) {
       if (!session.resources) throw new Error("REPLICA_CLOSED");
       await session.resources.approveLargeUploads(approved, () => {
@@ -1299,6 +1418,7 @@ export class DesktopReplicaHost {
       if (this.sessions.get(key(name)) !== session || session.closing)
         throw new Error("DATABASE_REPLACED");
       if (session.pairingRequired) throw new Error(replicaDeviceRetired);
+      if (session.deviceUnregistered) throw new Error(replicaDeviceUnregistered);
       await session.provider.resume();
       await session.sync.start({ foreground: false });
       await session.sync.syncNow();
@@ -1310,7 +1430,11 @@ export class DesktopReplicaHost {
     await Promise.all(
       [...this.sessions]
         .filter(
-          ([id, session]) => (!name || id === key(name)) && session.wanted && !session.closing
+          ([id, session]) =>
+            (!name || id === key(name)) &&
+            session.wanted &&
+            !session.closing &&
+            !session.deviceUnregistered
         )
         .map(([, session]) => session.sync.foreground())
     );
@@ -1359,6 +1483,10 @@ export class DesktopReplicaHost {
     if (this.optimizing.has(key(name))) throw Error("SPACE_BUSY");
     if (!session) return;
     if (this.openings.has(key(name))) throw new Error("REPLICA_CONNECTION_OPENING");
+    if (session.deviceUnregistered) {
+      if (options.explicit) throw new Error(replicaDeviceUnregistered);
+      return;
+    }
     if (session.activationError) {
       if (!options.explicit && !(await this.registrations.get(key(name))?.enabled?.())) return;
       await this.retryActivation(name);
@@ -1366,7 +1494,11 @@ export class DesktopReplicaHost {
     }
     session.wanted = true;
     const generation = ++session.generation;
-    const wanted = () => session.wanted && session.generation === generation && !session.closing;
+    const wanted = () =>
+      session.wanted &&
+      session.generation === generation &&
+      !session.closing &&
+      !session.deviceUnregistered;
     const registration = this.registrations.get(key(name));
     if (session.pairingRequired) throw new Error(replicaDeviceRetired);
     if (registration?.enabled && !(await registration.enabled())) {
@@ -1431,8 +1563,11 @@ export class DesktopReplicaHost {
         quietCheck,
         checkObservation,
       });
-      if (status.phase !== "error" || !status.error?.includes("REPLICA_DEVICE_RETIRED")) return;
-      session.pairingRequired = true;
+      if (status.phase !== "error") return;
+      // 缺少设备登记不证明已被移除，不能进入会替换原库的重新配对流程。
+      if (isReplicaDeviceUnregistered(status.error)) session.deviceUnregistered = true;
+      else if (status.error?.includes("REPLICA_DEVICE_RETIRED")) session.pairingRequired = true;
+      else return;
       void session.provider
         .pause()
         .catch(error => session.store.diagnostics.changed("lifecycle", "stop", {}, error));
@@ -1452,6 +1587,11 @@ export class DesktopReplicaHost {
       schemaRevision: registration.schemaRevision,
     });
     const rejoin = registration.rejoin;
+    const { store, provider, connection } = session;
+    const { db } = store.driver;
+    const stamp = store.driver.stamp();
+    let installed = false;
+    let release: (() => void) | undefined;
     session.wanted = true;
     const generation = session.generation;
     const check = () => {
@@ -1470,32 +1610,81 @@ export class DesktopReplicaHost {
         check();
         await session.sync.stop();
         check();
-        await session.store.prepareTransfer?.();
-        check();
-        await rejoin(session.store, check);
-        check();
-        session.sync = session.createSync();
-        this.bindStatus(name, session);
-        this.registrations.set(key(name), {
-          ...registration,
-          configuration: session.store.configuration,
+        await rejoin(store, check, async (saved, intent, authorize) => {
+          if (process.type === "browser" && !db.memory) {
+            const { default: sessions } = await import("../pi-session-host");
+            check();
+            release = await sessions.acquireLibrary(name, true);
+          }
+          check();
+          await provider.resume();
+          check();
+          try {
+            await downloadDesktopRejoin(
+              store,
+              { ...registration, joinOrigin: readReplicaPairing(pairing.trim()) },
+              provider,
+              session.policies,
+              saved,
+              intent,
+              stamp,
+              authorize,
+              check
+            );
+          } finally {
+            installed = db.open && installedRejoin(db, intent);
+          }
         });
-        session.pairingRequired = false;
-        if (registration.enabled && !(await registration.enabled())) {
-          session.wanted = false;
-          await session.provider.pause();
-          return;
-        }
         check();
-        await session.provider.resume();
-        check();
-        await session.sync.start();
       });
     session.lifecycle = task;
     session.recovering = task;
     try {
-      await task;
+      let failure: unknown;
+      try {
+        await task;
+        check();
+      } catch (error) {
+        if (!installed || session.closing || !db.open) throw error;
+        failure = error;
+      }
+      if (failure) {
+        const { resumeRejoinDocuments } = await import("./rejoin-documents");
+        const { finishRejoinSessions } = await import("./rejoin-sessions");
+        await resumeRejoinDocuments(db);
+        finishRejoinSessions(db);
+      }
+      const actor = db
+        .prepare("SELECT actor_id FROM replica_state WHERE id='main'")
+        .pluck()
+        .get() as string;
+      await this.close(name, true);
+      releaseReplicaDatabase(db);
+      this.register(name, {
+        ...registration,
+        pairingRequired: !!failure,
+        configuration: { ...store.configuration, actor },
+        syncUpgrade: undefined,
+        verifiedUpgrade: undefined,
+        storeOptions: { ...registration.storeOptions, initialization: "resume" },
+      });
+      await this.open(name, db, connection);
+      this.notify({
+        ...connection,
+        tables: store.profile.tables.map(t => t.name),
+        revision: String(
+          db.prepare("SELECT revision FROM replica_state WHERE id='main'").pluck().get()
+        ),
+        reset: true,
+        origin: "remote",
+      });
+      if (failure) throw failure;
+      current();
+      release?.();
+      release = undefined;
+      await this.start(name);
     } finally {
+      release?.();
       session.recovering = undefined;
     }
   }

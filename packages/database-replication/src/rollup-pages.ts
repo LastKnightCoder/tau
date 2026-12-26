@@ -8,6 +8,7 @@ import type {
 } from "./rollup-transfer";
 
 export interface RollupItem {
+  readonly boundary?: string;
   readonly fingerprint: string;
   readonly size: number;
   encode(): Uint8Array;
@@ -74,7 +75,7 @@ export function previousPages(
 
 /** 旧页首项仅用来查找候选，整页确认可复用时才切断相邻的变更记录。 */
 export class RollupPages {
-  private readonly changed = new ChangedPages();
+  private readonly changed: ChangedPages;
   private candidate?: {
     part: ReplicaRollupPart;
     source: PageSource;
@@ -83,8 +84,11 @@ export class RollupPages {
   };
   constructor(
     private readonly kind: ReplicaRollupSection,
-    private readonly previous?: ReturnType<typeof previousPages>
-  ) {}
+    private readonly previous?: ReturnType<typeof previousPages>,
+    stable = true
+  ) {
+    this.changed = new ChangedPages(stable);
+  }
 
   *add(item: RollupItem): Generator<PlannedRollupPage> {
     const start = this.previous?.get(this.kind + item.fingerprint);
@@ -123,20 +127,37 @@ class ChangedPages {
   private items: RollupItem[] = [];
   private pendingBytes = 0;
 
+  constructor(private readonly stable: boolean) {}
+
   *add(item: RollupItem): Generator<PlannedRollupPage> {
     if (
       this.items.length &&
       (this.items.length === pageItems || this.pendingBytes + item.size > pageBytes)
     )
-      yield* this.finish();
+      yield* this.finish(this.stable ? item : undefined);
     this.items.push(item);
     this.pendingBytes += item.size;
   }
 
-  *finish(): Generator<PlannedRollupPage> {
-    const items = this.items;
-    this.items = [];
-    this.pendingBytes = 0;
+  *finish(next?: RollupItem): Generator<PlannedRollupPage> {
+    let end = this.items.length;
+    // 在页尾三分之一内选键摘要最小的下一页首项，少量增删后可重新对齐。
+    if (next) {
+      let least = next.boundary ?? next.fingerprint;
+      let carry = 0;
+      for (let i = end - 1; i > 0 && i * 3 >= this.items.length * 2; i--) {
+        const item = this.items[i];
+        carry += item.size;
+        if (carry * 3 > this.pendingBytes || carry + next.size > pageBytes) break;
+        const key = item.boundary ?? item.fingerprint;
+        if (key < least) {
+          least = key;
+          end = i;
+        }
+      }
+    }
+    const items = this.items.splice(0, end);
+    for (const item of items) this.pendingBytes -= item.size;
     if (!items.length) return;
     let page: Uint8Array[] = [],
       size = 0,

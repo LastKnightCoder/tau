@@ -274,7 +274,7 @@ impl Reader {
 }
 
 // 核验只需要页摘要，直接消费 pager 返回的页，避免每段再分配和复制整块。
-pub(super) fn visit_pages(
+pub(in crate::database) fn visit_pages(
     tx: &Connection,
     page_size: usize,
     first: u32,
@@ -331,7 +331,7 @@ pub(super) fn check_receipt(
     lease.read(id, |_| Ok(!lease.receive))
 }
 
-pub(super) fn open_reader(active: &Connection) -> Result<Connection, String> {
+pub(in crate::database) fn open_reader(active: &Connection) -> Result<Connection, String> {
     let path = active.path().ok_or(INVALID)?;
     OPENING_READER.set(true);
     let connection = Connection::open_with_flags(
@@ -599,7 +599,13 @@ pub(crate) fn respond(
         }
         if header.first() == Some(&b'{') {
             let chunk = serde_json::from_slice(header).map_err(|_| INVALID)?;
-            return super::read_upgrade_chunk(chunk, validate_upgrade).map_err(|_| STALE.into());
+            return super::read_upgrade_chunk(chunk, validate_upgrade).map_err(|error| {
+                if error == super::FULL {
+                    error
+                } else {
+                    STALE.into()
+                }
+            });
         }
         read_request(owner, serde_json::from_slice(header).map_err(|_| INVALID)?)
     })();
@@ -607,6 +613,7 @@ pub(crate) fn respond(
         Ok(bytes) => response.status(200).body(bytes).unwrap(),
         Err(error) => {
             let status = match error.as_str() {
+                super::FULL => 507,
                 STALE => 409,
                 INVALID => 400,
                 _ => 500,

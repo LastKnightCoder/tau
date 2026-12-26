@@ -47,10 +47,14 @@ type Reply =
   | { status: "started"; total: number; completed: number }
   | { status: "checking"; ticket: string; total: number; completed: number; jobs: Job[] };
 
+const fromBase64 = (Uint8Array as { fromBase64?: (text: string) => Uint8Array }).fromBase64;
+
 function validate(job: Job, profile: ReplicationProfile) {
   if ("document" in job) {
     // 原生已经逐字比对原事件、物化行和解压正文，这里仍用正式文档编解码器核对身份与引用。
-    return verifyUnreferencedDocumentState(Buffer.from(job.document, "base64"));
+    return verifyUnreferencedDocumentState(
+      fromBase64 ? fromBase64(job.document) : Buffer.from(job.document, "base64")
+    );
   }
   const codec = mobileReplicaCodecs[job.codec];
   if (!codec || codec.rowValidation) return false;

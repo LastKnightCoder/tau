@@ -71,13 +71,7 @@ export function useKeyPressLookup({
       if (!combo) return;
 
       // 忽略快捷键速查自身的开关热键，以及常见的系统/设置/命令面板切换热键
-      if (
-        combo === "Mod+Shift+/" ||
-        combo === "Mod+," ||
-        combo === "Mod+K" ||
-        combo === "Mod+P" ||
-        combo === "Mod+F"
-      ) {
+      if (combo === "Mod+Shift+/" || combo === "Mod+," || combo === "Mod+K" || combo === "Mod+F") {
         return;
       }
 

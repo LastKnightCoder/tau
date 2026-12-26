@@ -5,7 +5,10 @@ import { bytesHash } from "@tau/database-replication/transport";
 import { compileReplicationProfile, replicaMetadataPolicies } from "@tau/db-schema/replication";
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import { setMobileReplicaControl } from "../replica-control";
-import type { NativeRegistrationObservation } from "../replica-registration";
+import {
+  restoreMobileReplicaRegistration,
+  type NativeRegistrationObservation,
+} from "../replica-registration";
 import { setActiveDatabase } from "../database-runtime";
 
 it("批注正文异常能定位到笔记和子节点，日志不包含正文", async () => {
@@ -57,6 +60,24 @@ it("批注正文异常能定位到笔记和子节点，日志不包含正文", a
   }
 });
 
+async function mobileProfile() {
+  const catalog = ["notes", ...Object.keys(replicaMetadataPolicies)].map(name => ({
+    name,
+    sql: `CREATE TABLE ${name}(id TEXT PRIMARY KEY NOT NULL)`,
+    columns: [{ name: "id", type: "TEXT", pk: 1, notnull: 1, dflt_value: null }],
+    indexOrigins: [],
+    indexes: [],
+    triggers: [],
+    foreign: [],
+  }));
+  const profile = await compileReplicationProfile(
+    resolveReplicationCatalog(catalog),
+    replicaMetadataPolicies,
+    async bytes => bytesHash(bytes)
+  );
+  return { catalog, profile };
+}
+
 it("升级后手动恢复核验原身份和升级路径，失败保持暂停并可重试", async () => {
   const records = new Map<string, string>();
   const registrations = new ReplicaRegistrations({
@@ -81,20 +102,7 @@ it("升级后手动恢复核验原身份和升级路径，失败保持暂停并�
   );
   const paused = await registrations.update(initial, { phase: "active", enabled: false });
   const { actor, epoch, providerId, intentId } = paused;
-  const catalog = ["notes", ...Object.keys(replicaMetadataPolicies)].map(name => ({
-    name,
-    sql: `CREATE TABLE ${name}(id TEXT PRIMARY KEY NOT NULL)`,
-    columns: [{ name: "id", type: "TEXT", pk: 1, notnull: 1, dflt_value: null }],
-    indexOrigins: [],
-    indexes: [],
-    triggers: [],
-    foreign: [],
-  }));
-  const profile = await compileReplicationProfile(
-    resolveReplicationCatalog(catalog),
-    replicaMetadataPolicies,
-    async bytes => bytesHash(bytes)
-  );
+  const { catalog, profile } = await mobileProfile();
   const observation = {
     ...scope,
     schemaRevision: SCHEMA_REVISION,
@@ -147,3 +155,88 @@ it("升级后手动恢复核验原身份和升级路径，失败保持暂停并�
     setActiveDatabase("");
   }
 });
+
+it.each(["换身份前", "已换身份", "登记丢回执", "已完成"] as const)(
+  "旧版重新配对%s重开，只有完整登记才允许恢复原库同步",
+  async phase => {
+    const { catalog, profile } = await mobileProfile();
+    const records = new Map<string, string>();
+    let lose = false;
+    const registrations = new ReplicaRegistrations({
+      read: async key => records.get(key),
+      compare: async (key, expected, value) => {
+        if (records.get(key) !== expected) return false;
+        records.set(key, value);
+        if (lose) {
+          lose = false;
+          throw new Error("lost registration acknowledgement");
+        }
+        return true;
+      },
+    });
+    const scope = { sourceId: "source", generation: "generation" };
+    const requested = await registrations.request(
+      {
+        ...scope,
+        schemaRevision: SCHEMA_REVISION,
+        profileHash: profile.hash,
+        hasReplicaMaterial: false,
+      },
+      { initialization: "create", providerId: "local" }
+    );
+    const active = await registrations.update(requested, { phase: "active" });
+    const intent = await registrations.requestActorReplacement(active, "a".repeat(64));
+    if (phase === "登记丢回执") {
+      lose = true;
+      await expect(registrations.completeActorReplacement(intent, intent.actor)).rejects.toThrow(
+        "lost registration acknowledgement"
+      );
+    } else if (phase === "已完成")
+      await registrations.completeActorReplacement(intent, intent.actor);
+    const actor = phase === "换身份前" ? active.actor : intent.actor;
+    const identity = { ...scope, epoch: active.epoch, actor };
+    const observation = {
+      ...scope,
+      schemaRevision: SCHEMA_REVISION,
+      hasReplicaMaterial: true,
+      actorRetired: phase === "换身份前",
+      catalog,
+      state: { sourceId: scope.sourceId, epoch: active.epoch, actor, profileHash: profile.hash },
+      capture: { ...identity, profileHash: profile.hash, tables: ["notes"] },
+      profilePath: JSON.stringify({
+        version: 1,
+        ...identity,
+        steps: [{ schemaRevision: SCHEMA_REVISION, profile: profile.hash }],
+      }),
+    } satisfies NativeRegistrationObservation;
+    setActiveDatabase("library");
+    let host: Awaited<ReturnType<typeof restoreMobileReplicaRegistration>>;
+    try {
+      host = await restoreMobileReplicaRegistration({
+        context: { database: "library", generation: scope.generation, version: 0 },
+        registrations,
+        transport: async <T>(command: string) => {
+          if (command === "replica_registration_observe") return observation as T;
+          throw new Error(command);
+        },
+        provider: async () => {
+          throw new Error("恢复登记不应连接云端");
+        },
+        check: () => undefined,
+        policies: () => ({}),
+      });
+      if (!host) throw new Error("未恢复资料库");
+      if (phase === "已完成") {
+        expect(host.status.error).toBeUndefined();
+        expect(await registrations.actorReplacement(scope)).toBeUndefined();
+      } else {
+        expect(host.status.error).toContain("REPLICA_DEVICE_RETIRED");
+        expect(await registrations.actorReplacement(scope)).toEqual(intent);
+      }
+      expect((await registrations.read(scope))?.actor).toBe(actor);
+    } finally {
+      await host?.close();
+      setActiveDatabase("");
+    }
+  }
+);

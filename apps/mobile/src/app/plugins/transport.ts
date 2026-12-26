@@ -18,6 +18,7 @@ import {
   type SocketMessage,
 } from "@tau/plugins/websocket-bridge";
 import { invoke } from "@tauri-apps/api/core";
+import { isNetworkCode, networkFailure, rememberNetworkFailure } from "@tau/shared/network-failure";
 import { listen } from "@tauri-apps/api/event";
 import { CHUNK_BYTES } from "@tau/db-schema/sync-protocol";
 import type { JsonValue } from "@tau/plugins";
@@ -64,11 +65,26 @@ async function networkCall<T>(command: string, args: Record<string, unknown>): P
   try {
     return await invoke<T>(command, args);
   } catch (issue) {
-    const message = issue instanceof Error ? issue.message : String(issue);
+    const raw = issue instanceof Error ? issue.message : String(issue);
+    const stage =
+      command === "plugin_fetch_response"
+        ? "headers"
+        : command === "plugin_fetch_read" || command === "plugin_fetch_buffer"
+          ? "body"
+          : undefined;
+    const suffix = stage && / \[([A-Z0-9_]+)\]$/.exec(raw);
+    const detail = suffix && isNetworkCode(suffix[1]) ? suffix[1] : undefined;
+    const message = detail && suffix ? raw.slice(0, suffix.index) : raw;
     const match = /^(FETCH_(?:DNS|TLS|CONNECT|TIMEOUT|CANCELLED)):(.*)$/.exec(message);
-    if (match) throw Object.assign(new TypeError(match[2]), { code: match[1] });
-    if (issue instanceof Error) throw issue;
-    throw new TypeError(message);
+    const error = match
+      ? Object.assign(new TypeError(match[2]), { code: match[1] })
+      : issue instanceof Error
+        ? issue
+        : new TypeError(message);
+    const code = detail ?? (match?.[1] === "FETCH_TIMEOUT" ? "ETIMEDOUT" : match?.[1]);
+    if (stage || code)
+      rememberNetworkFailure(error, code ? { code, stage } : networkFailure(error, stage));
+    throw error;
   }
 }
 export function createPluginFetch(

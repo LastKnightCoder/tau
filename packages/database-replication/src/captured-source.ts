@@ -105,8 +105,15 @@ export interface CapturedSourceAccess {
   check(): void;
 }
 export interface CapturedSourceOptions {
+  /** 归档的结构版本只能从本次打开的原件中读取。 */
+  readonly resolveSnapshot?: (
+    db: Database.Database,
+    capture: CapturedSourceConfiguration
+  ) => Pick<CapturedSourceOptions, "policies" | "storeOptions">;
   readonly stageCaptureRow?: (row: CapturedRow) => CapturedRow;
   readonly createCaptureSpool?: () => ReplicaChangesetSpool;
+  /** 私有升级快照逆放完成后，先确认规则切换，再按回执水位转换这一段。 */
+  readonly confirmUpgrade?: (stamp: string) => Promise<string>;
   readonly onRewind?: (completed: number, total: number) => void;
   readonly recovery?: {
     readonly tables: readonly string[];
@@ -436,6 +443,14 @@ async function openObservation(
       canonicalJson(JSON.parse(saved)) !== canonicalJson(configuration)
     )
       throw new Error("原生捕获配置已变化");
+    if (options.resolveSnapshot) {
+      const resolved = options.resolveSnapshot(driver.db, configuration);
+      options = {
+        ...options,
+        policies: resolved.policies,
+        storeOptions: { ...options.storeOptions, ...resolved.storeOptions },
+      };
+    }
     if (!prior) initializeReplicaMetadata(driver.db);
     const needWitness = !driver.db
       .prepare("SELECT 1 FROM replica_schema_versions WHERE profile_hash=?")
@@ -549,6 +564,14 @@ async function openObservation(
           : [];
     }
     if (total) options.onRewind?.(rewound, total);
+    if (options.confirmUpgrade) {
+      if (prior || recoveryTables || driver.pages || !access.localInverse || !rewound)
+        throw new Error("REPLICA_UPGRADE_STALE");
+      stamp = await options.confirmUpgrade(stamp);
+      access.check();
+      if (typeof stamp !== "string" || !stamp || stamp.length > 1024)
+        throw new Error("REPLICA_UPGRADE_STALE");
+    }
     const invertedAt = Date.now();
     if (!recoveryTables) driver.startDelta(metadata);
     store = await ReplicaStore.open(
@@ -579,6 +602,7 @@ async function openObservation(
     return {
       driver,
       store,
+      policies: options.policies,
       batches,
       after: snapshotLast,
       partition: dependencies?.finish(),
@@ -599,6 +623,7 @@ async function openObservation(
   }
 }
 interface CapturedObservation {
+  readonly policies: CapturedSourceOptions["policies"];
   partition?: ReturnType<CaptureDependencies["finish"]>;
   readonly driver: ReplicaDriver;
   readonly store: ReplicaStore;
@@ -1068,12 +1093,21 @@ export class CapturedSourcePlanner {
           this.options.createCaptureSpool &&
           this.access.localInverse &&
           !driver.pages &&
-          !recovery &&
           !batch.bytes
         ) {
           if (receipts.length) break;
-          localOnly = false;
+          await store.preparePageFacts(this.options.storeOptions?.onBootstrapProgress);
+          this.check();
+          let needsRecovery = false;
           withCaptureFile(driver, batch, this.options.createCaptureSpool, source => {
+            if (recovery) {
+              visitCapturePages(driver, source, rows => {
+                this.check();
+                if (rows.some(row => recovery.tables.includes(row.table))) needsRecovery = true;
+              });
+              if (needsRecovery) return;
+            }
+            localOnly = false;
             store.applyCapturedStream(
               source,
               table => touched.add(table),
@@ -1081,13 +1115,15 @@ export class CapturedSourcePlanner {
               this.options.stageCaptureRow
             );
           });
-          receipts.push({
-            id: batch.id,
-            transactionId: batch.transactionId,
-            payloadHash: batch.payloadHash,
-          });
-          total += batch.length;
-          break;
+          if (!needsRecovery) {
+            receipts.push({
+              id: batch.id,
+              transactionId: batch.transactionId,
+              payloadHash: batch.payloadHash,
+            });
+            total += batch.length;
+            break;
+          }
         }
         if (batch.length > (this.options.maxBytes ?? maxCaptureBytes))
           throw new Error("单份原生捕获超过本轮转换预算，原批次保留");
@@ -1109,10 +1145,7 @@ export class CapturedSourcePlanner {
           }
           if (repair) return await this.recover();
         }
-        if (
-          !combined &&
-          !replayLocalCapture(store, bytes, this.options.policies, touched, changes)
-        ) {
+        if (!combined && !replayLocalCapture(store, bytes, observed.policies, touched, changes)) {
           localOnly = false;
           await store.preparePageFacts(this.options.storeOptions?.onBootstrapProgress);
           this.check();

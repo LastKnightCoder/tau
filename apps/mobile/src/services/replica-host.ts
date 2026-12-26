@@ -1,5 +1,13 @@
+import {
+  replicaArchivePin,
+  replicaArchiveScope,
+} from "@tau/database-replication/archive-coordinator";
 import { assertReplicaRejoinPairing } from "@tau/database-replication/registration";
-import { replicaDeviceRetired } from "@tau/database-replication/progress";
+import {
+  isReplicaDeviceUnregistered,
+  replicaDeviceRetired,
+  replicaDeviceUnregistered,
+} from "@tau/database-replication/progress";
 import { ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
 import { ReplicaFactGcChannel } from "@tau/database-replication/fact-gc-channel";
 import { replicaHistoryGcPorts } from "@tau/database-replication/main/history-gc-endpoint";
@@ -33,7 +41,12 @@ import { bindMobileReplicaWork, type ReplicaWorkOutcome } from "./replica-work";
 import type { MobileCaptureScope, ReplicaInvoke } from "./replica-capture";
 import { MobileReplicaResources } from "./replica-resources";
 import { mobilePdfSessionSync, type SessionObservations } from "./replica-session-preparation";
-import { createMobileReplicaWorker, prepareOfflineCaptures } from "./replica-worker/endpoint";
+import {
+  buildMobileLocalReplay,
+  mobileReplicaArchive,
+  createMobileReplicaWorker,
+  prepareOfflineCaptures,
+} from "./replica-worker/endpoint";
 import type { WorkerReplicaOptions } from "./replica-worker/protocol";
 
 type MobileReplicaProvider = ReplicaObjectProvider & { close?(): Promise<void> };
@@ -63,12 +76,11 @@ export interface MobileReplicaRegistration {
   ) => Promise<MobileReplicaProvider>;
   readonly enabled?: () => Promise<boolean>;
   readonly ready?: () => Promise<void>;
-  readonly refreshScope?: () => Promise<MobileCaptureScope>;
   readonly rejoin?: (
-    endpoint: Awaited<ReturnType<typeof createMobileReplicaWorker>>["endpoint"],
-    close: () => Promise<void>,
+    pairing: string,
+    signal: AbortSignal,
     check: () => void
-  ) => Promise<MobileCaptureScope>;
+  ) => ReturnType<typeof import("./replica-actor-replacement").rejoinMobileReplicaActor>;
 }
 interface Session {
   readonly worker: Awaited<ReturnType<typeof createMobileReplicaWorker>>;
@@ -95,10 +107,15 @@ export class MobileReplicaHost {
   private state: ReplicationStatus = { phase: "stopped" };
   private listeners = new Set<(status: ReplicationStatus) => void>();
   private registration: MobileReplicaRegistration;
-  private recovering?: Promise<void>;
+  private recovering?: Promise<unknown>;
   private pairingRequired: boolean;
+  private deviceUnregistered = false;
   private recoveryTimer?: ReturnType<typeof setTimeout>;
   private localTimer?: ReturnType<typeof setTimeout>;
+  private localReplay?: string;
+  private replayCheckedThrough = 0n;
+  private replayRetryAfter = 0;
+  private replayTask?: Promise<void>;
   private localController?: AbortController;
   private sessionObservations: SessionObservations = { persistent: true };
   private background?: ReturnType<typeof startBackgroundTask> & {
@@ -146,6 +163,7 @@ export class MobileReplicaHost {
       this.configuration.autoSyncEnabled &&
       !this.closed &&
       !this.pairingRequired &&
+      !this.deviceUnregistered &&
       !this.optimizing
     );
   }
@@ -182,6 +200,7 @@ export class MobileReplicaHost {
   get canPrepareInBackground(): boolean {
     return (
       this.supportsBackground &&
+      !this.deviceUnregistered &&
       !!this.background &&
       Date.now() < this.background.until &&
       this.wanted &&
@@ -192,11 +211,34 @@ export class MobileReplicaHost {
       (this.configuration.autoSyncEnabled || this.session.sync.status.activeTrigger === "manual")
     );
   }
+  async archivePairing() {
+    if (this.deviceUnregistered) throw new Error(replicaDeviceUnregistered);
+    const session = this.session;
+    if (!session?.provider.archive) return;
+    const peer = session.sync.status.peers?.devices.find(device => device.current);
+    if (peer?.state !== "active" || !peer.watermark?.settled || this.pairingRequired)
+      throw new Error("REPLICA_PAIRING_NOT_READY");
+    const scope = replicaArchiveScope(peer.watermark);
+    const pin = await replicaArchivePin(session.provider, scope);
+    this.check();
+    if (session !== this.session || session.closing || this.pairingRequired)
+      throw new Error("REPLICA_PAIRING_NOT_READY");
+    if (this.deviceUnregistered) throw new Error(replicaDeviceUnregistered);
+    return pin;
+  }
   get status() {
     const collection = this.session?.collection;
     return {
       ...this.state,
       ...(this.pairingRequired ? { phase: "error" as const, error: replicaDeviceRetired } : {}),
+      ...(this.deviceUnregistered
+        ? {
+            phase: "error" as const,
+            error: replicaDeviceUnregistered,
+            retryAt: undefined,
+            retryError: undefined,
+          }
+        : {}),
       pendingLargeUploads: this.session?.resources?.pendingLargeUploads,
       ...(this.session?.historyCollection
         ? {
@@ -288,6 +330,17 @@ export class MobileReplicaHost {
     };
   }
   private publish(status: ReplicationStatus) {
+    // 暂停提供方和系统唤醒，保留本机队列，不把未登记设备当成已移除的设备。
+    if (
+      !this.deviceUnregistered &&
+      status.phase === "error" &&
+      isReplicaDeviceUnregistered(status.error)
+    ) {
+      this.deviceUnregistered = true;
+      void this.session?.provider
+        .pause()
+        .catch(error => this.diagnostics.changed("lifecycle", "stop", {}, error));
+    }
     // 暂停后状态不再包含附件进度，保留本轮尚未收尾的信号。
     if (status.phase !== "stopped" && this.session)
       this.transferPending =
@@ -306,30 +359,7 @@ export class MobileReplicaHost {
     this.queue = task.catch(() => undefined);
     return task;
   }
-  private updateScope(scope: MobileCaptureScope): void {
-    this.sessionObservations = { persistent: true };
-    this.registration = {
-      ...this.registration,
-      scope: structuredClone(scope),
-      options: {
-        ...this.registration.options,
-        ...(this.registration.options.profileAnchor
-          ? {
-              profileAnchor: {
-                ...this.registration.options.profileAnchor,
-                actor: scope.configuration.actor,
-              },
-            }
-          : {}),
-      },
-    };
-    this.pairingRequired = false;
-    this.lastForeground = Number.NEGATIVE_INFINITY;
-    this.retryState = undefined;
-    this.diagnostics.setActor(scope.configuration.actor);
-    this.publish({ phase: "stopped" });
-  }
-  async rejoin(pairing: string, current: () => void): Promise<void> {
+  async rejoin(pairing: string, current: () => void) {
     current();
     if (
       this.background ||
@@ -347,37 +377,36 @@ export class MobileReplicaHost {
     const generation = this.generation;
     const check = () => {
       current();
-      if (!this.wanted || this.closed || this.background || generation !== this.generation)
+      if (
+        !this.wanted ||
+        this.closed ||
+        this.background ||
+        !isMobileForeground() ||
+        generation !== this.generation
+      )
         throw new Error("REPLICA_CLOSED");
       this.check();
     };
-    // 上次原生切换失败时 Worker 可能已经关闭；重新打开仅用于结清本地队列。
-    if (!this.session) await this.openSession(true, false);
-    check();
-    if (!this.pairingRequired) return;
     const task = this.exclusive(async () => {
       check();
-      const session = this.session;
-      if (!session || !this.registration.rejoin || !this.pairingRequired)
+      if (!this.registration.rejoin || !this.pairingRequired)
         throw new Error("REPLICA_PEER_UNAVAILABLE");
-      await session.sync.stop();
+      await this.releaseSession();
       check();
-      const scope = await this.registration.rejoin(
-        session.worker.endpoint,
-        async () => {
-          await this.retire(session);
-          if (this.session === session) this.session = undefined;
-        },
-        check
-      );
-      check();
-      this.updateScope(scope);
+      const controller = new AbortController();
+      this.controller = controller;
+      try {
+        return await this.registration.rejoin(pairing.trim(), controller.signal, check);
+      } finally {
+        controller.abort();
+        if (this.controller === controller) this.controller = undefined;
+      }
     });
     this.recovering = task;
     try {
-      await task;
+      const prepared = await task;
       check();
-      await this.openSession();
+      return prepared;
     } finally {
       this.recovering = undefined;
     }
@@ -466,6 +495,80 @@ export class MobileReplicaHost {
     if (!this.closed && !this.background && this.wanted)
       void this.session?.sync.preparingLocalCommit().catch(() => undefined);
   }
+  private scheduleLocalReplay(
+    status: ReplicationStatus,
+    worker: Session["worker"],
+    check: () => void,
+    signal: AbortSignal
+  ) {
+    const progress = status.archiveProgress;
+    if (
+      !progress ||
+      progress.reason ||
+      status.phase !== "idle" ||
+      status.pendingLocal ||
+      !status.peers?.verified ||
+      this.session?.provider.archive ||
+      (worker.endpoint.protocolEpoch ?? 1) >= 2 ||
+      this.session?.worker !== worker ||
+      this.replayTask ||
+      performance.now() < this.replayRetryAfter ||
+      this.background ||
+      this.pairingRequired ||
+      !isMobileForeground()
+    )
+      return;
+    const through = Object.values(progress.candidate ?? progress.common).reduce(
+      (sum, sequence) => sum + BigInt(sequence),
+      0n
+    );
+    if (through - this.replayCheckedThrough < 5000n) return;
+    const active = () => {
+      check();
+      if (
+        this.session?.worker !== worker ||
+        worker.closed ||
+        this.background ||
+        this.pairingRequired ||
+        !this.wanted ||
+        !isMobileForeground()
+      )
+        throw new DOMException("本机归档已暂停", "AbortError");
+    };
+    // 普通库的核验可以直接沿用当前事实，只有发布组会要求从历史重放。
+    this.replayTask = worker.endpoint
+      .rows("SELECT 1 AS present FROM replica_publications LIMIT 1")
+      .then(async rows => {
+        active();
+        if (!rows.length) return;
+        return buildMobileLocalReplay(
+          this.registration.scope,
+          this.registration.options,
+          active,
+          signal,
+          this.diagnostics,
+          this.transport
+        );
+      })
+      .then(async cache => {
+        active();
+        if (cache) {
+          await worker.setLocalReplay(cache);
+          active();
+          this.localReplay = cache;
+        }
+        // 完成检查但没有可用收益时，不为同一水位反复复制整库。暂时性失败仍可重试。
+        this.replayCheckedThrough = through;
+      })
+      .catch(error => {
+        if (!signal.aborted) this.diagnostics.changed("plan", "summary", {}, error);
+      })
+      .finally(() => {
+        this.replayTask = undefined;
+        if (!signal.aborted)
+          this.replayRetryAfter = performance.now() + this.configuration.pollIntervalMs;
+      });
+  }
   private cancelLocalPreparation() {
     clearTimeout(this.localTimer);
     this.localController?.abort();
@@ -545,6 +648,7 @@ export class MobileReplicaHost {
     const generation = this.generation;
     const checkStart = () => {
       this.check();
+      if (this.deviceUnregistered) throw new Error(replicaDeviceUnregistered);
       if (!isMobileForeground() || this.background || generation !== this.generation || this.closed)
         throw new DOMException("手动同步尚未启动，请回到前台重试", "AbortError");
     };
@@ -667,13 +771,6 @@ export class MobileReplicaHost {
       if (!this.wanted || this.closed || generation !== this.generation) return;
       try {
         this.check();
-        if (this.registration.refreshScope) {
-          const scope = await this.registration.refreshScope();
-          if (scope.configuration.actor !== this.registration.scope.configuration.actor) {
-            await this.releaseSession();
-            this.updateScope(scope);
-          }
-        }
         const configurationRevision = this.configurationRevision;
         const initialConfiguration = await this.readSyncConfiguration();
         if (configurationRevision === this.configurationRevision)
@@ -696,7 +793,7 @@ export class MobileReplicaHost {
       }
       if (!this.wanted || this.closed || generation !== this.generation) return;
       if (manual && (this.background || !isMobileForeground())) return;
-      if (this.pairingRequired && !manual) return;
+      if (this.pairingRequired || this.deviceUnregistered) return;
       if (
         !manual &&
         (!this.configuration.autoSyncEnabled ||
@@ -714,7 +811,7 @@ export class MobileReplicaHost {
         this.session = undefined;
       }
       if (this.session) {
-        if (this.pairingRequired) return;
+        if (this.pairingRequired || this.deviceUnregistered) return;
         const session = this.session;
         if (session.suspended) {
           const suspended = session.suspended;
@@ -780,7 +877,8 @@ export class MobileReplicaHost {
             if (this.state.phase === "syncing" && progress.stage === "verifying-facts")
               this.publish({ ...this.state, quietCheck: undefined, progress });
           },
-          () => this.waitForContent(controller.signal)
+          () => this.waitForContent(controller.signal),
+          this.localReplay
         );
         check();
         await this.registration.ready?.();
@@ -894,7 +992,18 @@ export class MobileReplicaHost {
             }),
           this.configuration,
           undefined,
-          worker.rollupPages
+          worker.rollupPages,
+          "after-transfer",
+          mobileReplicaArchive(
+            this.registration.scope,
+            options,
+            worker,
+            provider,
+            this.registration.schemaRevision,
+            controller.signal,
+            this.diagnostics,
+            this.transport
+          )
         );
         if (this.retryState) sync.restoreRetryState(this.retryState);
         this.initialized = true;
@@ -915,6 +1024,7 @@ export class MobileReplicaHost {
                 .catch(error => this.diagnostics.changed("lifecycle", "stop", {}, error));
             }
             this.publish(status);
+            this.scheduleLocalReplay(status, planning, check, controller.signal);
           }
         });
         this.session = {
@@ -969,6 +1079,7 @@ export class MobileReplicaHost {
       const results = await Promise.allSettled([
         session.sync.stop(),
         session.worker.close(),
+        this.replayTask,
         session.provider.close?.(),
       ]);
       const failed = results.find(result => result.status === "rejected");
@@ -1107,7 +1218,13 @@ export class MobileReplicaHost {
     if (!this.supportsBackground) return this.pause();
     const session = this.session;
     const opening = this.opening;
-    if ((!session && !opening) || session?.closing || this.pairingRequired || this.recovering)
+    if (
+      (!session && !opening) ||
+      session?.closing ||
+      this.pairingRequired ||
+      this.deviceUnregistered ||
+      this.recovering
+    )
       return this.pause();
     const period = this.startBackgroundPeriod();
     if (Date.now() >= period.until) return this.pause();
@@ -1178,6 +1295,7 @@ export class MobileReplicaHost {
       await this.pause();
       this.diagnostics.emit("lifecycle", "stop", { state: "closed" });
     } finally {
+      this.localReplay = undefined;
       this.listeners.clear();
     }
   }

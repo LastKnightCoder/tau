@@ -35,7 +35,7 @@ pub(super) fn finalize_baseline(db: &Connection) -> Result<(), String> {
     }
     let ready: bool = db
         .query_row(
-            "SELECT materialized=CAST('replica-rows-v3' AS BLOB)FROM replica_state WHERE id='main'",
+            "SELECT materialized IN (CAST('replica-rows-v3' AS BLOB), CAST('replica-rows-v3-archive-v1' AS BLOB))FROM replica_state WHERE id='main'",
             [],
             |row| row.get(0),
         )
@@ -145,4 +145,8 @@ pub(super) fn fixture_identity(
         rusqlite::params![key, db.last_insert_rowid(), reference[0], local],
     )
     .unwrap();
+}
+
+pub(super) fn archived(db: &rusqlite::Connection) -> Result<bool, String> {
+    db.query_row("SELECT materialized=CAST('replica-rows-v3-archive-v1' AS BLOB) FROM replica_state WHERE id='main'", [], |row|row.get(0)).map_err(|e| e.to_string())
 }

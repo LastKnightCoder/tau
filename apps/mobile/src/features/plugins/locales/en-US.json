@@ -275,6 +275,8 @@
   "permission.pomodoro-sessions:delete": "Delete focus sessions · Also remove associated focus calendar entries and notes",
   "permission.pomodoro-audio:read": "Read focus audio settings",
   "permission.pomodoro-audio:write": "Change focus audio",
+  "permission.flashcards:readCards": "Read flashcards and review progress",
+  "permission.flashcards:review": "Submit and undo flashcard ratings",
   "permission.flashcards:read": "Read flashcards",
   "permission.flashcards:write": "Create and modify flashcards",
   "permission.flashcards:delete": "Delete flashcards",

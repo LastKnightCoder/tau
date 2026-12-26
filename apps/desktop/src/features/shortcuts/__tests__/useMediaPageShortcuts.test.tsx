@@ -1,6 +1,10 @@
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { createEditor } from "slate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createEditorKit } from "@tau/editor";
+import { VideoController } from "@/components/VideoNotePanel/VideoController";
+import { createVideoScreenshotExtension } from "@/components/VideoNotePanel/extensions/VideoScreenshot";
 import { isMac } from "@/platform";
 import { useMediaPageShortcuts } from "../useMediaPageShortcuts";
 
@@ -144,6 +148,43 @@ describe("useMediaPageShortcuts", () => {
     });
     editor.dispatchEvent(toggleResume);
     expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it("视频笔记编辑器切换播放后，页面兜底和长按重复事件都不会把视频切回去", async () => {
+    const editor = createEditor();
+    const controller = new VideoController(() => host.querySelector("video"));
+    const kit = createEditorKit({ extensions: [createVideoScreenshotExtension(controller)] });
+    const toggle = kit.assembly.commands.get("host.video-note.toggle-play")?.command;
+    if (!toggle) throw new Error("缺少视频播放切换命令");
+    await act(async () =>
+      root.render(
+        <div onKeyDown={event => toggle.run(editor, { event })}>
+          <Probe />
+        </div>
+      )
+    );
+    const video = requireEl<HTMLVideoElement>("video");
+    stubVisible(video, true);
+    setupVideo(video);
+    const target = requireEl<HTMLElement>("[data-editor]");
+    const press = (repeat: boolean) =>
+      target.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          ...modInit,
+          key: "P",
+          code: "KeyP",
+          shiftKey: true,
+          repeat,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    press(false);
+    expect(video.paused).toBe(false);
+    press(true);
+    expect(video.paused).toBe(false);
+    press(false);
+    expect(video.paused).toBe(true);
   });
 
   it("视频隐藏、存在模态浮层、事件已被消费或超出限定容器时不触发", async () => {

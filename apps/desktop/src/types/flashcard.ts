@@ -173,6 +173,8 @@ export interface UpdateFlashcardDeckInput extends Partial<CreateFlashcardDeckInp
 }
 
 export interface Flashcard {
+  /** 插件复习读取与写入回执携带的卡片修订。 */
+  reviewRevision?: string;
   id: number;
   deckId: number;
   sourceQuizItemId?: number | null;
@@ -251,6 +253,7 @@ export interface FlashcardReview {
 }
 
 export interface FlashcardReviewPayload {
+  expectedRevision?: string;
   cardId: number;
   deckId: number;
   rating: FlashcardReviewRating;
@@ -259,6 +262,7 @@ export interface FlashcardReviewPayload {
 
 /** 撤销凭据由主进程评分事务返回，只能撤销仍为最新的那条记录。 */
 export interface FlashcardUndoReviewPayload {
+  expectedRevision?: string;
   cardId: number;
   reviewId: number;
   scheduleToken?: string;

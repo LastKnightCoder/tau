@@ -1,3 +1,4 @@
+import type { PluginPermission } from "./permissions.ts";
 import { comparePluginVersions, meetsPluginAppMinimum } from "./version.ts";
 
 export const PACKAGE_PLATFORMS = ["desktop", "android", "ios"] as const;
@@ -6,6 +7,29 @@ export interface PackageTarget {
   readonly minAppVersion: string;
 }
 export type PackageTargets = Readonly<Partial<Record<PackagePlatform, PackageTarget>>>;
+
+export const DESKTOP_FLASHCARD_REVIEW_MIN_VERSION = "0.78.4";
+export const MOBILE_FLASHCARD_REVIEW_MIN_VERSION = "0.13.3";
+
+export function assertFlashcardReviewTargets(
+  targets: PackageTargets,
+  permissions?: readonly PluginPermission[]
+) {
+  if (
+    !permissions?.some(value => value === "flashcards:readCards" || value === "flashcards:review")
+  )
+    return;
+  for (const platform of PACKAGE_PLATFORMS) {
+    const target = targets[platform];
+    if (!target) continue;
+    const minimum =
+      platform === "desktop"
+        ? DESKTOP_FLASHCARD_REVIEW_MIN_VERSION
+        : MOBILE_FLASHCARD_REVIEW_MIN_VERSION;
+    if (comparePluginVersions(target.minAppVersion, minimum) < 0)
+      throw new Error(`闪卡复习在 ${platform} 要求最低客户端版本 ${minimum}`);
+  }
+}
 
 export function readPackageTargets(value: unknown): PackageTargets {
   if (!value || typeof value !== "object" || Array.isArray(value))

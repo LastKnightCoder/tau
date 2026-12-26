@@ -1,3 +1,4 @@
+import { createReplicaList } from "@tau/database-replication/object-listing";
 import { join } from "node:path";
 import { Worker, type MessagePort } from "node:worker_threads";
 import type { ReplicaSyncProgress } from "@tau/database-replication/progress";
@@ -13,8 +14,11 @@ export type JoinJob = Pick<
   "id" | "name" | "profileDirectory" | "enrollment"
 > & {
   canList: boolean;
+  archive: boolean;
 };
 export type JoinRequest =
+  | { kind: "archive"; command: "read" | "register"; checkpoint: string }
+  | { kind: "guardJoin" }
   | { kind: "get"; name: string }
   | { kind: "list"; prefix: string; after?: string }
   | { kind: "read" }
@@ -29,8 +33,10 @@ export type JoinMessage =
   | { result: Installed }
   | { error: string };
 
-export function runReplicaJoinWorker(input: DesktopReplicaJoin, owned: () => void) {
+export async function runReplicaJoinWorker(input: DesktopReplicaJoin, owned: () => void) {
   const { id, name, profileDirectory, enrollment, checkpointProvider, registrations } = input;
+  await checkpointProvider.ensureConnected?.();
+  const list = createReplicaList(checkpointProvider);
   const pairing = readReplicaPairing(enrollment.pairing);
   const scope = { sourceId: pairing.sourceId, generation: id };
   const root = libraryObjectRoot(pairing.sourceId, pairing.epoch);
@@ -40,24 +46,74 @@ export function runReplicaJoinWorker(input: DesktopReplicaJoin, owned: () => voi
     profileDirectory,
     enrollment,
     canList: !!checkpointProvider.list,
+    archive: !!checkpointProvider.archive,
   };
   let failure: unknown;
+  let archiveTarget: string | undefined;
+  let bound = false;
   const check = () => {
     if (failure) throw failure;
     input.signal?.throwIfAborted();
     input.check();
     owned();
+    if (
+      bound &&
+      (checkpointProvider.targetIdentity !== archiveTarget ||
+        checkpointProvider.isCurrent?.() === false)
+    )
+      throw new Error("REPLICA_PROVIDER_CHANGED");
   };
   // 凭据、登记写入和配对锁留在宿主，只开放本次配对范围内的读取与登记。
   const handle = async (request: JoinRequest) => {
     check();
     switch (request.kind) {
+      case "guardJoin":
+        if (!job.archive) return checkpointProvider.guardArchiveJoin?.();
+        break;
+      case "archive": {
+        if (request.command !== "read" && request.command !== "register") break;
+        await checkpointProvider.ensureConnected?.();
+        check();
+        if (!checkpointProvider.archive) break;
+        if (!bound) {
+          archiveTarget = checkpointProvider.targetIdentity;
+          bound = true;
+        }
+        const pin = pairing.archive;
+        const registration =
+          request.command === "register" ? await registrations.read(scope) : undefined;
+        if (
+          request.command === "register" &&
+          (!registration ||
+            registration.epoch !== pairing.epoch ||
+            registration.providerId !== enrollment.providerId)
+        )
+          throw new Error("REPLICA_SCOPE_INVALID");
+        check();
+        const state = await checkpointProvider.archive({
+          ...(registration ? { actor: registration.actor } : {}),
+          command: request.command,
+          scope: {
+            source: pairing.sourceId,
+            epoch: pairing.epoch,
+            profile: pairing.profileHash,
+            schemaRevision: pairing.schemaRevision,
+            protocolEpoch: 1,
+            checkpoint: pin?.checkpoint ?? request.checkpoint,
+          },
+          ...(request.command === "register" && pin
+            ? { pin: { target: pin.target, root: pin.root } }
+            : {}),
+        });
+        check();
+        return state;
+      }
       case "get":
         if (request.name.startsWith(root)) return checkpointProvider.get(request.name);
         break;
       case "list":
         if (request.prefix.startsWith(root) && checkpointProvider.list)
-          return checkpointProvider.list(request.prefix, request.after);
+          return list(request.prefix, request.after);
         break;
       case "read":
         return registrations.read(scope);

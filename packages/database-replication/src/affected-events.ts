@@ -102,6 +102,11 @@ export function independentPublications(
   return true;
 }
 
+// 每个受检地址至少预留 1 KiB，独立于实际撤回的历史事务预算。
+export function inspectionLimit(maxBytes: number) {
+  return Math.min(8192, Math.floor(maxBytes / 1024));
+}
+
 // 只有已结算的原件可用作独立性证明。按完整发布组扩展到读写、写写及显式依赖相交的所有单元。
 export function affectedEvents(
   db: Database.Database,
@@ -110,7 +115,13 @@ export function affectedEvents(
   reader: TailReader & { tail: PublicationTail }
 ): EventWindowSelection | undefined {
   const allowed = reader.byRow;
-  if (!allowed || !pending.every(allowed)) return;
+  const byRow = allowed && pending.every(allowed);
+  if (
+    !byRow &&
+    (waitingForMembers.size ||
+      !reader.disjoint?.(pending, reader.current, reader.tail.limits.maxBytes))
+  )
+    return;
   const affected = impact();
   let cut: bigint | undefined;
   for (const event of pending) {
@@ -119,18 +130,15 @@ export function affectedEvents(
     if (cut === undefined || clock < cut) cut = clock;
   }
   if (!cut) return;
-  // 跨过切点的发布组可能通过更早成员间接关联其他组。查全历史才能证明独立性。
-  if (
-    cut > 1n &&
-    db
-      .prepare(`SELECT 1 FROM replica_events e JOIN replica_publication_members m ON m.event_id=e.id
-    JOIN replica_publication_members other ON other.publication_id=m.publication_id
-    JOIN replica_events sibling ON sibling.id=other.event_id
-    WHERE e.lamport>=? AND sibling.lamport<? LIMIT 1`)
-      .get(cut, cut)
-  )
-    cut = 1n;
-  return selectAffected(db, pending, waitingForMembers, reader, allowed, cut, affected);
+  return selectAffected(
+    db,
+    pending,
+    waitingForMembers,
+    reader,
+    byRow ? allowed : undefined,
+    cut,
+    affected
+  );
 }
 
 function selectAffected(
@@ -138,24 +146,51 @@ function selectAffected(
   pending: readonly ReplicaEvent[],
   waitingForMembers: ReadonlySet<string>,
   reader: TailReader & { tail: PublicationTail },
-  allowed: (event: ReplicaEvent) => boolean,
+  allowed: TailReader["byRow"],
   cut: bigint,
   affected: Impact
 ): EventWindowSelection | undefined {
   const limits = reader.tail.limits;
   // 地址遍历和回读原件分别限额，不因无关事件挤出前值缓存就直接重放。
-  const maxInspected = Math.min(8192, Math.floor(limits.maxBytes / 1024));
-  const rows = db
-    .prepare(`SELECT e.id, m.publication_id AS publication
-    FROM replica_events e JOIN replica_applications a ON a.event_id=e.id
-    LEFT JOIN replica_publication_members m ON m.event_id=e.id
-    WHERE e.lamport>=? AND a.status='applied' ORDER BY e.lamport,e.actor,e.sequence LIMIT ?`)
-    .all(cut, maxInspected + 1) as { id: string; publication: string | null }[];
-  if (rows.length > maxInspected) return;
+  const maxInspected = inspectionLimit(limits.maxBytes);
+  // 发布组交错时按新覆盖的区间继续向前扩展，每个已应用地址和清单最多检查一次。
+  const incomingClock = cut;
+  const rows: { id: string; lamport: bigint; publication: string | null }[] = [];
+  const checked = new Set<string>();
+  const earlier = db
+    .prepare(`SELECT min(e.lamport) FROM json_each(?) p
+    CROSS JOIN replica_publication_members m ON m.publication_id=p.value
+    CROSS JOIN replica_events e ON e.id=m.event_id`)
+    .pluck();
+  let end: bigint | undefined;
+  for (;;) {
+    const interval = end === undefined ? "" : " AND e.lamport<?";
+    const batch = db
+      .prepare(`SELECT e.id, e.lamport, m.publication_id AS publication
+      FROM replica_events e JOIN replica_applications a ON a.event_id=e.id
+      LEFT JOIN replica_publication_members m ON m.event_id=e.id
+      WHERE e.lamport>=?${interval} AND a.status='applied' ORDER BY e.lamport,e.actor,e.sequence LIMIT ?`)
+      .all(cut, ...(end === undefined ? [] : [end]), maxInspected - rows.length + 1) as typeof rows;
+    if (rows.length + batch.length > maxInspected) return;
+    const publications: string[] = [];
+    for (const row of batch) {
+      rows.push(row);
+      if (row.publication !== null && !checked.has(row.publication)) {
+        checked.add(row.publication);
+        publications.push(row.publication);
+      }
+    }
+    if (!publications.length || cut <= 1n) break;
+    const first = earlier.get(JSON.stringify(publications)) as bigint | null;
+    if (first === null) return;
+    if (first >= cut) break;
+    end = cut;
+    cut = first;
+  }
   // 逐条解码的累计流量不占用重算原件的常驻预算。单条原件、地址集合和重算内容仍各自受限。
-  let scanBytes = Math.min(128 * 1024 * 1024, 16 * limits.maxBytes);
+  const scan = { remaining: Math.min(128 * 1024 * 1024, 16 * limits.maxBytes) };
   let addressBytes = limits.maxBytes;
-  let remaining = limits.maxBytes;
+  const replay = { remaining: limits.maxBytes };
   const units = new Map<string, Impact>();
   const size = db
     .prepare(`SELECT ${packetLengthSql("payload")} FROM replica_events WHERE id=?`)
@@ -163,17 +198,21 @@ function selectAffected(
   function load(id: string, inspect = false) {
     const bytes = Number(size.get(id));
     if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > limits.maxBytes) return;
-    if (inspect) {
-      scanBytes -= bytes;
-      if (scanBytes < 0) return;
-    } else {
-      remaining -= bytes;
-      if (remaining < 0) return;
-    }
-    return reader.event(id);
+    const budget = inspect ? scan : replay;
+    if (bytes > budget.remaining) return;
+    return reader.event(id, budget);
   }
+  // 只跳过独立后缀时，扩展边界上同钟但整组都在切点前的写入仍是前缀。
+  // 其依赖严格更早，且已证明没有发布组从更早的时钟跨进此区间。
+  const prefix = !allowed && cut < incomingClock;
+  const later = new Set<string>();
+  if (prefix)
+    for (const row of rows)
+      if (row.lamport > cut && row.publication !== null) later.add(row.publication);
   const retained = new Map(reader.tail.access);
   for (const row of rows) {
+    if (prefix && row.lamport === cut && (row.publication === null || !later.has(row.publication)))
+      continue;
     let access = retained.get(row.id);
     if (!access) {
       const event = load(row.id, true);
@@ -197,7 +236,7 @@ function selectAffected(
     changed = false;
     for (const [id, unit] of units) {
       if (!overlaps(unit, affected)) continue;
-      if (previousEvents.length + unit.members.size > limits.maxTransactions) return;
+      if (!allowed || previousEvents.length + unit.members.size > limits.maxTransactions) return;
       singletons &&= unit.members.size === 1;
       for (const member of unit.members) {
         const event = load(member);
@@ -210,6 +249,7 @@ function selectAffected(
     }
   }
   // 初始基线无法证明切点时仍是同一生命期。没有精确前值就从头查相交的写入及整组依赖。
+  let remaining = replay.remaining;
   const before = new Map<string, LogicalRow | undefined>();
   if (cut > 1n && previousEvents.length) {
     // 每个键只取最早一次写入前的状态。跨事务的发布组不能拆成多个单笔证明。

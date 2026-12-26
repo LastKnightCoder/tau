@@ -53,7 +53,7 @@ export const SHORTCUT_SCOPES: readonly ShortcutScopeDef[] = [
     labelKey: "scope.global.label",
     descKey: "scope.global.desc",
     items: [
-      { id: "global.palette", actionKey: "action.global.palette", keys: "Mod+K", alt: "Mod+P" },
+      { id: "global.palette", actionKey: "action.global.palette", keys: "Mod+K" },
       {
         id: "global.shortcuts",
         actionKey: "action.global.shortcuts",

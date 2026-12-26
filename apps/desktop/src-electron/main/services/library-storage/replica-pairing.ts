@@ -112,8 +112,12 @@ export async function describeDesktopReplicaLibrary(event: PairingEvent) {
   );
   if (libraryNameForRequest(event) !== name || database.getDatabase(name) !== db)
     throw new Error("DATABASE_REPLACED: 原资料库已变化");
+  const archive = await database.replicaArchivePin(name);
+  if (libraryNameForRequest(event) !== name || database.getDatabase(name) !== db)
+    throw new Error("DATABASE_REPLACED: 原资料库已变化");
   const original = inspected.dataScope;
   return replicaPairing(inspected.registration, {
+    archive,
     profileHash: inspected.profile.hash,
     schemaRevision: SCHEMA_REVISION,
     ...(original &&

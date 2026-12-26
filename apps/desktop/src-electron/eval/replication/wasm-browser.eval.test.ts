@@ -1,5 +1,8 @@
 // @vitest-environment node
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { readReplicaArchive } from "@tau/database-replication/archive-coordinator";
+import { readReplicaJoinSource } from "@tau/database-replication/rollup-join";
+import { importReplicaRollup } from "@tau/database-replication/rollup-import";
 import Database from "better-sqlite3";
 import {
   appendFileSync,
@@ -35,7 +38,8 @@ import {
   replicaMetadataPolicies,
   type TablePolicy,
 } from "@tau/db-schema/replication";
-import { bytesHash } from "@tau/database-replication/transport";
+import { bytesHash, libraryObjectRoot } from "@tau/database-replication/transport";
+import { replicaCheckpointPrefix } from "@tau/database-replication/checkpoint-transfer";
 import { startLocalReplicaRelay } from "../../main/modules/database-replication/local-relay";
 import {
   baselineWorker,
@@ -306,9 +310,15 @@ it.runIf(process.env.TAU_JOIN_CACHE_BROWSER === "1")(
 );
 
 it.runIf(process.env.TAU_WASM_BROWSER === "1")(
-  process.env.TAU_STORAGE_ACTIVATION === "1"
-    ? "独立新库启用后真实主库已登记且快照与变化流已释放"
-    : "实际Chromium运行WASM规划器并确认Rust原生捕获，三端HTTP和完整重放保留并发输入",
+  process.env.TAU_WASM_ARCHIVE === "1"
+    ? "手机自动发布正式基线，空库按受控配对加入并接续后写"
+    : process.env.TAU_WASM_LOCAL_REPLAY === "1"
+      ? "手机独立归档和重开仅重放共同进度后的尾部，副本损坏回退完整历史"
+      : process.env.TAU_REPLICA_ACTOR_REJOIN === "1"
+        ? "旧版手机重配断电后升级，原库可编辑且未完成身份不能发布"
+        : process.env.TAU_STORAGE_ACTIVATION === "1"
+          ? "独立新库启用后真实主库已登记且快照与变化流已释放"
+          : "实际Chromium运行WASM规划器并确认Rust原生捕获，三端HTTP和完整重放保留并发输入",
   async () => {
     const directory = resolve("../../output/replica-business/wasm-browser", randomUUID());
     mkdirSync(directory, { recursive: true });
@@ -366,12 +376,19 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
     const openNative = () =>
       nativeResourcePort(directory, join(directory, "native.log"), {
         test: "database::capture::tests::native_capture_ports",
+        executable: process.env.TAU_NATIVE_RESOURCE_EXECUTABLE,
         environment: { TAU_NATIVE_CAPTURE_DB: file },
         marker: "TAU_NATIVE_CAPTURE_REPLY:",
       });
+    const loseArchiveReply =
+      process.env.TAU_WASM_ARCHIVE === "1" && process.env.TAU_STORAGE_FAULT === "missing";
+    const retiredAddress = "SELECT id FROM replica_identity WHERE table_name='browser_refs'";
+    let retiredId: unknown;
+    const archiveUploads = new Map<string, string>();
+    const lostReplies = new Set<string>();
     let openCurrentNative = openNative;
     let port = openCurrentNative();
-    const relay = await startLocalReplicaRelay({ database: join(directory, "relay.db") });
+    let relay = await startLocalReplicaRelay({ database: join(directory, "relay.db") });
     const server = await createServer({
       configFile: false,
       root: site,
@@ -397,7 +414,11 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
                   for await (const chunk of request) body += String(chunk);
                   const input = JSON.parse(body) as {
                     action?: string;
-                    payload?: { command?: string };
+                    payload?: {
+                      command?: string;
+                      id?: string;
+                      target?: { kind?: string; job?: string; proof?: { collect?: boolean } };
+                    };
                   };
                   let result: unknown;
                   if (
@@ -421,6 +442,27 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
                     // 故障端口已死亡，只回收JS拥有者；原生孤儿文件由下一进程启动清理。
                     result = null;
                   } else result = await port.request(input);
+                  if (
+                    input.action === "bootstrapStream" &&
+                    input.payload?.command === "open" &&
+                    input.payload.target?.kind === "archive"
+                  )
+                    retiredId ??= db.prepare(retiredAddress).pluck().get();
+                  if (loseArchiveReply && input.action === "bootstrapStream") {
+                    const { command, id, target } = input.payload ?? {};
+                    if (command === "open" && target?.kind === "archive" && target.job)
+                      archiveUploads.set(target.job, target.proof?.collect ? "collect" : "resume");
+                    const action = id && archiveUploads.get(id);
+                    if (
+                      command === "commit" &&
+                      action &&
+                      !lostReplies.has(action) &&
+                      typeof result === "string"
+                    ) {
+                      lostReplies.add(action);
+                      throw new Error("原生端提交成功后回执丢失");
+                    }
+                  }
                   response.setHeader("content-type", "application/json");
                   response.end(JSON.stringify({ result }));
                 } catch (error) {
@@ -442,7 +484,7 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
         host: "127.0.0.1",
         port: 0,
         fs: { allow: [resolve("../..")] },
-        proxy: { "/objects": relay.url, "/changes": relay.url },
+        proxy: { "/objects": relay.url, "/changes": relay.url, "/archive": relay.url },
       },
       optimizeDeps: {
         entries: [resolve("../mobile/validation/replication/index.html")],
@@ -539,12 +581,290 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
         schema: ownedSchema,
         relayToken: relay.token,
       };
+      if (process.env.TAU_WASM_ARCHIVE === "1") {
+        const actor = configuration.actor;
+        const token = randomUUID();
+        const extra = randomUUID();
+        const mobileToken = randomUUID();
+        const head = () =>
+          readReplicaArchive(
+            new LoopbackReplicaProvider(relay.url, relay.token, { archive: { actor, token } }),
+            {
+              source: configuration.sourceId,
+              epoch: configuration.epoch,
+              profile: profile.hash,
+              protocolEpoch: 1,
+              schemaRevision: SCHEMA_REVISION,
+              checkpoint: checkpointId(),
+            }
+          );
+        const checkpointId = () =>
+          db
+            .prepare("SELECT json_extract(CAST(checkpoint AS TEXT),'$.id') FROM replica_state")
+            .pluck()
+            .get() as string;
+        const startArchiveRelay = async (name: string) => {
+          // 手机首次创建后才有原始基线身份，启用受控中继时仍为空库。
+          const portNumber = Number(new URL(relay.url).port);
+          await relay.close();
+          relay = await startLocalReplicaRelay({
+            database: join(directory, name),
+            port: portNumber,
+            token: relay.token,
+            archive: {
+              scope: {
+                source: configuration.sourceId,
+                epoch: configuration.epoch,
+                profile: profile.hash,
+                protocolEpoch: 1,
+                schemaRevision: SCHEMA_REVISION,
+                checkpoint: checkpointId(),
+              },
+              members: [actor],
+              tokens: { [actor]: token, reader: extra, "phone-new": mobileToken },
+              since: Date.now() - 31 * 86400000,
+            },
+          });
+          return token;
+        };
+        await page.exposeFunction("openArchiveRelay", () => startArchiveRelay("relay.db"));
+        const watermarks = () =>
+          db
+            .prepare(
+              "SELECT sequence FROM replica_peer_records WHERE issuer_id=? AND kind='watermark' AND published=1 ORDER BY sequence"
+            )
+            .pluck()
+            .all(actor);
+        let firstSequence: unknown;
+        await page.exposeFunction("waitForArchive", async () => {
+          await vi.waitFor(
+            async () => {
+              const committed = (await head())?.committed;
+              expect(committed?.task.candidate[actor]).toBe("2");
+              expect(
+                db
+                  .prepare(
+                    "SELECT json_extract(CAST(checkpoint AS TEXT),'$.archive.root') FROM replica_state"
+                  )
+                  .pluck()
+                  .get()
+              ).toBe(committed?.root);
+              firstSequence = watermarks()[0];
+              expect(typeof firstSequence).toBe("bigint");
+            },
+            { timeout: 30000 }
+          );
+        });
+        const remote = new LoopbackReplicaProvider(relay.url, relay.token, {
+          archive: { actor: "reader", token: extra },
+        });
+        const pages: { name: string; bytes: Uint8Array }[] = [];
+        await page.exposeFunction("waitForLocalCollection", async () => {
+          await vi.waitFor(
+            () =>
+              expect(
+                db
+                  .prepare(
+                    "SELECT json_extract(CAST(checkpoint AS TEXT),'$.archive.cleaned') FROM replica_state"
+                  )
+                  .pluck()
+                  .get()
+              ).toBe(1n),
+            { timeout: 30000 }
+          );
+          const latest = watermarks();
+          expect(latest.length).toBeGreaterThan(0);
+          expect(latest).not.toContain(firstSequence);
+          // 只供第二个独立空白目标使用，正式目标回收后不得再读原基线。
+          const prefix = replicaCheckpointPrefix(
+            libraryObjectRoot(configuration.sourceId, configuration.epoch),
+            { schemaRevision: SCHEMA_REVISION, profile: profile.hash }
+          );
+          const original = await remote.list(prefix);
+          if (!original.names.length || original.next)
+            throw new Error("测试原始基线缺失或超出单页");
+          pages.push(
+            ...(await Promise.all(
+              original.names.map(async name => {
+                const bytes = await remote.get(name);
+                if (!bytes) throw new Error("测试原始基线缺件");
+                return { name, bytes };
+              })
+            ))
+          );
+        });
+        await page.exposeFunction("waitForRemoteCollection", async () => {
+          await vi.waitFor(async () => expect((await head())?.reclaimed).toBe(true), {
+            timeout: 30000,
+          });
+          for (const { name } of pages) expect(await remote.get(name)).toBeUndefined();
+        });
+        const through = await page.evaluate(value => window.runMobileArchive(value), fixture);
+        expect(through).toBe("3");
+        // 先证明手机已捕获这次删除，再核对原生事务同时移除了行和身份绑定。
+        expect(typeof retiredId).toBe("bigint");
+        expect(db.prepare(retiredAddress).get()).toBeUndefined();
+        expect(db.prepare("SELECT 1 FROM replica_rows WHERE id=?").get(retiredId)).toBeUndefined();
+        expect([...lostReplies]).toEqual(loseArchiveReply ? ["resume", "collect"] : []);
+        expect(db.prepare("SELECT id FROM replica_events ORDER BY sequence").pluck().all()).toEqual(
+          [actor + "#3"]
+        );
+        expect(db.prepare("SELECT score FROM browser_facts WHERE id=1").pluck().get()).toBe(3n);
+        const state = await head();
+        if (!state?.committed) throw new Error("手机未提交正式基线");
+        expect(state.committed.task.owner).toBe(actor);
+        const material = await readReplicaJoinSource(
+          remote,
+          {
+            sourceId: configuration.sourceId,
+            epoch: configuration.epoch,
+            profileHash: profile.hash,
+            schemaRevision: SCHEMA_REVISION,
+            archive: {
+              target: state.target,
+              root: state.committed.root,
+              checkpoint: checkpointId(),
+            },
+          },
+          profile,
+          SCHEMA_REVISION,
+          1
+        );
+        if (!("rollup" in material)) throw new Error("未命中手机发布的正式根");
+        const driver = new ReplicaDriver();
+        driver.db.exec(ownedSchema);
+        const joined = await importReplicaRollup({
+          driver,
+          configuration: {
+            source: configuration.sourceId,
+            epoch: configuration.epoch,
+            actor: "reader",
+          },
+          schemaRevision: SCHEMA_REVISION,
+          policies,
+          options: { protocolEpoch: 1 },
+          rollup: material.rollup,
+        });
+        const receiving = new AutomaticReplicaSync(joined, remote, SCHEMA_REVISION, 60000);
+        try {
+          const current = () =>
+            driver.db.prepare("SELECT score FROM browser_facts WHERE id=1").pluck().get();
+          expect(current()).toBe(2n);
+          expect(joined.frames()).toEqual([]);
+          await receiving.start();
+          expect(current()).toBe(3n);
+          joined.assertOriginalReplay();
+          expect(joined.replayDiagnostics.events).toBe(1);
+          // 新手机使用不同的原生进程、空库与凭据，依靠配对端给出的正式根加入。
+          const preparePhone = async (generation: string) => {
+            await port.close();
+            const empty = join(directory, generation + ".db");
+            const fresh = new Database(empty);
+            fresh.exec(ownedSchema);
+            fresh
+              .prepare("UPDATE schema_meta SET value=? WHERE key='local_generation'")
+              .run(generation);
+            fresh.close();
+            openCurrentNative = () =>
+              nativeResourcePort(directory, join(directory, generation + ".log"), {
+                test: "database::capture::tests::native_capture_ports",
+                executable: process.env.TAU_NATIVE_RESOURCE_EXECUTABLE,
+                environment: { TAU_NATIVE_CAPTURE_DB: empty },
+                marker: "TAU_NATIVE_CAPTURE_REPLY:",
+              });
+            port = openCurrentNative();
+            return {
+              empty,
+              input: {
+                fixture: {
+                  ...fixture,
+                  configuration: { ...configuration, actor: "phone-new", generation },
+                },
+                token: mobileToken,
+              },
+            };
+          };
+          const { empty, input } = await preparePhone("new-generation");
+          await expect(
+            page.evaluate(value => window.joinMobileArchive(value), input)
+          ).rejects.toThrow("检查点清单缺失");
+          await expect(
+            page.evaluate(value => window.joinMobileArchive(value), {
+              ...input,
+              archive: { target: state.target, root: "f".repeat(64), checkpoint: checkpointId() },
+            })
+          ).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+          expect((await head())?.members).not.toContain("phone-new");
+          const received = await page.evaluate(value => window.joinMobileArchive(value), {
+            ...input,
+            archive: {
+              target: state.target,
+              root: state.committed.root,
+              checkpoint: checkpointId(),
+            },
+          });
+          expect(received).toMatchObject({
+            before: { [actor]: "2" },
+            through: { [actor]: "3" },
+            sequence: "1",
+          });
+          await receiving.flush();
+          expect(current()).toBe(10n);
+          joined.assertOriginalReplay();
+          const audit = new Database(empty, { readonly: true, fileMustExist: true });
+          try {
+            expect(audit.prepare(retiredAddress).get()).toBeUndefined();
+            expect(
+              audit.prepare("SELECT id FROM replica_events ORDER BY id").pluck().all()
+            ).toEqual([actor + "#3", "phone-new#1"]);
+            expect(audit.prepare("SELECT score FROM browser_facts WHERE id=1").pluck().get()).toBe(
+              10
+            );
+          } finally {
+            audit.close();
+          }
+          await receiving.stop();
+          // 首代发布前只有原始 checkpoint 的目标也必须先登记再允许新手机写入。
+          await startArchiveRelay("first.db");
+          const first = await preparePhone("first-generation");
+          const source = new LoopbackReplicaProvider(relay.url, relay.token, {
+            archive: { actor, token },
+          });
+          for (const { name, bytes } of pages) await source.putImmutable(name, bytes);
+          const bootstrapped = await page.evaluate(
+            value => window.joinMobileArchive(value),
+            first.input
+          );
+          expect(bootstrapped.sequence).toBe("1");
+          expect((await head())?.members).toContain("phone-new");
+          expect((await head())?.committed).toBeUndefined();
+        } finally {
+          await receiving.stop();
+          joined.close();
+        }
+        expect(await port.request<number>({ action: "snapshotInventory" })).toBe(0);
+        expect(errors).toEqual([]);
+        return;
+      }
+      if (process.env.TAU_WASM_LOCAL_REPLAY === "1") {
+        const result = await page.evaluate(value => window.runMobileLocalReplay(value), fixture);
+        expect(result).toEqual({ hit: 2, fallback: 4 });
+        expect(db.prepare("SELECT score FROM browser_facts WHERE id=1").pluck().get()).toBe(4n);
+        expect(db.prepare("SELECT count(*) FROM replica_events").pluck().get()).toBe(4n);
+        expect(await port.request<number>({ action: "snapshotInventory" })).toBe(0);
+        expect(errors).toEqual([]);
+        return;
+      }
       if (process.env.TAU_REPLICA_ACTOR_REJOIN === "1") {
         const result = await page.evaluate(
           value => window.runReplicationActorRejoin(value),
           fixture
         );
-        expect(result.switches).toBe(1);
+        expect(result.actor).not.toBe(result.previousActor);
+        expect(db.prepare("SELECT label,note FROM browser_facts WHERE id=1").get()).toEqual({
+          label: "offline-before-rejoin",
+          note: "pending-local",
+        });
         expect(result.coldPuts).toBe(0);
         expect(errors).toEqual([]);
         writeFileSync(join(directory, "receiver.db"), Buffer.from(result.receiver, "base64"));

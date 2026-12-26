@@ -216,6 +216,8 @@ pub struct BuriedSiblingUndo {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FlashcardUndoReviewPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<String>,
     pub card_id: i64,
     pub review_id: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -454,6 +456,7 @@ pub struct FlashcardReviewStatsPayload {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitFlashcardReviewPayload {
+    pub expected_revision: Option<String>,
     pub card_id: i64,
     #[allow(dead_code)]
     pub deck_id: i64,

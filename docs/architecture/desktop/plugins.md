@@ -190,6 +190,8 @@ MCP 本机设置只接受带 `transport` 的当前服务器结构，不将旧 `b
 
 ## 插件业务数据与授权
 
+**闪卡复习**的读写授权、数据范围与撤销凭据由[跨端复习适配器](/docs/architecture/plugin-portability.md#闪卡复习)管理。桌面适配器绑定资料库并复用[正式评分和撤销事务](home-features.md#闪卡复习的职责边界与写入协议)，提交后刷新当前窗口及同库其他窗口。
+
 **番茄专注**的插件命令经 `plugin-data:pomodoro` 绑定当前数据库连接，主进程核对活动库后复用[番茄循环与跨域启动](home-features.md#番茄循环提示音与跨域启动)的计时状态与业务表。内置窗口和通知仍通过原有命令操作同一会话。实时状态和声音变化经主进程通知唤醒重读，预设与记录使用提交后的对象事件。两端的授权、事件和恢复边界见[跨端番茄专注](/docs/architecture/plugin-portability.md#番茄专注)。
 
 **读取**：`context.data`（cards / articles / documents 的 `get`/`query`，todos / calendar 的 `query`）与 `context.content.read` 由 `app/plugins/data.ts` 适配，命令经 `bindDatabaseCommands` 固定到 Provider 创建宿主时的库并带实例 signal。卡片、文章、项目文档走主进程只读表 `tables/plugin-data.ts`（统一投影、「排序时间:ID」游标分页、上限 200 条，引用型项目条目不计）；待办与日程复用 `task-assistant:read`。ID 与 ContentRef（正文 ID + 创建时间）对插件不透明，IPC 契约在 `types/plugin-data.ts`。Notebook、材料与对话只读，走 `tables/plugin-data-readonly.ts` 直接返回 SDK 形状：Notebook 只给信息与资料清单（不含说明、本机路径、转换文字、笔记与测验）；材料三表合并分页、标题与出处复用 `MaterialTable.resolve`（软删除划线与已删 PDF 的标注不可见）；对话只给 `chat_session` 四场景信息，不读 pi 会话文件。

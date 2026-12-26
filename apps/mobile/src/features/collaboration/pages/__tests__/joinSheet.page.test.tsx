@@ -121,7 +121,8 @@ function session(id: string): CollaborationSession {
 }
 
 it("生产加入路由换语保留草稿与在途请求，剪贴板只读一次，批准只进入响应指定的文档", async () => {
-  readText.mockResolvedValue("k7qx m3az 9bcd");
+  // 旧服务生成的十六进制码曾在剪贴板和手动输入时被滤掉 0、1。
+  readText.mockResolvedValue("ab01 cdef 2345");
   let finish: ((result: JoinRequestResult) => void) | undefined;
   transport.joinByCode.mockImplementation(
     () =>
@@ -134,8 +135,8 @@ it("生产加入路由换语保留草稿与在途请求，剪贴板只读一次�
   const replace = vi.spyOn(navigator, "replace");
   await act(async () => button("fill").click());
   const input = codeInput();
-  expect(input.value).toBe("K7QXM3AZ9BCD");
-  await act(async () => enterCode("iO01 k7qx-m3az-9bcd"));
+  expect(input.value).toBe("AB01CDEF2345");
+  await act(async () => enterCode("abc0-de1f-2345"));
   await act(async () => {
     input.focus();
     input.setSelectionRange(1, 5);
@@ -143,7 +144,7 @@ it("生产加入路由换语保留草稿与在途请求，剪贴板只读一次�
   for (const locale of ["zh-TW", "en-US"]) {
     await act(async () => mobileLocaleSource.setLocale(locale));
     expect(codeInput()).toBe(input);
-    expect(input.value).toBe("K7QXM3AZ9BCD");
+    expect(input.value).toBe("ABC0DE1F2345");
     expect([input.selectionStart, input.selectionEnd]).toEqual([1, 5]);
     expect(document.activeElement).toBe(input);
     expect(readText).toHaveBeenCalledTimes(1);
@@ -158,8 +159,8 @@ it("生产加入路由换语保留草稿与在途请求，剪贴板只读一次�
     await act(async () => mobileLocaleSource.setLocale(locale));
     expect(codeInput()).toBe(input);
     expect(input.disabled).toBe(true);
-    expect(input.value).toBe("K7QXM3AZ9BCD");
-    expect(transport.joinByCode).toHaveBeenCalledExactlyOnceWith("K7QXM3AZ9BCD");
+    expect(input.value).toBe("ABC0DE1F2345");
+    expect(transport.joinByCode).toHaveBeenCalledExactlyOnceWith("ABC0DE1F2345");
     expect(readText).toHaveBeenCalledTimes(1);
   }
   if (!finish) throw new Error("加入请求未启动");

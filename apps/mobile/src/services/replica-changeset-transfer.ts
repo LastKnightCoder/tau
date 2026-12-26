@@ -10,8 +10,8 @@ import type { ReplicaUpgradeFacts } from "@tau/database-replication/store";
 import type { MobileCaptureScope, ReplicaInvoke } from "./replica-capture";
 import { replicaPlanningDirectory } from "./replica-file-snapshot";
 
-export const replicaChangesDirectory = (scope: MobileCaptureScope) =>
-  `${replicaPlanningDirectory(scope)}-changes`;
+export const replicaChangesDirectory = (scope: MobileCaptureScope, archiveOnly = false) =>
+  `${replicaPlanningDirectory(scope, archiveOnly)}-changes`;
 export interface SyncFile {
   seal?(size: number, hash: string): void;
   read(bytes: Uint8Array, options: { at: number }): number;
@@ -22,11 +22,11 @@ export interface SyncFile {
 }
 
 /** SQLite回调保持同步，只在打开与回收私有OPFS文件时跨异步边界。 */
-export async function createMobileChangesetSpools(scope: MobileCaptureScope) {
+export async function createMobileChangesetSpools(scope: MobileCaptureScope, archiveOnly = false) {
   if (typeof document !== "undefined")
     throw new Error("REPLICA_WORKER_REQUIRED: 变化流要求专用工作线程");
   const root = await navigator.storage.getDirectory();
-  const name = replicaChangesDirectory(scope);
+  const name = replicaChangesDirectory(scope, archiveOnly);
   const base = await root.getDirectoryHandle(name, { create: true });
   const owner = randomUUID();
   const directory = await base.getDirectoryHandle(owner, { create: true });
@@ -208,6 +208,7 @@ export type MobileChangesetTarget =
       witness?: string;
       receipts: readonly import("@tau/database-replication/captured-source").CapturedSourceReceipt[];
     }
+  | { kind: "archive" }
   | { kind: "receive"; sequences: Readonly<Record<string, string>> }
   | ({ kind: "bootstrap" } & Pick<
       ReplicaBootstrapCommit,
@@ -221,6 +222,7 @@ export type MobileChangesetTarget =
         profile: import("@tau/db-schema/replication").ReplicationProfile;
         witness: string;
         protocolEpoch?: number;
+        layout?: { writer: string; segment: string; through: string; revision: number };
       };
     };
 

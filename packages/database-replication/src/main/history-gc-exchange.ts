@@ -30,6 +30,7 @@ import type { CapturedRow, NativeScalar } from "../driver";
 import { replicaFieldReferencesTarget } from "../retention-roots";
 import {
   verifyReplicaFactGcAuthorization,
+  verifyReplicaFactGcMembership,
   type ReplicaFactGcAuthorization,
 } from "../fact-gc-control";
 import type { ReplicaStore } from "../store";
@@ -49,10 +50,14 @@ export interface ReplicaHistoryGcPublication {
   readonly frame: Uint8Array;
 }
 function historyGcPublication(
-  authorization: ReplicaFactGcAuthorization,
+  { plan, quarantine, held, confirmed }: ReplicaFactGcAuthorization,
   frame: Uint8Array
 ): ReplicaHistoryGcPublication {
-  return { handler: "history-payload@1", authorization, frame };
+  return {
+    handler: "history-payload@1",
+    authorization: { plan, quarantine, held, confirmed },
+    frame,
+  };
 }
 function validateEvent(
   store: ReplicaStore,
@@ -425,7 +430,7 @@ export function executeReplicaHistoryGc(
   schemaRevision: number,
   local?: Local
 ) {
-  const permission = verifyReplicaFactGcAuthorization(authorization, store.configuration, peers),
+  const permission = verifyReplicaFactGcAuthorization(authorization, store.configuration),
     { mark, issuer } = permission;
   if (
     issuer !== store.configuration.actor ||
@@ -444,6 +449,7 @@ export function executeReplicaHistoryGc(
     const frame = frameFor(store, event);
     return { event: event.id, frame, publication: historyGcPublication(authorization, frame) };
   }
+  verifyReplicaFactGcMembership(mark, issuer, peers, authorization.probe);
   const stamp = store.driver.stamp(),
     inspected = inspectReplicaHistoryGc(store, authorization.plan, schemaRevision, local);
   if (
@@ -456,6 +462,8 @@ export function executeReplicaHistoryGc(
   store.write(
     db => {
       if (store.driver.stamp() !== stamp) return invalid();
+      const current = store.peerView();
+      if (canonicalJson(current) !== canonicalJson(peers)) return invalid();
       const update = db.prepare(
         "UPDATE content_history_versions SET state=NULL,payload_codec='raw',retired=1 WHERE id=? AND state IS NOT NULL"
       );

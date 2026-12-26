@@ -50,6 +50,12 @@ fn native_replica_library_ports() {
                     super::super::replica_storage::validation::serve()?
                 ));
             }
+            if input["action"] == "pagesRead" {
+                let request =
+                    serde_json::from_value(input["range"].clone()).map_err(|e| e.to_string())?;
+                let bytes = super::super::replica_snapshot::pages::read_request(owner, request)?;
+                return Ok(serde_json::json!(STANDARD.encode(bytes)));
+            }
             if input["action"] == "publishedPath" {
                 let name = input["database"].as_str().ok_or("database missing")?;
                 return serde_json::to_value(crate::setting::resolve_database_path_at(

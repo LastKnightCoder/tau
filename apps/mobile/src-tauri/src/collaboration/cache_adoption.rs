@@ -42,6 +42,7 @@ pub enum CacheRecoveryRead {
         limit: usize,
     },
     Batches {
+        cache_id: Option<String>,
         after: String,
     },
     Materials {
@@ -60,6 +61,7 @@ pub enum CacheRecoveryRead {
         key: Option<String>,
     },
     Adoptions {
+        cache_id: Option<String>,
         source_key: String,
         baseline_id: String,
         epoch: i64,
@@ -137,7 +139,7 @@ pub(super) fn read(conn: &Connection, payload: CacheRecoveryRead) -> Result<Valu
             conn.query_row("SELECT sequence FROM input_drafts WHERE document_id=?1 AND baseline_id=?2 AND epoch=?3 AND view_id=?4 AND node_id=?5 AND field=?6",params![document_id,baseline_id,epoch,view,node,field],|row|row.get::<_,i64>(0)).optional().map(|value|json!(value.map(|v|v.to_string()))).map_err(sql)
         },
         CacheRecoveryRead::Pending{document_id}=>conn.query_row("SELECT EXISTS(SELECT 1 FROM cache_recovery_batches WHERE status='pending') OR EXISTS(SELECT 1 FROM cache_recovery_adoptions) OR EXISTS(SELECT 1 FROM input_drafts WHERE document_id=?1 AND applied=0) OR EXISTS(SELECT 1 FROM document_drafts WHERE document_id=?1 AND applied=0)",[document_id],|row|row.get::<_,bool>(0)).map(|value|json!(value)).map_err(sql),
-        CacheRecoveryRead::Batches{after}=>{
+        CacheRecoveryRead::Batches{after,cache_id}=>{
             if after.len()>256{return Err(corrupt("批次游标过大"));}
             let pending:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM cache_recovery_batches WHERE status='pending')",[],|row|row.get(0)).map_err(sql)?;
             if !pending {return Ok(json!({"entries":[],"after":after,"hasMore":false}));}
@@ -147,6 +149,22 @@ pub(super) fn read(conn: &Connection, payload: CacheRecoveryRead) -> Result<Valu
                 Ok(json!({"cursor":record,"id":batch,"scope":row.get::<_,String>(2)?,"scopeId":row.get::<_,String>(7)?,"witness":{"id":record,"batchId":batch,"table":"sessions","source":row.get::<_,String>(3)?,"reason":row.get::<_,String>(4)?,"bytes":row.get::<_,i64>(5)?,"parts":row.get::<_,i64>(6)?}}))
             }).map_err(sql)?.collect::<rusqlite::Result<Vec<_>>>().map_err(sql)?;
             let more=rows.len()>16;rows.truncate(16);let cursor=rows.last().and_then(|row|row["cursor"].as_str()).unwrap_or(&after).to_owned();
+            if let Some(cache_id) = cache_id {
+                session_id(&cache_id).map_err(corrupt)?;
+                // 发现索引可能尚未补齐。按会话原件做预筛，实际接纳仍须核对完整字节。
+                let mut matching = Vec::new();
+                for row in rows {
+                    let source = row["witness"]["source"].as_str().ok_or(corrupt("会话来源无效"))?;
+                    let id = row["cursor"].as_str().ok_or(corrupt("会话游标无效"))?;
+                    let store = RecoveryRowStore::new(conn, source, &["sessions"]).map_err(material_error)?;
+                    match store.peek_text(id, "id", 256) {
+                        Ok(Some(value)) if value == cache_id => matching.push(row),
+                        Err(reason) if reason.starts_with("RECOVERY_STORAGE:") => return Err(reason),
+                        _ => {}
+                    }
+                }
+                rows = matching;
+            }
             for row in &mut rows {row.as_object_mut().unwrap().remove("cursor");}
             Ok(json!({"entries":rows,"after":cursor,"hasMore":more}))
         },
@@ -192,9 +210,10 @@ pub(super) fn read(conn: &Connection, payload: CacheRecoveryRead) -> Result<Valu
             }).collect::<Result<Vec<_>,String>>()?;
             Ok(json!(entries))
         },
-        CacheRecoveryRead::Adoptions{source_key,baseline_id,epoch,after}=>{
+        CacheRecoveryRead::Adoptions{source_key,baseline_id,epoch,after,cache_id}=>{
+            if let Some(id) = &cache_id { session_id(id).map_err(corrupt)?; }
             if source_key.len()>16384||baseline_id.len()>256||after.len()>64||epoch<0{return Err(corrupt("接纳回执范围无效"));}
-            let entry=conn.query_row("SELECT id,batch_id,state_hash,length(state),paths FROM cache_recovery_adoptions WHERE source_key=?1 AND baseline_id=?2 AND epoch=?3 AND id>?4 ORDER BY id LIMIT 1",params![source_key,baseline_id,epoch,after],|row|Ok(json!({"id":row.get::<_,String>(0)?,"batchId":row.get::<_,String>(1)?,"hash":row.get::<_,String>(2)?,"bytes":row.get::<_,i64>(3)?,"paths":row.get::<_,String>(4)?}))).optional().map_err(sql)?;
+            let entry=conn.query_row("SELECT id,batch_id,state_hash,length(state),paths FROM cache_recovery_adoptions WHERE source_key=?1 AND baseline_id=?2 AND epoch=?3 AND id>?4 AND (?5 IS NULL OR cache_id=?5) ORDER BY id LIMIT 1",params![source_key,baseline_id,epoch,after,cache_id],|row|Ok(json!({"id":row.get::<_,String>(0)?,"batchId":row.get::<_,String>(1)?,"hash":row.get::<_,String>(2)?,"bytes":row.get::<_,i64>(3)?,"paths":row.get::<_,String>(4)?}))).optional().map_err(sql)?;
             Ok(entry.unwrap_or(Value::Null))
         },
         CacheRecoveryRead::AdoptionParts{id,offset}=>{
@@ -571,6 +590,80 @@ mod tests {
         .unwrap_err()
         .contains("CORRUPT"));
     }
+    #[test]
+    fn rejoin_only_reads_batch_witnesses_and_adoptions_for_the_current_cache() {
+        let (mut main, mut db, old_batch) = fixture();
+        let old = payload(&db, &old_batch);
+        write_scoped(Some(&mut main), &mut db, old).unwrap();
+        let previous = metadata()["id"].as_str().unwrap().to_owned();
+        let next = "local:library:document:fresh";
+        let batches = |db: &Connection, cache_id: Option<&str>| {
+            let reply = read(
+                db,
+                CacheRecoveryRead::Batches {
+                    cache_id: cache_id.map(str::to_string),
+                    after: String::new(),
+                },
+            )
+            .unwrap();
+            reply["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let receipt = |db: &Connection, cache_id: Option<&str>| {
+            read(
+                db,
+                CacheRecoveryRead::Adoptions {
+                    source_key: source_key(&metadata()).unwrap(),
+                    baseline_id: "baseline".into(),
+                    epoch: 0,
+                    cache_id: cache_id.map(str::to_string),
+                    after: String::new(),
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(batches(&db, None), [old_batch.clone()]);
+        assert_eq!(receipt(&db, None)["batchId"], old_batch);
+        assert!(batches(&db, Some(next)).is_empty());
+        assert!(receipt(&db, Some(next)).is_null());
+        // 用相同来源、同一正文和基线创建新代草稿；发现索引尚未建立。
+        main.execute(
+            "UPDATE schema_meta SET value='fresh' WHERE key='local_generation'",
+            [],
+        )
+        .unwrap();
+        let fresh = |db: &Connection| {
+            let mut request = write(db, &[7]);
+            request.document_id = next.to_string();
+            request.metadata["id"] = json!(next);
+            request.metadata["source"]["generation"] = json!("fresh");
+            request.expected_revision = super::super::cache_revision(db, next).ok();
+            request
+        };
+        let current = fresh(&db);
+        super::super::write_cache_snapshot(&mut db, current).unwrap();
+        super::super::discard_cache(&mut db, next, "fresh draft").unwrap();
+        let batch: String = db
+            .query_row(
+                "SELECT id FROM cache_recovery_batches WHERE document_id=?1",
+                [next],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(batches(&db, Some(next)), [batch.clone()]);
+        let current = fresh(&db);
+        super::super::write_cache_snapshot(&mut db, current).unwrap();
+        let mut current = payload(&db, &batch);
+        current.write = fresh(&db);
+        write_scoped(Some(&mut main), &mut db, current).unwrap();
+        assert_eq!(receipt(&db, Some(next))["batchId"], batch);
+        assert_eq!(receipt(&db, Some(&previous))["batchId"], old_batch);
+    }
+
     #[test]
     fn adoption_commit_failure_rolls_back_snapshot_history_and_receipt_then_retries() {
         let (mut main, mut db, batch) = fixture();

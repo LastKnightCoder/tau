@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemoizedFn } from "ahooks";
 import { QrCode } from "lucide-react";
-import { Button, Input, Panel, toast } from "@tau/ui";
+import { Button, ConfirmDialog, Input, Panel, toast } from "@tau/ui";
 import type { ReplicaLibraryPairingOperation } from "@tau/database-replication/main/library-pairing";
 import { readReplicaPairing } from "@tau/database-replication/registration";
 import { decodeQrFromImageFile } from "@tau/shared/qr-code";
@@ -41,6 +41,7 @@ export function PairLibrarySection({
   const [loaded, setLoaded] = useState(Boolean(onRejoin));
   const [expanded, setExpanded] = useState(Boolean(onRejoin));
   const [name, setName] = useState(startup?.name ?? "");
+  const [confirming, setConfirming] = useState(false);
   const [pairing, setPairing] = useState("");
   const [progress, setProgress] = useState<ReplicaSyncProgress | "opening">();
   const [busy, setBusyState] = useState(false);
@@ -290,7 +291,7 @@ export function PairLibrarySection({
                   wrongProvider ||
                   (!pending && ((!onRejoin && !name.trim()) || !pairing.trim()))
                 }
-                onClick={() => void run()}
+                onClick={() => (onRejoin ? setConfirming(true) : void run())}
               >
                 {t(onRejoin ? "pair.rejoin" : pending ? "pair.continue" : "pair.add")}
               </Button>
@@ -298,6 +299,20 @@ export function PairLibrarySection({
           </div>
         )}
       </Panel>
+      {onRejoin && (
+        <ConfirmDialog
+          open={confirming}
+          onOpenChange={setConfirming}
+          title={t("pair.rejoin")}
+          description={t("pair.replaceWarning")}
+          confirmText={t("pair.replace")}
+          confirmDisabled={!ready || busy || wrongProvider || !pairing.trim()}
+          onConfirm={() => {
+            setConfirming(false);
+            void run();
+          }}
+        />
+      )}
     </SettingsGroup>
   );
 }

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
+use super::capture::CapturedTransaction;
 use super::common::db_err;
 use super::schema::open_active_database;
 
@@ -167,14 +168,14 @@ pub fn collab_list_bindings(app: AppHandle) -> Result<Vec<CollaborationBinding>,
 }
 
 pub(crate) fn resolve_collaboration_source(
-    conn: &rusqlite::Connection,
+    tx: &CapturedTransaction<'_>,
     record: &Value,
 ) -> Result<Value, String> {
     let document = record["id"].as_str().ok_or("共享恢复记录缺少房间身份")?;
     let server = record["serverUrl"]
         .as_str()
         .ok_or("共享恢复记录缺少服务器地址")?;
-    let library: String = conn
+    let library: String = tx
         .query_row(
             "SELECT source_id FROM library_identity WHERE id=1",
             [],
@@ -188,12 +189,12 @@ pub(crate) fn resolve_collaboration_source(
     {
         return Ok(previous.clone());
     }
-    conn.execute(
+    tx.execute(
         "DELETE FROM collaboration_bindings WHERE document_id=?1 AND server_url=?2
          AND NOT EXISTS(SELECT 1 FROM contents c WHERE c.id=content_id AND c.create_time=content_created_at)",
         params![document, server],
     ).map_err(|e| e.to_string())?;
-    let mut statement = conn.prepare(
+    let mut statement = tx.prepare(
         "SELECT b.content_id,b.content_created_at,b.source_type,b.source_id,b.source_title,d.document_id,d.revision
          FROM collaboration_bindings b JOIN contents c ON c.id=b.content_id AND c.create_time=b.content_created_at
          JOIN content_documents d ON d.content_id=b.content_id

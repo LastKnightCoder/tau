@@ -13,6 +13,8 @@
 
 `GET /v1/documents` 从持久协议记录读取 `kind` 和 `protocolVersion`，与房间及成员元数据一起返回。缺少可读协议记录的房间标为 `unknown`，仍由正文读取入口执行完整校验。成员的 `POST /v1/documents/:id/leave` 在 Node 与 Worker 都可重试，已移除本人或房间已关闭时返回成功。作者须调用 `/close`，未发布或不存在的房间仍返回错误。
 
+Node、Worker 和两端客户端共用 [协作码规则](/packages/collaboration/src/join-code.ts)。新码为 12 位大写英文字母和数字，排除 `0`、`1`、`I`、`O`。加入时接受 12 位英文字母和数字，忽略大小写、空白与短横线，保留旧码里的 `0` 和 `1`。服务端按原有摘要和有效期核验，轮换后旧码失效。
+
 Worker 在边缘按来源 IP 限流，Durable Object 在连接和消息层继续限制资源；正式服务注册无需原型管理密钥。管理接口独立使用服务器 Secret，客户端不能调用导入、备份或维护接口。未验收激活的实例拒绝业务写入。
 
 仓库内 Node 与 Worker 的 Presence 入口共用 `assertPresenceBudget`：状态 JSON 按 UTF-8 编码计量，最多 16384 字节和 16 个客户端状态；每连接每分钟最多 600 次。在线状态不写入文档及撤销历史。源码中的门禁不代表线上版本已更新。

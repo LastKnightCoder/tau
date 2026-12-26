@@ -6,7 +6,7 @@ import {
 } from "@tau/db-schema/replication";
 
 type Origin = Pick<ReplicaEvent, "actor">;
-function monotonicAddress(table: ReplicationTable): boolean {
+export function monotonicAddress(table: ReplicationTable): boolean {
   return (
     table.identity === "allocated" &&
     table.primaryKey.length === 1 &&

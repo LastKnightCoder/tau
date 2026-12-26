@@ -1,4 +1,8 @@
-import { describeReplicaHttpError } from "@tau/database-replication/activity";
+import {
+  describeReplicaCollectionWait,
+  describeReplicaHttpError,
+  type ReplicaCollectionProgress,
+} from "@tau/database-replication/activity";
 import { replicaSyncState } from "@tau/database-replication/progress";
 import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
 import {
@@ -495,6 +499,33 @@ export function AutomaticSyncSection(props: {
       );
   };
 
+  const collectionDetails = (plan: ReplicaCollectionProgress) => {
+    const detail = describeReplicaCollectionWait(plan, runtime, locale, syncTranslator.t);
+    if (!detail) return null;
+    return (
+      <details className="text-ink-2 text-[13px] leading-relaxed">
+        <summary className="py-2">{syncTranslator.t("automatic.collection.details")}</summary>
+        <p className="[overflow-wrap:anywhere]">{detail}</p>
+        {runtime?.peers?.issue && props.onSyncNow && registration.phase === "active" && (
+          <button
+            type="button"
+            disabled={
+              props.busy ||
+              props.loading ||
+              !props.ready ||
+              !registration.enabled ||
+              props.syncingNow
+            }
+            onClick={runSyncNow}
+            className={`${HERO_SUBTLE_BTN} mt-2`}
+          >
+            {syncTranslator.t("automatic.syncNow")}
+          </button>
+        )}
+      </details>
+    );
+  };
+
   const moreItems: ActionSheetItem[] = [
     registration.enabled
       ? {
@@ -906,7 +937,7 @@ export function AutomaticSyncSection(props: {
       {activeCollections.length > 0 && (
         <>
           <GroupLabel className="flex items-center gap-1 text-[12.5px] font-medium">
-            <span>{syncTranslator.t("automatic.collection.title")}</span>
+            <span>{syncTranslator.t("automatic.collection.active")}</span>
             <SyncHelpButton topic="cloudGc" onOpen={setHelpTopic} />
           </GroupLabel>
           <section className="setting-group space-y-2.5 px-4 py-3.5">
@@ -914,9 +945,8 @@ export function AutomaticSyncSection(props: {
               {syncTranslator.t("automatic.collection.mobile")}
             </p>
             {activeCollections.map(({ target, prefix, value: collection }) =>
-              collection?.plans
-                .filter(plan => plan.phase === "waiting" || plan.phase === "quarantine")
-                .map(plan => (
+              collection?.plans.map(plan =>
+                plan.phase === "waiting" || plan.phase === "quarantine" ? (
                   <div key={plan.id} className="space-y-2">
                     <p role="status" className="text-ink-1 text-[15px] font-medium">
                       {syncTranslator.t(`${prefix}.${plan.phase}`, {
@@ -927,6 +957,7 @@ export function AutomaticSyncSection(props: {
                             : "",
                       })}
                     </p>
+                    {collectionDetails(plan)}
                     {props.onCancelCollection && (
                       <button
                         type="button"
@@ -940,7 +971,8 @@ export function AutomaticSyncSection(props: {
                       </button>
                     )}
                   </div>
-                ))
+                ) : null
+              )
             )}
           </section>
         </>

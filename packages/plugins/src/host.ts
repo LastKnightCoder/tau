@@ -290,6 +290,7 @@ export type {
 } from "./pomodoro-host";
 import type { PluginFlashcards } from "./flashcards";
 
+export { createFlashcardReviewAdapter } from "./flashcard-review-host";
 export type FlashcardsAdapter = {
   [K in keyof PluginFlashcards]: (
     context: PluginContext,
@@ -3597,6 +3598,12 @@ export class PluginHost {
       Object.fromEntries(
         (
           [
+            "listCards",
+            "getCard",
+            "getReviewQueue",
+            "previewReview",
+            "submitReview",
+            "undoReview",
             "listDecks",
             "createDeck",
             "createCard",
@@ -3610,6 +3617,14 @@ export class PluginHost {
             this.assertActive(entry, activation);
             const snapshot = structuredClone(args);
             if (method === "listDecks") await guard("flashcards:read");
+            const readsCards =
+              method === "listCards" ||
+              method === "getCard" ||
+              method === "getReviewQueue" ||
+              method === "previewReview";
+            if (readsCards) await guard("flashcards:readCards");
+            if (method === "submitReview" || method === "undoReview")
+              await guard("flashcards:review");
             if (method === "createDeck" || method === "createCard" || method === "generateAndSave")
               await guard("flashcards:write");
             const adapter = this.options.flashcards;
@@ -3620,6 +3635,11 @@ export class PluginHost {
             ) => Promise<unknown>;
             const result = await call(context, ...snapshot);
             this.assertActive(entry, activation);
+            if (
+              readsCards &&
+              (await context.permissions.query("flashcards:readCards")) !== "granted"
+            )
+              throw new PluginPermissionError("flashcards:readCards", "denied");
             return structuredClone(result);
           },
         ])

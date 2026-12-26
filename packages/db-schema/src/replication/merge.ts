@@ -806,14 +806,17 @@ function reconcilePublications(
     retrying = true;
     pending = deferred;
   }
-  for (const unit of pending)
+  for (const unit of pending) {
+    // 裁决已稳定，同组回执共用一份只读缺口，避免成员数和缺片数相乘。
+    const required = waitingFor(unit);
     for (const event of unit.events)
       outcomes.set(event.id, {
         event: event.id,
         status: "waiting",
         reason: "publication-dependency",
-        dependencies: waitingFor(unit),
+        dependencies: required,
       });
+  }
   return {
     reordered,
     decisions,

@@ -1,3 +1,7 @@
+mod recovery;
+#[cfg(test)]
+mod recovery_tests;
+
 use super::{local_compaction as local, replica_metadata_pack, replica_snapshot, schema};
 use crate::{history_compression, history_payload};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
@@ -21,7 +25,14 @@ const STOPPED: u8 = 1;
 const COMMITTING: u8 = 2;
 type Result<T> = std::result::Result<T, String>;
 fn sql<T>(r: rusqlite::Result<T>) -> Result<T> {
-    r.map_err(|_| FAILED.into())
+    r.map_err(|error| match error.sqlite_error_code() {
+        Some(
+            rusqlite::ErrorCode::DatabaseBusy
+            | rusqlite::ErrorCode::DatabaseLocked
+            | rusqlite::ErrorCode::DiskFull,
+        ) => "SPACE_BUSY".into(),
+        _ => FAILED.into(),
+    })
 }
 fn check(ok: bool) -> Result<()> {
     if ok {
@@ -50,22 +61,7 @@ fn size(path: &str) -> Result<u64> {
         }
     }
     // 重试后仍会保留不同版本的副本，前后都要计入，不能把移动目录当作释放空间。
-    let file = Path::new(path);
-    let name = file.file_name().and_then(|s| s.to_str()).ok_or(FAILED)?;
-    let current = format!("{name}.tau-space");
-    let recovery = format!("{current}.recovery-");
-    for entry in fs::read_dir(file.parent().ok_or(FAILED)?).map_err(|_| FAILED)? {
-        let entry = entry.map_err(|_| FAILED)?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if name != current
-            && !name
-                .strip_prefix(&recovery)
-                .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok())
-        {
-            continue;
-        }
-        let dir = entry.path();
+    for dir in snapshot_dirs(Path::new(path))? {
         if owned_snapshot(&dir) {
             if let Ok(meta) = fs::symlink_metadata(dir.join("snapshot.db")) {
                 if meta.is_file() {
@@ -75,6 +71,27 @@ fn size(path: &str) -> Result<u64> {
         }
     }
     Ok(n)
+}
+fn snapshot_dirs(file: &Path) -> Result<Vec<PathBuf>> {
+    let mut dirs = Vec::new();
+    let name = file.file_name().and_then(|s| s.to_str()).ok_or(FAILED)?;
+    let current = format!("{name}.tau-space");
+    let recovery = format!("{current}.recovery-");
+    for entry in fs::read_dir(file.parent().ok_or(FAILED)?).map_err(|_| FAILED)? {
+        let entry = entry.map_err(|_| FAILED)?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name != current
+            && !name.strip_prefix(&recovery).is_some_and(|id| {
+                uuid::Uuid::try_parse(id).is_ok_and(|v| v.to_string().eq_ignore_ascii_case(id))
+            })
+        {
+            continue;
+        }
+        let dir = entry.path();
+        dirs.push(dir);
+    }
+    Ok(dirs)
 }
 fn revision(db: &Connection) -> Result<Option<i64>> {
     sql(db
@@ -89,7 +106,7 @@ fn eligible(db: &Connection) -> Result<bool> {
     Ok(local::safe(db)? && (revision(db)?.is_none() || (super::replica_reference_storage::completed(db)? && super::capture::replica_writes_allowed(db,&["content_history_versions","content_document_states"])?)) &&
  !sql(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name IN ('content_history_versions','schema_meta','replica_capture_state')").and_then(|mut s|s.exists([])))?)
 }
-fn space(db: &Connection) -> Result<(u64, u64, u64)> {
+fn space(db: &Connection) -> Result<(u64, u64)> {
     let bytes = number(db, "page_count")?.saturating_mul(number(db, "page_size")?);
     let dir = PathBuf::from(format!("{}.tau-space", db.path().ok_or(FAILED)?));
     let older = if owned_snapshot(&dir) {
@@ -110,7 +127,7 @@ fn space(db: &Connection) -> Result<(u64, u64, u64)> {
     };
     #[cfg(not(unix))]
     let available = 0u64;
-    Ok((required, available, older))
+    Ok((required, available))
 }
 fn integrity(db: &Connection) -> Result<u64> {
     let status: String = sql(db.query_row("PRAGMA integrity_check", [], |r| r.get(0)))?;
@@ -159,106 +176,120 @@ fn evidence(db: &Connection, control: &AtomicU8) -> Result<Vec<u8>> {
     Ok(hash.finalize().to_vec())
 }
 
-fn snapshot(file: &str, path: &Path) -> Result<()> {
+fn snapshot(file: &str, path: &Path) -> Result<recovery::Stamp> {
     let reader = sql(Connection::open_with_flags(
         file,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     ))?;
     let read = sql(reader.unchecked_transaction())?;
-    let backup = sql(Connection::open(path))?;
+    // 只写本次排他创建的文件，避免另一份副本被当作临时目标。
+    let target = fs::File::create_new(path).map_err(|_| FAILED)?;
+    let initial = recovery::file_stamp(&target)?;
+    check(initial == recovery::stamp(path)?)?;
+    let backup = sql(Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    ))?;
     replica_snapshot::copy_snapshot_pages(&read, &backup)?;
     sql(read.commit())?;
     check(number(&backup, "schema_version")? == number(&reader, "schema_version")?)?;
-    fs::File::open(path)
-        .and_then(|file| file.sync_all())
-        .map_err(|_| FAILED.to_string())
+    drop(backup);
+    target.sync_all().map_err(|_| FAILED)?;
+    let written = recovery::file_stamp(&target)?;
+    check(initial.same_file(&written) && written == recovery::stamp(path)?)?;
+    Ok(written)
 }
-fn cleanup_snapshot(dir: &Path) -> Result<()> {
-    for ext in ["-shm", "-wal", "-journal", ""] {
-        let path = dir.join(format!("snapshot.db{ext}"));
-        if path.try_exists().map_err(|_| FAILED)? {
-            fs::remove_file(path).map_err(|_| FAILED)?;
+fn inspect_snapshot_dir(dir: &Path, sealed: bool) -> Result<Option<u64>> {
+    check(owned_snapshot(dir))?;
+    let mut len = None;
+    for entry in fs::read_dir(dir).map_err(|_| FAILED)? {
+        let entry = entry.map_err(|_| FAILED)?;
+        let meta = fs::symlink_metadata(entry.path()).map_err(|_| FAILED)?;
+        check(meta.is_file())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            check(meta.nlink() == 1)?;
+        }
+        match entry.file_name().to_str() {
+            Some("snapshot.db") => len = Some(meta.len()),
+            Some("owner" | "snapshot.db-shm") => {}
+            Some("snapshot.db-wal" | "snapshot.db-journal") => check(!sealed || meta.len() == 0)?,
+            _ => return Err(FAILED.into()),
         }
     }
-    fs::remove_file(dir.join("owner")).map_err(|_| FAILED)?;
-    fs::remove_dir(dir).map_err(|_| FAILED)?;
-    Ok(())
+    Ok(len)
 }
 
 fn sealed_size(dir: &Path) -> Result<u64> {
-    let mut len = None;
-    for name in [
-        "snapshot.db",
-        "snapshot.db-shm",
-        "snapshot.db-wal",
-        "snapshot.db-journal",
-    ] {
-        match fs::symlink_metadata(dir.join(name)) {
-            Ok(meta) => {
-                check(meta.is_file())?;
-                match name {
-                    "snapshot.db" => len = Some(meta.len()),
-                    "snapshot.db-shm" => {}
-                    _ => check(meta.len() == 0)?,
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    check(meta.nlink() == 1)?;
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && name != "snapshot.db" => {}
-            Err(_) => return Err(FAILED.into()),
-        }
-    }
-    len.ok_or_else(|| FAILED.into())
+    inspect_snapshot_dir(dir, true)?.ok_or_else(|| FAILED.into())
 }
 
-fn same_snapshot(older: &Path, current: &Path) -> Result<bool> {
+fn matching_snapshot(
+    older: &Path,
+    current: &Path,
+    control: &AtomicU8,
+) -> Result<Option<recovery::Stamp>> {
     if sealed_size(older)? != sealed_size(current)? {
-        return Ok(false);
+        return Ok(None);
     }
-    Ok(snapshot_digest(older)? == snapshot_digest(current)?)
+    let old_file = recovery::stamp(&older.join("snapshot.db"))?;
+    let same = snapshot_digest(older, control)? == snapshot_digest(current, control)?;
+    Ok(same.then_some(old_file))
 }
 
-fn snapshot_digest(dir: &Path) -> Result<Vec<u8>> {
+fn snapshot_digest(dir: &Path, control: &AtomicU8) -> Result<Vec<u8>> {
     use std::io::Read;
     let path = dir.join("snapshot.db");
-    let mut file = fs::File::open(path).map_err(|_| FAILED)?;
-    let mut hash = Sha256::new();
+    let mut file = recovery::open_copy(&path)?;
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buffer = vec![0; 256 * 1024];
     loop {
+        check(control.load(Ordering::Acquire) != STOPPED)?;
         let n = file.read(&mut buffer).map_err(|_| FAILED)?;
         if n == 0 {
             break;
         }
         hash.update(&buffer[..n]);
     }
-    Ok(hash.finalize().to_vec())
+    Ok(hash.finish().as_ref().to_vec())
 }
 
 // 不同版本的恢复副本必须保留。只允许 SQLite 在同代、无待合入日志的副本中回收空闲页。
-fn trim_recovery(dir: &Path, source: &Connection, control: &AtomicU8) -> Result<()> {
+fn trim_recovery(
+    dir: &Path,
+    source: &Connection,
+    control: &AtomicU8,
+    verify: impl Fn() -> Result<()>,
+    cancel: Option<Arc<AtomicU8>>,
+) -> Result<()> {
     let path = dir.join("snapshot.db");
+    let original = recovery::stamp(&path)?;
+    sealed_size(dir)?;
     let mut backup = sql(Connection::open_with_flags(
-        path,
+        &path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     ))?;
     sql(backup.busy_timeout(std::time::Duration::ZERO))?;
-    sql(backup.execute_batch("PRAGMA synchronous=FULL"))?;
+    if let Some(flag) = cancel {
+        sql(backup.progress_handler(2000, Some(move || flag.load(Ordering::Acquire) == STOPPED)))?;
+    }
+    sql(backup.execute_batch(
+        "PRAGMA synchronous=FULL;PRAGMA trusted_schema=OFF;PRAGMA cache_size=-2048;",
+    ))?;
     let tx = sql(backup.transaction_with_behavior(TransactionBehavior::Immediate))?;
     if number(&tx, "auto_vacuum")? != 2 || number(&tx, "freelist_count")? == 0 {
         return Ok(());
     }
-    let generation = |db: &Connection| {
-        sql(db.query_row(
-            "SELECT value FROM schema_meta WHERE key='local_generation'",
-            [],
-            |r| r.get::<_, String>(0),
-        ))
-    };
-    let actual = generation(&tx)?;
-    check(!actual.is_empty() && actual == generation(source)?)?;
+    let mode: String = sql(tx.pragma_query_value(None, "journal_mode", |r| r.get(0)))?;
+    check(matches!(
+        mode.as_str(),
+        "wal" | "delete" | "truncate" | "persist"
+    ))?;
+    recovery::same_library(&tx, source)?;
+    recovery::validate_length(&tx, &path)?;
+    check(local::safe(&tx)?)?;
+    verify()?;
     let cookie = number(&tx, "schema_version")?;
     let tables = integrity(&tx)?;
     let before = evidence(&tx, control)?;
@@ -275,6 +306,8 @@ fn trim_recovery(dir: &Path, source: &Connection, control: &AtomicU8) -> Result<
             && evidence(&tx, control)? == before
             && control.load(Ordering::Acquire) != STOPPED,
     )?;
+    verify()?;
+    check(owned_snapshot(dir) && original.same_file(&recovery::stamp(&path)?))?;
     sql(tx.commit())
 }
 
@@ -293,7 +326,7 @@ fn optimize(
     let before = size(file)?;
     let dir = PathBuf::from(format!("{file}.tau-space"));
     let copy = dir.join("snapshot.db");
-    let (required, available, _) = space(db)?;
+    let (required, available) = space(db)?;
     let mode: String = sql(db.pragma_query_value(None, "journal_mode", |r| r.get(0)))?;
     check(
         available >= required
@@ -301,7 +334,7 @@ fn optimize(
             && matches!(mode.as_str(), "wal" | "delete" | "truncate" | "persist"),
     )?;
     sql(db.execute_batch("PRAGMA foreign_keys=ON;PRAGMA synchronous=FULL;"))?;
-    let mut created = false;
+    let mut created = None;
     let mut committed = false;
     let outcome = (|| -> Result<u64> {
         let tx = sql(rusqlite::Transaction::new_unchecked(
@@ -320,7 +353,7 @@ fn optimize(
         }
         let marker = dir.join("owner");
         let previous = if dir.try_exists().map_err(|_| FAILED)? {
-            check(owned_snapshot(&dir))?;
+            inspect_snapshot_dir(&dir, false)?;
             integrity(db)?;
             let older = PathBuf::from(format!(
                 "{file}.tau-space.recovery-{}",
@@ -332,9 +365,10 @@ fn optimize(
             None
         };
         options.create(&dir).map_err(|_| FAILED)?;
-        created = true;
-        fs::write(marker, OWNER).map_err(|_| FAILED)?;
-        snapshot(file, &copy)?;
+        fs::write(&marker, OWNER).map_err(|_| FAILED)?;
+        let owner = recovery::stamp(&marker)?;
+        let verified_copy = snapshot(file, &copy)?;
+        created = Some((owner, verified_copy.clone()));
         let expected = {
             let backup = sql(Connection::open_with_flags(
                 &copy,
@@ -345,10 +379,18 @@ fn optimize(
         };
         // 旧副本仅在与新核验副本逐字节一致、双方没有未合入日志时清理。
         if let Some(previous) = previous {
-            match same_snapshot(&previous, &dir) {
-                Ok(true) => cleanup_snapshot(&previous)?,
-                Ok(false) => {
-                    if trim_recovery(&previous, db, control).is_err() {
+            match matching_snapshot(&previous, &dir, control) {
+                Ok(Some(old_file)) => recovery::remove_duplicate(&previous, || {
+                    verify()?;
+                    sealed_size(&dir)?;
+                    check(
+                        control.load(Ordering::Acquire) != STOPPED
+                            && recovery::stamp(&copy)? == verified_copy
+                            && recovery::stamp(&previous.join("snapshot.db"))? == old_file,
+                    )
+                })?,
+                Ok(None) => {
+                    if trim_recovery(&previous, db, control, &verify, None).is_err() {
                         eprintln!("[space] 未整理旧恢复副本，保留原件");
                     }
                 }
@@ -429,9 +471,14 @@ fn optimize(
         )?;
         Ok(tables)
     })();
-    if created && (outcome.is_ok() || !committed) {
+    if let Some((owner, created_file)) = created.filter(|_| outcome.is_ok() || !committed) {
         check(db.is_autocommit())?;
-        cleanup_snapshot(&dir)?;
+        recovery::remove_duplicate(&dir, || {
+            check(
+                recovery::stamp(&dir.join("owner"))? == owner
+                    && recovery::stamp(&copy)? == created_file,
+            )
+        })?;
     }
     if !committed && control.load(Ordering::Acquire) == STOPPED {
         check(db.is_autocommit())?;
@@ -448,14 +495,14 @@ fn optimize(
     )
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
     database: String,
     token: String,
     run_id: String,
 }
-static RUN: Mutex<Option<(String, Arc<AtomicU8>)>> = Mutex::new(None);
+static RUN: Mutex<Option<(Request, Arc<AtomicU8>)>> = Mutex::new(None);
 struct Run;
 impl Drop for Run {
     fn drop(&mut self) {
@@ -470,12 +517,46 @@ pub fn space_stop(window: tauri::WebviewWindow, request: Request) -> Result<bool
     crate::plugin_transport::window_allowed(&window)?;
     let run = RUN.lock().map_err(|_| FAILED)?;
     Ok(run.as_ref().is_some_and(|(id, control)| {
-        id == &request.run_id
+        id == &request
             && control
                 .compare_exchange(0, STOPPED, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
     }))
 }
+#[tauri::command]
+pub async fn space_recover(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    request: Request,
+) -> Result<&'static str> {
+    crate::plugin_transport::window_allowed(&window)?;
+    let control = Arc::new(AtomicU8::new(0));
+    {
+        let mut run = RUN.lock().map_err(|_| FAILED)?;
+        if run.is_some() || request.run_id.is_empty() {
+            return Ok("deferred");
+        }
+        *run = Some((request.clone(), control.clone()));
+    }
+    let guard = Run;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        let root = crate::setting::resolve_maintenance_root(&app)?;
+        let path = crate::setting::resolve_database_path_at(&root, &request.database)?;
+        let current = || {
+            !replica_snapshot::pages::receiving(&request.database)
+                && !replica_snapshot::pages::planning(&request.database, &request.token)
+                && crate::setting::load_or_init_setting(&app)
+                    .is_ok_and(|s| crate::setting::get_active_database_name(&s) == request.database)
+                && crate::setting::resolve_database_path_at(&root, &request.database).as_ref()
+                    == Ok(&path)
+        };
+        recovery::recover_if_current(&path, &request.token, &control, current)
+    })
+    .await
+    .map_err(|_| FAILED)?
+}
+
 #[tauri::command]
 pub async fn space_inspect(
     app: tauri::AppHandle,
@@ -493,8 +574,8 @@ pub async fn space_inspect(
         let file = db.path().ok_or(FAILED)?;
         let token:Option<String> = sql(db.query_row("SELECT value FROM schema_meta WHERE key='local_generation'", [], |r| r.get(0)).optional())?;
         let last:Option<i64> = sql(db.query_row("SELECT updated_at FROM schema_meta WHERE key=?1",[STAMP],|r|r.get(0)).optional())?;
-        let (required,available,older) = if precheck {space(&db)?}else{(0,0,0)};
-        let reclaimable = if precheck {(number(&db,"page_size")?*number(&db,"freelist_count")?).saturating_add(older)}else{0};
+        let (required,available) = if precheck {space(&db)?}else{(0,0)};
+        let reclaimable = if precheck {number(&db,"page_size")?*number(&db,"freelist_count")?}else{0};
         // 空闲接收租约可由暂停同步释放，真正写入前仍须确认接收租约已全部退出。
         let busy = precheck && (token.as_deref().is_none_or(|generation|
             replica_snapshot::pages::planning(&database, generation))
@@ -518,7 +599,7 @@ pub async fn space_run(
     {
         let mut run = RUN.lock().map_err(|_| FAILED)?;
         check(run.is_none() && !request.run_id.is_empty())?;
-        *run = Some((request.run_id, control.clone()));
+        *run = Some((request.clone(), control.clone()));
     }
     let guard = Run;
     tauri::async_runtime::spawn_blocking(move || {

@@ -5,6 +5,19 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, it } from "vitest";
 import {
+  commonReplicaProgress,
+  inspectArchiveProgress,
+} from "../../../../../packages/database-replication/src/archive-progress";
+import { ReplicaPeers, type ReplicaPeerDevice } from "@tau/database-replication/peers";
+import { ReplicaStore } from "@tau/database-replication/store";
+import {
+  AutomaticReplicaSync,
+  bytesHash,
+  libraryObjectRoot,
+} from "@tau/database-replication/transport";
+import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
+import { ReplicaDriver } from "../../main/modules/database-replication/driver";
+import {
   canonicalJson,
   decodeReplicaPeerRecord,
   encodeReplicaPeerRecord,
@@ -128,6 +141,115 @@ it("压缩后的原事件只能由已验证检查点覆盖前缀续接，不能�
   }
 });
 
+it("归档进度按来源取共同水位，离线端照计，退役端不再阻塞但其已发布输入仍在", async () => {
+  const { watermark, close } = await peerRecovery("node");
+  try {
+    const member = (
+      actor: string,
+      applied: Record<string, string>,
+      extra: Partial<ReplicaPeerWatermark> = {}
+    ): ReplicaPeerDevice => ({
+      actor,
+      name: actor,
+      current: actor === "desktop",
+      state: "active",
+      watermark: { ...watermark(actor), settled: true, applied, ...extra },
+    });
+    const desktop = member("desktop", { desktop: "500", phone: "300", old: "9", rare: "1" });
+    const phone = member("phone", { desktop: "300", phone: "500", old: "8" }, { updatedAt: 1 });
+    const third = member("third", { desktop: "400", phone: "400", old: "9", rare: "1" });
+    const retired: ReplicaPeerDevice = { ...member("old", {}), state: "retired" };
+    const devices = [desktop, phone, third, retired];
+    const result = commonReplicaProgress({ verified: true, devices });
+    expect(result.common).toEqual({ desktop: "300", phone: "300", old: "8", rare: "0" });
+    expect([...result.waiting].sort()).toEqual(["desktop", "phone"]);
+    const advanced = commonReplicaProgress({
+      verified: true,
+      devices: [desktop, third, retired, { ...phone, state: "retired" }],
+    });
+    expect(advanced.common).toEqual({ desktop: "400", phone: "300", old: "9", rare: "1" });
+    expect(commonReplicaProgress({ verified: false, devices })).toMatchObject({
+      common: {},
+      reason: "unverified",
+    });
+    for (const change of [{ settled: false }, { checkpoint: "another" }, { epoch: "elsewhere" }]) {
+      const blocked = commonReplicaProgress({
+        verified: true,
+        devices: [desktop, member("phone", { desktop: "500" }, change)],
+      });
+      expect(blocked.common).toEqual({});
+      expect(blocked.reason).toBe(change.settled === false ? "unsettled" : "scope");
+    }
+  } finally {
+    await close();
+  }
+});
+
+it("归档候选不越过未封口输入，边界穿过同一发布组时退到完整前缀", async () => {
+  const driver = new ReplicaDriver();
+  driver.db.exec(
+    "CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT); CREATE TABLE prepared(id INTEGER PRIMARY KEY)"
+  );
+  const store = await ReplicaStore.open(
+    driver,
+    { source: "archive-progress", epoch: "one", actor: "desktop" },
+    { entries: {}, prepared: { scope: "local" } },
+    undefined,
+    undefined,
+    {},
+    {
+      protocolEpoch: 1,
+      publicationPolicy: db => ({
+        scopes: event => (event.sequence === "1" ? [] : ["body"]),
+        ready: () => !!db.prepare("SELECT 1 FROM prepared").get(),
+      }),
+    }
+  );
+  try {
+    store.write(db => db.exec("INSERT INTO entries(title) VALUES('initial')"));
+    const acknowledge = (through: number) => {
+      const local = store.preparePeerWatermark({
+        schemaRevision: 1,
+        now: through,
+        publishedSequence: store.localSequence(),
+      });
+      store.confirmPeer(bytesHash(local));
+      const record = decodeReplicaPeerRecord(local);
+      if (record.kind !== "watermark") throw new Error("缺少本机日常水位");
+      store.receivePeer(
+        encodeReplicaPeerRecord({
+          ...record,
+          actor: "phone",
+          issuer: "phone",
+          sequence: String(through),
+          applied: { desktop: String(through) },
+        })
+      );
+    };
+    acknowledge(1);
+    store.write(db => db.exec("UPDATE entries SET title='edited'"));
+    expect(await inspectArchiveProgress(store)).toMatchObject({
+      candidate: { desktop: "0" },
+      reason: "unsettled",
+    });
+    store.write(db => db.exec("UPDATE entries SET title='prepared'"));
+    store.write(db => db.exec("INSERT INTO prepared VALUES(1)"));
+    await store.flushPublications();
+    acknowledge(2);
+    const preserved = store.frames();
+    expect(await inspectArchiveProgress(store)).toMatchObject({
+      common: { desktop: "2" },
+      candidate: { desktop: "1" },
+      reason: "publication",
+    });
+    acknowledge(3);
+    expect((await inspectArchiveProgress(store)).candidate).toEqual({ desktop: "3" });
+    expect(store.frames()).toEqual(preserved);
+  } finally {
+    store.close();
+  }
+});
+
 it("水位和不可逆退役记录规范往返，未知字段和自报其他设备水位不能混入", () => {
   const record: ReplicaPeerWatermark = {
     format: "tau-replica-peer",
@@ -171,9 +293,6 @@ it("水位和不可逆退役记录规范往返，未知字段和自报其他设�
 });
 
 it("设备声明同位置重开不产生新版本，显式退役不能被后继active覆盖且离线原包保留", async () => {
-  const { ReplicaDriver } = await import("../../main/modules/database-replication/driver");
-  const { ReplicaStore } = await import("@tau/database-replication/store");
-  const { ReplicaPeers } = await import("@tau/database-replication/peers");
   const left = new ReplicaDriver(),
     right = new ReplicaDriver();
   for (const driver of [left, right])
@@ -197,7 +316,6 @@ it("设备声明同位置重开不产生新版本，显式退役不能被后继a
     expect(peersB.receive(first)).toBe("known");
     const phone = peersB.watermark({ ...input, name: "手机" }, 43);
     expect(peersA.receive(phone)).toBe("known");
-    const { bytesHash } = await import("@tau/database-replication/transport");
     expect(peersA.view().verified).toBe(false);
     peersA.confirm(bytesHash(first));
     peersB.confirm(bytesHash(phone));
@@ -238,9 +356,6 @@ it("设备声明同位置重开不产生新版本，显式退役不能被后继a
 });
 
 it("损坏或分叉设备声明保留原件并撤销安全资格，不阻断独立业务提交", async () => {
-  const { ReplicaDriver } = await import("../../main/modules/database-replication/driver");
-  const { ReplicaStore } = await import("@tau/database-replication/store");
-  const { ReplicaPeers } = await import("@tau/database-replication/peers");
   const driver = new ReplicaDriver();
   driver.db.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT)");
   const store = await ReplicaStore.open(driver, {
@@ -260,7 +375,6 @@ it("损坏或分叉设备声明保留原件并撤销安全资格，不阻断独�
       settled: true,
     };
     const first = peers.watermark(input, 1);
-    const { bytesHash } = await import("@tau/database-replication/transport");
     peers.confirm(bytesHash(first));
     const next = peers.watermark({ ...input, name: "renamed" }, 2);
     peers.confirm(bytesHash(next));
@@ -290,10 +404,464 @@ it("损坏或分叉设备声明保留原件并撤销安全资格，不阻断独�
   }
 });
 
+function peerRemoval(by: ReplicaPeerWatermark, actor: string, sequence: string) {
+  return encodeReplicaPeerRecord({
+    format: by.format,
+    version: by.version,
+    source: by.source,
+    epoch: by.epoch,
+    kind: "retirement",
+    actor,
+    issuer: by.actor,
+    sequence,
+    updatedAt: by.updatedAt + 1,
+  });
+}
+
+async function peerRecovery(
+  backend: "node" | "wasm",
+  hooks?: {
+    beforeGet?: (name: string) => Promise<void>;
+    beforePeerList?: () => void;
+  }
+) {
+  const driver =
+    backend === "node" ? new ReplicaDriver() : (await WasmReplicaRuntime.create()).open();
+  driver.db.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT)");
+  const scope = { source: "peer-recovery", epoch: "epoch", actor: "desktop" };
+  const store = await ReplicaStore.open(
+    driver,
+    scope,
+    {},
+    undefined,
+    undefined,
+    {},
+    { protocolEpoch: 1 }
+  );
+  const objects = new Map<string, Uint8Array>();
+  const get = async (name: string) => {
+    await hooks?.beforeGet?.(name);
+    return objects.get(name)?.slice();
+  };
+  const sync = new AutomaticReplicaSync(
+    store,
+    {
+      get,
+      getListed: backend === "wasm" ? get : undefined,
+      async putImmutable(name, bytes) {
+        if (objects.has(name)) expect(objects.get(name)).toEqual(bytes);
+        objects.set(name, bytes.slice());
+      },
+      async list(prefix) {
+        if (prefix.endsWith("/peers/")) hooks?.beforePeerList?.();
+        return { names: [...objects.keys()].filter(name => name.startsWith(prefix)).sort() };
+      },
+    },
+    1,
+    600000
+  );
+  await sync.start();
+  const root = libraryObjectRoot(scope.source, scope.epoch) + "peers/";
+  const add = (actor: string, bytes: Uint8Array) => {
+    const name = root + bytesHash(Buffer.from(actor)) + "/" + bytesHash(bytes) + ".json";
+    objects.set(name, bytes);
+    return name;
+  };
+  const base = store.peerView().devices.find(device => device.current)?.watermark;
+  if (!base) throw new Error("本机水位缺失");
+  const watermark = (actor: string, sequence = "1", updatedAt = 10): ReplicaPeerWatermark => ({
+    ...base,
+    actor,
+    issuer: actor,
+    sequence,
+    updatedAt,
+  });
+  const inspect = () => sync.maintain(context => context.peers());
+  const cold = async () => {
+    const peers = new ReplicaPeers(driver, scope);
+    await peers.preparePageRecords(
+      async sql => driver.db.prepare(sql).all() as Record<string, unknown>[]
+    );
+    expect(peers.view()).toEqual(new ReplicaPeers(driver, scope).view());
+    return peers.view();
+  };
+  const close = async () => {
+    await sync.stop();
+    store.close();
+  };
+  return { driver, store, sync, objects, add, watermark, inspect, cold, close };
+}
+
+it("并发核验不得用另一轮的成功覆盖已发现的摘要错误", async () => {
+  const blocked = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  let badName: string | undefined;
+  let badRead = false;
+  const { add, objects, inspect, close } = await peerRecovery("node", {
+    async beforeGet(name) {
+      if (name === badName) badRead = true;
+      else if (badRead && name.includes("/peers/")) {
+        badName = undefined;
+        badRead = false;
+        blocked.resolve();
+        await resume.promise;
+      }
+    },
+  });
+  try {
+    const original = Buffer.from('{"kind":');
+    const path = add("desktop", original);
+    badName = path;
+    objects.set(path, original.slice(0, -1));
+    const first = inspect();
+    await Promise.race([
+      blocked.promise,
+      first.then(() => {
+        throw new Error("首次核验未抵达暂停点");
+      }),
+    ]);
+    objects.set(path, original);
+    expect((await inspect()).verified).toBe(true);
+    resume.resolve();
+    expect((await first).verified).toBe(false);
+  } finally {
+    resume.resolve();
+    await close();
+  }
+});
+
+it("重列远端目录期间本机收到迟到分叉，即使目录未变也不能交付旧核验", async () => {
+  let inject: (() => void) | undefined;
+  const { store, watermark, add, inspect, cold, close } = await peerRecovery("node", {
+    beforePeerList: () => inject?.(),
+  });
+  try {
+    const phone = watermark("phone");
+    add("phone", encodeReplicaPeerRecord(phone));
+    add("phone", Buffer.from('{"kind":'));
+    expect((await inspect()).verified).toBe(true);
+    const fork = encodeReplicaPeerRecord({ ...phone, updatedAt: 12 });
+    let scans = 0;
+    inject = () => {
+      if (++scans === 2) store.receivePeer(fork);
+    };
+    expect((await inspect()).verified).toBe(false);
+    expect((await cold()).devices.find(device => device.actor === "phone")?.state).toBe(
+      "unconfirmed"
+    );
+    expect(store.knownPeerRecords([bytesHash(fork)])).toMatchObject([
+      { actor: "phone", status: "known" },
+    ]);
+  } finally {
+    await close();
+  }
+});
+
+it.each(["签发者", "目标"] as const)(
+  "退役%s的旧序分叉被本机投影损坏掩盖时不得通过核验",
+  async role => {
+    const { driver, add, watermark, inspect, close } = await peerRecovery("node");
+    try {
+      const tablet = watermark("tablet");
+      const actor = role === "签发者" ? "tablet" : "phone";
+      add("tablet", encodeReplicaPeerRecord(tablet));
+      add("phone", encodeReplicaPeerRecord(watermark("phone")));
+      const fork = encodeReplicaPeerRecord(watermark(actor, "1", 12));
+      add(actor, fork);
+      add(actor, encodeReplicaPeerRecord(watermark(actor, "3")));
+      add("phone", peerRemoval(tablet, "phone", "4"));
+      expect((await inspect()).verified).toBe(role === "目标");
+      const digest = bytesHash(fork);
+      driver.db.prepare("UPDATE replica_peer_records SET sequence=2 WHERE digest=?").run(digest);
+      const verified = await inspect().then(
+        view => view.verified,
+        error => {
+          if (!String(error).includes("REPLICA_PEER_INVALID")) throw error;
+          return false;
+        }
+      );
+      expect(verified).toBe(false);
+
+      expect(
+        driver.db
+          .prepare("SELECT hex(payload) FROM replica_peer_records WHERE digest=?")
+          .pluck()
+          .get(digest)
+      ).toBe(Buffer.from(fork).toString("hex").toUpperCase());
+    } finally {
+      await close();
+    }
+  }
+);
+
+it.each(["退役错放到其他设备", "本机设备文件名非法"] as const)(
+  "%s时暂停业务和水位发布，保留离线原件",
+  async fault => {
+    const { store, driver, sync, add, watermark, objects, inspect, close } =
+      await peerRecovery("node");
+    try {
+      const phone = watermark("phone");
+      add("phone", encodeReplicaPeerRecord(phone));
+      const retirement = peerRemoval(phone, "desktop", "2");
+      if (fault === "退役错放到其他设备") add("phone", retirement);
+      else {
+        const path = add("desktop", retirement);
+        objects.delete(path);
+        objects.set(path.slice(0, path.lastIndexOf("/") + 1) + "broken.json", retirement);
+      }
+      expect((await inspect()).verified).toBe(false);
+      await sync.flush();
+      const before = [...objects.keys()].filter(name => name.includes("/peers/"));
+      const sequence = driver.db.prepare("SELECT sequence FROM replica_peer_counter").pluck().get();
+      store.write(db => db.exec("INSERT INTO entries(title)VALUES('offline')"));
+      const offline = store.frames();
+      await sync.flush();
+      expect([...objects.keys()].filter(name => name.includes("/events/"))).toEqual([]);
+      expect([...objects.keys()].filter(name => name.includes("/peers/"))).toEqual(before);
+      expect(driver.db.prepare("SELECT sequence FROM replica_peer_counter").pluck().get()).toBe(
+        sequence
+      );
+      expect(store.frames()).toEqual(offline);
+    } finally {
+      await close();
+    }
+  }
+);
+
+for (const backend of ["node", "wasm"] as const) {
+  it(`${backend} 能证明无关的原件在首次接收、已知摘要命中和移走后均不替代或否决本库设备`, async () => {
+    const { store, driver, objects, add, watermark, inspect, cold, close } =
+      await peerRecovery(backend);
+    try {
+      const phone = watermark("phone");
+      const valid = encodeReplicaPeerRecord(phone);
+      const name = add("phone", valid);
+      objects.set(name, valid.slice(0, -1));
+      expect((await inspect()).verified).toBe(false);
+      expect(store.knownPeerRecords([bytesHash(valid)])).toEqual([]);
+      objects.set(name, valid);
+      expect((await inspect()).verified).toBe(true);
+      const malformed = Buffer.from('{"kind":');
+      const foreignEpoch = encodeReplicaPeerRecord({ ...phone, epoch: "other" });
+      const isolated = [
+        malformed,
+        foreignEpoch,
+        encodeReplicaPeerRecord({ ...phone, source: "other" }),
+      ];
+      const names = isolated.map(bytes => add("phone", bytes));
+      const before = driver.db.prepare("SELECT * FROM replica_peer_counter").all();
+      for (const pass of ["new", "known", "removed"]) {
+        if (pass === "removed") for (const path of names) objects.delete(path);
+        const view = await inspect();
+        expect(view.verified, pass).toBe(true);
+        expect(view.devices.find(device => device.actor === "phone")?.watermark).toEqual(phone);
+        expect((await cold()).verified).toBe(true);
+        expect(driver.db.prepare("SELECT * FROM replica_peer_counter").all()).toEqual(before);
+        for (const bytes of isolated) {
+          expect(
+            driver.db
+              .prepare(
+                "SELECT status,hex(payload) AS payload FROM replica_peer_records WHERE digest=?"
+              )
+              .get(bytesHash(bytes))
+          ).toEqual({
+            status: "invalid",
+            payload: Buffer.from(bytes).toString("hex").toUpperCase(),
+          });
+          expect(store.peerRecords().map(bytesHash)).not.toContain(bytesHash(bytes));
+        }
+      }
+      expect(names.filter(path => objects.has(path))).toEqual([]);
+      const unknown = add("unknown", malformed);
+      expect((await inspect()).verified).toBe(false);
+      objects.delete(unknown);
+      expect((await inspect()).verified).toBe(true);
+      const misplaced = add("desktop", foreignEpoch);
+      expect((await inspect()).verified).toBe(false);
+      objects.delete(misplaced);
+      expect((await inspect()).verified).toBe(true);
+    } finally {
+      await close();
+    }
+  });
+
+  it(`${backend} 存量未识别的本机水位只在匹配路径回读后恢复，提交失败不提前更新投影和序号`, async () => {
+    const { driver, store, objects, add, watermark, inspect, cold, close } =
+      await peerRecovery(backend);
+    try {
+      const record = watermark("desktop", "17");
+      const bytes = encodeReplicaPeerRecord(record);
+      const digest = bytesHash(bytes);
+      const { db } = driver;
+      db.prepare(
+        "INSERT INTO replica_peer_records(digest,payload,status,published) VALUES(?,?,'invalid',1)"
+      ).run(digest, Buffer.from(bytes));
+      const original = () => [
+        db.prepare("SELECT * FROM replica_peer_records WHERE digest=?").get(digest),
+        db.prepare("SELECT * FROM replica_peer_counter").get(),
+      ];
+      const before = original();
+      expect((await inspect()).verified).toBe(false);
+      const wrong = add("phone", bytes);
+      expect((await inspect()).verified).toBe(false);
+      expect(original()).toEqual(before);
+      objects.delete(wrong);
+      add("desktop", bytes);
+      db.exec(
+        "CREATE TEMP TRIGGER fail_counter BEFORE UPDATE ON main.replica_peer_counter BEGIN SELECT RAISE(ABORT,'counter unavailable'); END"
+      );
+      await expect(inspect()).rejects.toThrow("counter unavailable");
+      expect(original()).toEqual(before);
+      expect((await cold()).verified).toBe(false);
+      db.exec("DROP TRIGGER fail_counter");
+      expect((await inspect()).verified).toBe(true);
+      expect((await cold()).devices.find(device => device.current)?.watermark).toEqual(record);
+      expect(store.knownPeerRecords([digest])).toMatchObject([
+        { actor: "desktop", status: "known", published: 1n },
+      ]);
+      expect(db.prepare("SELECT sequence FROM replica_peer_counter").pluck().get()).toBe(17n);
+      expect((await inspect()).verified).toBe(true);
+      const next = store.preparePeerWatermark({
+        schemaRevision: 1,
+        deviceName: "new name",
+        now: 25,
+      });
+      expect(decodeReplicaPeerRecord(next).sequence).toBe("18");
+    } finally {
+      await close();
+    }
+  });
+
+  it(`${backend} 存量本机退役缺远端原件时先暂停发布，核对路径后继续停推且保留离线队列`, async () => {
+    const { driver, store, objects, add, watermark, inspect, sync, close } =
+      await peerRecovery(backend);
+    try {
+      const phone = watermark("phone");
+      add("phone", encodeReplicaPeerRecord(phone));
+      const retirement = peerRemoval(phone, "desktop", "2");
+      driver.db
+        .prepare(
+          "INSERT INTO replica_peer_records(digest,payload,status,published) VALUES(?,?,'invalid',1)"
+        )
+        .run(bytesHash(retirement), Buffer.from(retirement));
+      expect((await inspect()).verified).toBe(false);
+      const issue = () =>
+        store.preparePeerWatermark({ schemaRevision: 1, deviceName: "renamed", now: 12 });
+      expect(issue).toThrow("REPLICA_PEER_INVALID");
+      expect(() => store.retirePeer("phone")).toThrow("REPLICA_PEER_INVALID");
+      store.write(db => db.exec("INSERT INTO entries(title)VALUES('offline')"));
+      const pending = () => [
+        driver.db.prepare("SELECT * FROM replica_events").all(),
+        driver.db.prepare("SELECT * FROM replica_outbox").all(),
+      ];
+      const before = pending();
+      await sync.flush();
+      expect([...objects.keys()].filter(name => name.includes("/events/"))).toEqual([]);
+      expect(pending()).toEqual(before);
+      add("desktop", retirement);
+      await expect(inspect()).rejects.toThrow("REPLICA_DEVICE_RETIRED");
+      expect(issue).toThrow("REPLICA_DEVICE_RETIRED");
+      expect(store.peerView().devices.find(device => device.current)?.state).toBe("retired");
+      expect(pending()).toEqual(before);
+    } finally {
+      await close();
+    }
+  });
+
+  it.each(["未知字段", "UTF-8 BOM"] as const)(
+    `${backend} 含%s的声明移走后仍保留维护限制，不得转发为规范原件`,
+    async kind => {
+      const { store, objects, add, watermark, inspect, cold, close } = await peerRecovery(backend);
+      try {
+        const phone = watermark("phone");
+        add("phone", encodeReplicaPeerRecord(phone));
+        const next = watermark("phone", "2");
+        const canonical = encodeReplicaPeerRecord(next);
+        const unknown =
+          kind === "未知字段"
+            ? Buffer.from(canonicalJson({ ...next, future: true }))
+            : Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), canonical]);
+        const name = add("phone", unknown);
+        expect((await inspect()).verified).toBe(false);
+        objects.delete(name);
+        expect((await inspect()).verified).toBe(false);
+        const view = await cold();
+        expect(view.verified).toBe(false);
+        expect(view.devices.find(device => device.actor === "phone")?.watermark).toEqual(phone);
+        expect(store.knownPeerRecords([bytesHash(unknown)])).toMatchObject([{ status: "invalid" }]);
+        expect(store.knownPeerRecords([bytesHash(canonical)])).toEqual([]);
+        expect([...objects.values()].map(bytesHash)).not.toContain(bytesHash(canonical));
+        expect(objects.has(name)).toBe(false);
+      } finally {
+        await close();
+      }
+    }
+  );
+
+  it(`${backend} 退役只解除该设备自身的旧序水位分叉，第三方需独立退役且重试不重复签发`, async () => {
+    const { driver, store, sync, objects, add, watermark, inspect, cold, close } =
+      await peerRecovery(backend);
+    try {
+      const phone = watermark("phone");
+      const originals = [
+        encodeReplicaPeerRecord(phone),
+        encodeReplicaPeerRecord(watermark("phone", "3")),
+        encodeReplicaPeerRecord(watermark("tablet")),
+        peerRemoval(phone, "tablet", "2"),
+      ];
+      for (const bytes of originals) add(decodeReplicaPeerRecord(bytes).actor, bytes);
+      const state = (actor: string) =>
+        store.peerView().devices.find(device => device.actor === actor)?.state;
+      expect((await inspect()).verified).toBe(true);
+      expect(state("tablet")).toBe("retired");
+      const fork = encodeReplicaPeerRecord({ ...phone, updatedAt: 12 });
+      if (backend === "node") {
+        add("phone", fork);
+        expect((await inspect()).verified).toBe(false);
+      }
+      await sync.retireDevice("phone");
+      const forkName = add("phone", fork);
+      expect((await inspect()).verified).toBe(false);
+      expect(state("phone")).toBe("retired");
+      expect(state("tablet")).toBe("unconfirmed");
+      expect(await cold()).toEqual(store.peerView());
+      const independent = store.retirePeer("tablet");
+      expect(decodeReplicaPeerRecord(independent)).toMatchObject({
+        actor: "tablet",
+        issuer: "desktop",
+      });
+      expect(store.peerView().verified).toBe(false);
+      await sync.retireDevice("tablet");
+      const digest = bytesHash(fork);
+      driver.db.prepare("UPDATE replica_peer_records SET published=0 WHERE digest=?").run(digest);
+      expect((await cold()).verified).toBe(false);
+      expect((await inspect()).verified).toBe(true);
+      expect(store.knownPeerRecords([digest])).toMatchObject([{ published: 1n }]);
+      expect(state("tablet")).toBe("retired");
+      expect(store.retirePeer("tablet")).toEqual(independent);
+      expect(await cold()).toEqual(store.peerView());
+      objects.set(forkName, fork.slice(0, -1));
+      expect((await inspect()).verified).toBe(false);
+      objects.set(forkName, fork);
+      expect((await inspect()).verified).toBe(true);
+      for (const bytes of [...originals, fork, independent])
+        expect(
+          driver.db
+            .prepare("SELECT hex(payload) FROM replica_peer_records WHERE digest=?")
+            .pluck()
+            .get(bytesHash(bytes))
+        ).toEqual(Buffer.from(bytes).toString("hex").toUpperCase());
+      // 同序混合了移除，独立退役不再能证明整个冲突都只是自身水位。
+      add("phone", encodeReplicaPeerRecord(watermark("phone", "2")));
+      expect((await inspect()).verified).toBe(false);
+      expect((await cold()).verified).toBe(false);
+    } finally {
+      await close();
+    }
+  });
+}
+
 it("正式自动传输发布设备水位，稳定重开0 PUT，退役来源的离线修改禁止推送并完整留存", async () => {
-  const { ReplicaDriver } = await import("../../main/modules/database-replication/driver");
-  const { ReplicaStore } = await import("@tau/database-replication/store");
-  const { AutomaticReplicaSync } = await import("@tau/database-replication/transport");
   const objects = new Map<string, Uint8Array>(),
     puts: string[] = [];
   const transfers: string[] = [];
@@ -414,7 +982,7 @@ it("正式自动传输发布设备水位，稳定重开0 PUT，退役来源的�
       .find(record => record.kind === "watermark" && record.actor === "phone");
     if (!watermark) throw new Error("手机水位原件缺失");
     b.receivePeer(encodeReplicaPeerRecord({ ...watermark, updatedAt: watermark.updatedAt + 1 }));
-    expect(b.peerView().devices.find(device => device.current)?.state).toBe("unconfirmed");
+    expect(b.peerView().devices.find(device => device.current)?.state).toBe("retired");
     puts.length = 0;
     syncB = new AutomaticReplicaSync(b, provider, 1, 600000);
     await expect(syncB.start()).rejects.toThrow("REPLICA_DEVICE_RETIRED");
@@ -448,6 +1016,52 @@ it("正式自动传输发布设备水位，稳定重开0 PUT，退役来源的�
   } finally {
     await syncA.stop();
     await syncB.stop();
+    a.close();
+    b.close();
+  }
+});
+
+it("同一逻辑时钟的并发输入只确认了其中一端时，不能按设备名切开这一层", async () => {
+  const left = new ReplicaDriver(),
+    right = new ReplicaDriver();
+  const scope = { source: "archive-clock", epoch: "one", actor: "a" };
+  for (const driver of [left, right])
+    driver.db.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT)");
+  const options = { protocolEpoch: 1 };
+  const a = await ReplicaStore.open(left, scope, {}, undefined, undefined, {}, options);
+  const b = await ReplicaStore.open(
+    right,
+    { ...scope, actor: "b" },
+    {},
+    a.checkpoint(),
+    undefined,
+    {},
+    options
+  );
+  try {
+    a.write(db => db.exec("INSERT INTO entries(title) VALUES('A')"));
+    b.write(db => db.exec("INSERT INTO entries(title) VALUES('B')"));
+    await a.receive(b.frames()[0]);
+    a.reconcile();
+    const local = a.preparePeerWatermark({ schemaRevision: 1, now: 1, publishedSequence: "1" });
+    a.confirmPeer(bytesHash(local));
+    const record = decodeReplicaPeerRecord(local);
+    if (record.kind !== "watermark") throw new Error("缺本机已发布水位");
+    a.receivePeer(encodeReplicaPeerRecord({ ...record, actor: "b", issuer: "b" }));
+    a.receivePeer(
+      encodeReplicaPeerRecord({
+        ...record,
+        actor: "lagging",
+        issuer: "lagging",
+        applied: { a: "1" },
+      })
+    );
+    expect(await inspectArchiveProgress(a)).toMatchObject({
+      common: { a: "1", b: "0" },
+      candidate: { a: "0", b: "0" },
+      reason: "ordering",
+    });
+  } finally {
     a.close();
     b.close();
   }

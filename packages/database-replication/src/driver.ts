@@ -124,6 +124,7 @@ export interface ReplicaImageEvidence {
   admissionReads?: unknown;
 }
 export interface ReplicaDriverRuntime {
+  readonly auditPageBytes?: number;
   readonly database: Database.Database;
   readonly copyFactTable?: (mirror: Database.Database, name: string) => void;
   readonly verifiedImage?: (
@@ -155,6 +156,9 @@ export class ReplicaDriver {
   ) => "schema-changed" | "external-commit" | "connection-changes";
   readonly db: Database.Database;
   mode = 1;
+  get auditPageBytes() {
+    return this.runtime.auditPageBytes;
+  }
   constructor(private readonly runtime: ReplicaDriverRuntime) {
     this.db = runtime.database;
     this.db.defaultSafeIntegers();

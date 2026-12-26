@@ -723,8 +723,8 @@ export class ContentSessionRuntime implements LocalContentSharingAccess {
    * 冷缓存从未参与关库写回，留着会在下次打开时拿旧库内容覆盖新库。
    * 调用前 close-database 已把内存会话写回旧库，旧库也已复制进 backup/。
    */
-  releaseLibrary(name: string): void {
-    return releaseLibrary(this, name);
+  releaseLibrary(name: string, mode?: "rejoin"): void {
+    return releaseLibrary(this, name, mode);
   }
 
   private flushPendingContent() {

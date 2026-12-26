@@ -11,7 +11,7 @@ import type { ReplicaDiagnosticEvent } from "@tau/database-replication/diagnosti
 import type {
   ReplicaBatchPlan,
   ReplicaIncrementalPlan,
-  ReplicaIsolatedAppend,
+  ReplicaIsolatedReplay,
   ReplicaIncrementalPlanner,
   ReplicaPlanningInput,
   ReplicaQueuedPlan,
@@ -32,7 +32,7 @@ export interface PlanningReader {
 type PlanningResult =
   | ReplicaQueuedPlan
   | ReplicaIncrementalPlan
-  | ReplicaIsolatedAppend
+  | ReplicaIsolatedReplay
   | ReplicaBatchPlan
   | PublicationPlan
   | ReturnType<ReplicaStore["planPeerHorizon"]>
@@ -233,7 +233,12 @@ export function desktopIncrementalPlanner(
     },
     async plan(source, mirror, input) {
       const result = await dispatch(source, mirror, input);
-      if (result && !("prepared" in result) && !("appendRevision" in result))
+      if (
+        result &&
+        !("prepared" in result) &&
+        !("appendRevision" in result) &&
+        !("windowRevision" in result)
+      )
         throw new Error("REPLICA_PLAN_INVALID");
       return result;
     },

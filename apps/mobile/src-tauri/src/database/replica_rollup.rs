@@ -221,8 +221,11 @@ fn verify_readable(
         return Err(invalid());
     }
     let value: Value = serde_json::from_str(&witness.manifest).map_err(|_| invalid())?;
-    let epoch = value["protocolEpoch"].as_u64().ok_or_else(invalid)?;
     let current = version["protocolEpoch"].as_u64().ok_or_else(invalid)?;
+    if value["format"] == "tau-replica-archive" {
+        return verify_archive(db, witness, configuration, current, &value);
+    }
+    let epoch = value["protocolEpoch"].as_u64().ok_or_else(invalid)?;
     if epoch != current
         && !(version["compatibleReadEpochs"]
             .as_array()
@@ -251,6 +254,98 @@ fn verify_for_epoch(
     if saved_hash != witness.id || saved != witness.manifest.as_bytes() {
         return Err(invalid());
     }
+    if db
+        .prepare("SELECT 1 FROM replica_rollup_frames LIMIT 1")
+        .map_err(|_| invalid())?
+        .exists([])
+        .map_err(|_| invalid())?
+    {
+        return Err(invalid());
+    }
+    verify_material(
+        db,
+        configuration,
+        &material,
+        &profiles,
+        material["original"].clone(),
+        None,
+    )
+}
+
+fn verify_archive(
+    db: &Connection,
+    witness: &RollupWitness,
+    configuration: &CaptureConfiguration,
+    epoch: u64,
+    value: &Value,
+) -> Result<(), String> {
+    let task = &value["task"];
+    let header = &value["header"];
+    let pages = &value["pages"];
+    let cut = counter(&value["clock"])?;
+    if !super::replica_reference_storage::archived(db)? {
+        return Err(invalid());
+    }
+    if witness.manifest.len() > 256 * 1024
+        || !hash(&witness.id)
+        || format!("{:x}", Sha256::digest(witness.manifest.as_bytes())) != witness.id
+        || super::replica_json::canonical_hash(value)? != witness.id
+        || value["version"] != 1
+        || epoch != 1
+        || task["protocolEpoch"] != epoch
+        || task["source"] != configuration.source_id
+        || task["epoch"] != configuration.epoch
+        || task["profile"] != configuration.profile_hash
+        || !task["target"].as_str().is_some_and(hash)
+        || task["checkpoint"] != header["original"]["id"]
+        || header["source"] != task["source"]
+        || header["epoch"] != task["epoch"]
+        || header["protocolEpoch"] != epoch
+        || header["schemaRevision"] != task["schemaRevision"]
+        || header["original"] != header["current"]
+        || header["original"]["source"] != configuration.source_id
+        || header["original"]["epoch"] != configuration.epoch
+        || header["original"]["profile"] != configuration.profile_hash
+        || header["profiles"].as_array().and_then(|v| v.last()) != Some(&task["profile"])
+        || cut == 0
+        || cut > counter(&header["clock"])?
+    {
+        return Err(invalid());
+    }
+    let frames: u64 = pages["frames"]["count"].as_u64().ok_or_else(invalid)?;
+    let count: u64 = db
+        .query_row("SELECT count(*) FROM replica_rollup_frames", [], |row| {
+            row.get(0)
+        })
+        .map_err(|_| invalid())?;
+    if count>frames || (count==0)!=(frames==0) || db.query_row("SELECT EXISTS(SELECT 1 FROM replica_rollup_state) OR EXISTS(SELECT 1 FROM replica_rollup_frames WHERE manifest_hash<>unhex(?1) OR length(encoding_hash)<>32)",[&witness.id],|row|row.get::<_,bool>(0)).map_err(|_|invalid())? {
+      return Err(invalid());
+    }
+    super::replica_field_objects::verify_archive(
+        db,
+        pages["fields"]["count"].as_u64().ok_or_else(invalid)?,
+    )?;
+    let profiles = known_profiles(db, header, epoch)?;
+    let mut original = header["original"].clone();
+    original["archive"] = serde_json::json!({"root":witness.id,"target":task["target"],"clock":value["clock"],"covered":task["candidate"]});
+    verify_material(
+        db,
+        configuration,
+        header,
+        &profiles,
+        original,
+        Some((cut, &task["candidate"])),
+    )
+}
+
+fn verify_material(
+    db: &Connection,
+    configuration: &CaptureConfiguration,
+    material: &Value,
+    profiles: &BTreeSet<String>,
+    original: Value,
+    archive: Option<(i64, &Value)>,
+) -> Result<(), String> {
     let (checkpoint, clock, sequence, actor): (Vec<u8>, i64, i64, String) = db
         .query_row(
             "SELECT checkpoint,lamport,next_sequence,actor_id FROM replica_state WHERE id='main'",
@@ -258,7 +353,7 @@ fn verify_for_epoch(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .map_err(|_| invalid())?;
-    if serde_json::from_slice::<Value>(&checkpoint).map_err(|_| invalid())? != material["original"]
+    if serde_json::from_slice::<Value>(&checkpoint).map_err(|_| invalid())? != original
         || clock != counter(&material["clock"])?
         || actor != configuration.actor
     {
@@ -307,6 +402,17 @@ fn verify_for_epoch(
     let mut query = db.prepare(&format!("SELECT e.actor,e.sequence,e.lamport,e.id,e.payload,e.equivocated,{settled} FROM replica_events e LEFT JOIN replica_applications a ON a.event_id=e.id ORDER BY e.actor,e.sequence")).map_err(|_|invalid())?;
     let mut rows = query.query([]).map_err(|_| invalid())?;
     let mut actual = BTreeMap::<String, i64>::new();
+    let mut floor = 0;
+    if let Some((cut, candidate)) = archive {
+        floor = cut;
+        for (actor, sequence) in candidate.as_object().ok_or_else(invalid)? {
+            let sequence = counter(sequence)?;
+            if sequence > 0 && actor == &configuration.actor {
+                return Err(invalid());
+            }
+            actual.insert(actor.clone(), sequence);
+        }
+    }
     while let Some(row) = rows.next().map_err(|_| invalid())? {
         let actor: String = row.get(0).map_err(|_| invalid())?;
         let sequence: i64 = row.get(1).map_err(|_| invalid())?;
@@ -332,7 +438,7 @@ fn verify_for_epoch(
             || event["epoch"] != configuration.epoch
             || counter(&event["sequence"])? != sequence
             || counter(&event["clock"])? != lamport
-            || lamport <= 0
+            || lamport <= floor
             || lamport > clock
             || !profiles.contains(event["profile"].as_str().ok_or_else(invalid)?)
         {

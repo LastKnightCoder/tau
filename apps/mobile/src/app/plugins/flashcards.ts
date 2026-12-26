@@ -16,10 +16,14 @@ import {
   type PluginFlashcardReference,
 } from "@tau/plugins";
 import { assertContentNodes } from "@tau/plugins/content-input";
-import type { FlashcardsAdapter } from "@tau/plugins/host";
+import { createFlashcardReviewAdapter, type FlashcardsAdapter } from "@tau/plugins/host";
 import type { MobileDataAdapter } from "./data";
 import type { Navigator } from "../../router/navigatorTypes";
-import type { Flashcard, FlashcardDeck } from "../../features/flashcard/types";
+import type {
+  Flashcard,
+  FlashcardDeck,
+  FlashcardUndoReviewPayload,
+} from "../../features/flashcard/types";
 import { mobileImportFromMarkdown, mobileMarkdown } from "../../services/editorMarkdown";
 import {
   mergeFlashcardDataPreservingSrs,
@@ -285,6 +289,15 @@ export function createMobileFlashcards(
     return drafts.map(draft => ({ ...draft, references: source }));
   };
   const adapter: FlashcardsAdapter = {
+    ...createFlashcardReviewAdapter<FlashcardUndoReviewPayload>({
+      cards: (context, query) => call(context, "listCards", query),
+      schedule: context => call(context, "reviewSchedule"),
+      candidates: (context, now) => call(context, "reviewCandidates", now),
+      submit: (context, input) => call(context, "submitReview", input),
+      undo: (context, receipt, expectedRevision) =>
+        call(context, "undoReview", { ...receipt, expectedRevision }),
+      changed,
+    }),
     async listDecks(context) {
       return (await call<FlashcardDeck[]>(context, "listDecks")).map(
         ({ id, name, description, emoji }) => ({ id, name, description, emoji })

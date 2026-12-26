@@ -813,9 +813,8 @@ export function SearchPalette() {
 
   useEffect(() => {
     const onKeydown = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
-      const key = e.key.toLowerCase();
-      if ((e.ctrlKey || e.metaKey) && (key === "k" || key === "p")) {
+      if (e.isComposing || e.defaultPrevented || e.shiftKey || e.altKey) return;
+      if (e.ctrlKey !== e.metaKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         togglePalette();
       }

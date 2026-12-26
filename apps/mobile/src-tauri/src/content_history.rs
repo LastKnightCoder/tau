@@ -171,18 +171,28 @@ pub(crate) fn verify_resources(
     Ok(())
 }
 
+// 同源副本曾经共用两段历史键；重新配对后只读写新代次，保留其他副本的原件。
+pub(crate) fn archive_scope(generation: &str) -> Option<&str> {
+    generation.starts_with("rejoin-").then_some(generation)
+}
+
+pub(crate) fn archive_key(source: &str, document: &str, generation: &str) -> String {
+    match archive_scope(generation) {
+        Some(generation) => json!([source, document, generation]).to_string(),
+        None => json!([source, document]).to_string(),
+    }
+}
+
 fn archive_id(metadata: &Value) -> Option<String> {
     if metadata["mode"] != "local" {
         return None;
     }
     let source = &metadata["source"];
-    Some(
-        json!([
-            source["librarySourceId"].as_str()?,
-            source["contentDocumentId"].as_str()?
-        ])
-        .to_string(),
-    )
+    Some(archive_key(
+        source["librarySourceId"].as_str()?,
+        source["contentDocumentId"].as_str()?,
+        source["generation"].as_str().unwrap_or_default(),
+    ))
 }
 
 pub fn prepare(connection: &Connection) -> rusqlite::Result<()> {

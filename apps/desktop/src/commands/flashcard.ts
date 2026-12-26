@@ -1,3 +1,4 @@
+import type { PluginFlashcardQuery } from "@tau/plugins";
 import { prepareQuestionText } from "@/services/question-input";
 import { bindDatabaseCommands, currentCommandScope } from "@/services/command-context";
 import { invoke } from "@/electron";
@@ -62,6 +63,12 @@ export function listFlashcards(params?: {
   summaryOnly?: boolean;
 }): Promise<Flashcard[]> {
   return invoke("flashcard:list-cards", params ?? {});
+}
+
+export function listPluginFlashcards(
+  query: PluginFlashcardQuery & { cardIds?: number[] }
+): Promise<Flashcard[]> {
+  return invoke("flashcard:plugin-cards", query);
 }
 
 export function getFlashcardsByIds(

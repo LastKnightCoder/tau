@@ -134,6 +134,13 @@ export function replicaDatabaseProfile(
   return connections.get(database)?.store?.profile ?? Reflect.get(database, profileKey);
 }
 
+export function suspendReplacedDatabase(database: Database.Database) {
+  const connection = connectionFor(database);
+  connection.failure = new Error(
+    "REPLICA_CONNECTION_OPENING: 新资料库正在完成登记，请稍后重试写入"
+  );
+}
+
 export function releaseReplicaDatabase(database: Database.Database) {
   const connection = connectionFor(database);
   connection.store = undefined;

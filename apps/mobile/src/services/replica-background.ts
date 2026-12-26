@@ -170,6 +170,15 @@ export async function pauseForSpaceOptimization(context: ContentWriteContext) {
     if (current?.host?.status.phase === "error") throw Error("SPACE_RESUME_FAILED");
   };
 }
+export async function mobileArchivePairing(context: ContentWriteContext) {
+  assertContentWriteContext(context);
+  const current = owner;
+  if (!current || !ownsContext(current, context) || current.lease?.closed) return;
+  const archive = await current.host?.archivePairing();
+  assertContentWriteContext(context);
+  if (current !== owner || current.lease?.closed) throw new Error("DATABASE_REPLACED");
+  return archive;
+}
 export async function refreshMobileReplicaLocalStatus(context: ContentWriteContext): Promise<void> {
   assertContentWriteContext(context);
   const current = owner;
@@ -234,8 +243,9 @@ export async function rejoinMobileReplicaDevice(
     check();
     if (owner !== current || current.lease?.closed) throw new Error("DATABASE_REPLACED");
   };
-  await current.host.rejoin(pairing, validate);
+  const prepared = await current.host.rejoin(pairing, validate);
   validate();
+  return prepared;
 }
 export async function retireMobileReplicaDevice(context: ContentWriteContext, actor: string) {
   assertContentWriteContext(context);

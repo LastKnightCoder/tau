@@ -1,4 +1,8 @@
-import { describeReplicaHttpError } from "@tau/database-replication/activity";
+import {
+  describeReplicaCollectionWait,
+  describeReplicaHttpError,
+  type ReplicaCollectionProgress,
+} from "@tau/database-replication/activity";
 import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
 import type { ReplicaDiagnosticSummary } from "@tau/database-replication/diagnostics";
 import { openFeedbackWindow } from "@/commands/feedback";
@@ -17,8 +21,6 @@ import { QrCodeSvg } from "@tau/shared/qr-code";
 import { useState } from "react";
 import {
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
   CloudOff,
   Copy,
   Laptop,
@@ -105,7 +107,7 @@ export function AutomaticSyncSection({
   onRetire?: (actor: string) => void;
   onRejoin?: (pairing: string) => Promise<unknown>;
   onOverwrite?: () => void;
-  onCollection?: (request: ReplicaCollectionRequest) => void;
+  onCollection?: (request: Extract<ReplicaCollectionRequest, { action: "cancel" }>) => void;
 }) {
   const { t, locale } = useSyncI18n();
   const [copying, setCopying] = useState(false);
@@ -117,7 +119,6 @@ export function AutomaticSyncSection({
   const [localPairing, setLocalPairing] = useState("");
   const [pairingError, setPairingError] = useState("");
   const [showQr, setShowQr] = useState(true);
-  const [maintenanceExpanded, setMaintenanceExpanded] = useState(false);
 
   const registration = status?.registration;
   const canAddDevice = Boolean(
@@ -163,14 +164,8 @@ export function AutomaticSyncSection({
       value: status?.runtime.historyCollection,
     },
   ];
-  const hasCollections = collections.some(item => Boolean(item.value));
-  const collecting = collections.some(({ value }) =>
+  const activeCollections = collections.filter(({ value }) =>
     value?.plans.some(plan => plan.phase === "waiting" || plan.phase === "quarantine")
-  );
-  const hasVisiblePlans = collections.some(({ value }) =>
-    value?.plans.some(
-      plan => plan.phase === "waiting" || plan.phase === "quarantine" || plan.phase === "dry-run"
-    )
   );
   const collectionDisabled = busy || loading || !ready || !registration?.enabled;
 
@@ -471,6 +466,27 @@ export function AutomaticSyncSection({
           : t("automatic.triggerInterval", { minutes: intervalMin });
 
   const orderedDevices = deviceName && !devices[0]?.current ? [undefined, ...devices] : devices;
+  const collectionDetails = (plan: ReplicaCollectionProgress) => {
+    const detail = describeReplicaCollectionWait(plan, status?.runtime, locale, t);
+    if (!detail) return null;
+    return (
+      <details className="text-tau-sm text-ink-2 min-w-0 basis-full">
+        <summary className="cursor-pointer">{t("automatic.collection.details")}</summary>
+        <p className="mt-1 [overflow-wrap:anywhere]">{detail}</p>
+        {status?.runtime.peers?.issue && onSyncNow && registration.phase === "active" && (
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={RefreshCw}
+            disabled={collectionDisabled || syncingNow}
+            onClick={() => void onSyncNow()}
+          >
+            {t("automatic.syncNow")}
+          </Button>
+        )}
+      </details>
+    );
+  };
 
   const heroIcon = (() => {
     if (presentation.healthMode === "error")
@@ -955,136 +971,64 @@ export function AutomaticSyncSection({
         </SettingsGroup>
       )}
 
-      {/* 5. 云端空间维护与诊断（常态克制折叠，诊断工具安静收纳于此） */}
-      {((hasCollections && onCollection) || onDiagnostics) && (
-        <SettingsGroup
-          title={
-            <span className="inline-flex items-center gap-1.5">
-              <span>{t("maintenance.title")}</span>
-              {hasCollections && <SyncHelpPopover topic="cloudGc" />}
-            </span>
-          }
-          action={
-            hasCollections &&
-            onCollection &&
-            !hasVisiblePlans && (
+      {status?.runtime.deleteForbidden && (
+        <p role="status" className="text-tau-sm text-ink-1 px-3 py-2.5">
+          {t("automatic.collection.deleteForbidden")}
+        </p>
+      )}
+      {activeCollections.map(({ target, prefix, value }) => (
+        <SettingsGroup key={target} title={t(`${prefix}.title`)}>
+          {value?.plans.map(plan =>
+            plan.phase === "waiting" || plan.phase === "quarantine" ? (
+              <div
+                key={plan.id}
+                className={`flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 ${ROW_DIVIDER}`}
+              >
+                <p role="status" className="text-tau-sm text-ink-2">
+                  {t(`${prefix}.${plan.phase}`, {
+                    count: "objects" in plan ? plan.objects : plan.entries,
+                    size:
+                      "declaredBytes" in plan ? formatSyncFileSize(plan.declaredBytes, locale) : "",
+                  })}
+                </p>
+                {onCollection && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={collectionDisabled}
+                    onClick={() => onCollection({ action: "cancel", id: plan.id, target })}
+                  >
+                    {t("automatic.collection.cancel")}
+                  </Button>
+                )}
+                {collectionDetails(plan)}
+              </div>
+            ) : null
+          )}
+        </SettingsGroup>
+      ))}
+
+      {onDiagnostics && (
+        <SettingsGroup title={t("automatic.diagnosticsGroup")}>
+          <div className={`space-y-2.5 px-3 py-2.5 ${ROW_DIVIDER}`}>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {feedbackActions}
               <Button
                 size="sm"
                 variant="ghost"
-                icon={maintenanceExpanded ? ChevronDown : ChevronRight}
-                onClick={() => setMaintenanceExpanded(value => !value)}
+                loading={diagLoading}
+                disabled={loading || busy}
+                onClick={() => void handleToggleDiagPreview()}
               >
-                {maintenanceExpanded ? t("maintenance.hide") : t("maintenance.check")}
+                {diagPreview !== null ? t("automatic.hideDiag") : t("automatic.previewDiag")}
               </Button>
-            )
-          }
-        >
-          {status?.runtime.deleteForbidden && (
-            <p role="status" className="text-tau-sm text-ink-1 px-3 py-2.5">
-              {t("automatic.collection.deleteForbidden")}
-            </p>
-          )}
-          {hasCollections &&
-            onCollection &&
-            (!hasVisiblePlans && !maintenanceExpanded ? (
-              <p className="text-tau-meta text-ink-2 px-3 py-2.5">{t("maintenance.idleSummary")}</p>
-            ) : (
-              collections.map(
-                ({ target, prefix, value: collection }) =>
-                  collection && (
-                    <div key={target} className={`space-y-2.5 px-3 py-3 ${ROW_DIVIDER}`}>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="text-tau-body text-ink-1 font-medium">
-                            {t(`${prefix}.title`)}
-                          </div>
-                          <p className="text-tau-sm text-ink-3 mt-0.5">
-                            {t(`${prefix}.description`)}
-                          </p>
-                        </div>
-                        {collection.canPlan && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            disabled={collectionDisabled || collecting}
-                            onClick={() => onCollection({ action: "dry-run", target })}
-                          >
-                            {t(`${prefix}.inspect`)}
-                          </Button>
-                        )}
-                      </div>
-                      {collection.plans.length > 0 && (
-                        <ul className="space-y-2">
-                          {[...collection.plans].reverse().map(plan => (
-                            <li
-                              key={plan.id}
-                              className="border-line-2 flex flex-wrap items-center justify-between gap-2 rounded-[10px] border px-3 py-2"
-                            >
-                              <p role="status" className="text-tau-meta text-ink-1">
-                                {t(`${prefix}.${plan.phase}`, {
-                                  count: "objects" in plan ? plan.objects : plan.entries,
-                                  size:
-                                    "declaredBytes" in plan
-                                      ? formatSyncFileSize(plan.declaredBytes, locale)
-                                      : "",
-                                })}
-                              </p>
-                              <div className="flex items-center gap-2">
-                                {plan.phase === "dry-run" && collection.canExecute && (
-                                  <Button
-                                    size="sm"
-                                    variant="primary"
-                                    disabled={collectionDisabled || collecting}
-                                    onClick={() =>
-                                      onCollection({ action: "execute", id: plan.id, target })
-                                    }
-                                  >
-                                    {t(`${prefix}.execute`)}
-                                  </Button>
-                                )}
-                                {(plan.phase === "waiting" || plan.phase === "quarantine") && (
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    className="text-danger hover:bg-danger-soft"
-                                    disabled={collectionDisabled}
-                                    onClick={() =>
-                                      onCollection({ action: "cancel", id: plan.id, target })
-                                    }
-                                  >
-                                    {t("automatic.collection.cancel")}
-                                  </Button>
-                                )}
-                              </div>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  )
-              )
-            ))}
-          {onDiagnostics && (
-            <div className={`space-y-2.5 px-3 py-2.5 ${ROW_DIVIDER}`}>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {feedbackActions}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  loading={diagLoading}
-                  disabled={loading || busy}
-                  onClick={() => void handleToggleDiagPreview()}
-                >
-                  {diagPreview !== null ? t("automatic.hideDiag") : t("automatic.previewDiag")}
-                </Button>
-              </div>
-              {diagPreview !== null && (
-                <pre className="border-line-1 bg-surface text-ink-1 font-tau-mono text-tau-micro max-h-[220px] overflow-auto rounded-[10px] border p-3 leading-relaxed">
-                  {diagPreview}
-                </pre>
-              )}
             </div>
-          )}
+            {diagPreview !== null && (
+              <pre className="border-line-1 bg-surface text-ink-1 font-tau-mono text-tau-micro max-h-[220px] overflow-auto rounded-[10px] border p-3 leading-relaxed">
+                {diagPreview}
+              </pre>
+            )}
+          </div>
         </SettingsGroup>
       )}
 

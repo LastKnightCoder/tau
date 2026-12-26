@@ -184,10 +184,10 @@ window.runMobileCandidateBrowser = async (
     }
     assert(closed, "finished candidate still holds its native connection lease");
   };
-  const id = `candidate-${fixture.name}`;
+  const id = fixture.retired ? "rejoin-candidate" : `candidate-${fixture.name}`;
   const base = {
     id,
-    name: "paired.db",
+    name: fixture.retired ? `rejoin-${id}.db` : "paired.db",
     enrollment: {
       initialization: "join" as const,
       providerId: "candidate.storage",
@@ -270,7 +270,7 @@ window.runMobileCandidateBrowser = async (
   };
   let failed: string | undefined;
   let requested: MobileCandidateResult["requested"];
-  if (!fixture.resume && fixture.name !== "clean") {
+  if (!fixture.resume && fixture.name !== "clean" && !fixture.retired) {
     try {
       await installMobileReplicaLibrary({
         ...options,
@@ -309,9 +309,11 @@ window.runMobileCandidateBrowser = async (
       await native({ action: "reopen" });
     }
   }
+  const rejoin = fixture.retired ? { provider, retired: fixture.retired } : undefined;
   const result = await installMobileReplicaLibrary({
     ...options,
     checkpointProvider,
+    rejoin,
     signal: controller.signal,
   });
   assert(result.registration.phase === "active", "installed candidate was not confirmed");
@@ -325,7 +327,7 @@ window.runMobileCandidateBrowser = async (
   await native({ action: "backup", name: fixture.resume ? "after-resume" : "after-install" });
   const reads = checkpointReads;
   await native({ action: "reopen" });
-  const repeated = await installMobileReplicaLibrary({ ...options, checkpointProvider });
+  const repeated = await installMobileReplicaLibrary({ ...options, checkpointProvider, rejoin });
   await assertReleased();
   assert(checkpointReads === reads, "ready candidate downloaded the original baseline again");
   assert(

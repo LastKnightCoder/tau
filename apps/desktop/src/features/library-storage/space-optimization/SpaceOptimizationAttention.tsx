@@ -1,7 +1,6 @@
 import { Info } from "lucide-react";
 import { Button, Spinner } from "@tau/ui";
 import {
-  dismissSpaceOptimizationBanner,
   expandSpaceOptimizationDialog,
   isOptimizationBusy,
   openSpaceOptimizationPrecheck,
@@ -84,40 +83,25 @@ export function SpaceOptimizationReadOnlyStrip() {
   );
 }
 
-/** 本地数据库设置页顶部恢复/待处理横幅（覆盖异常中断恢复与完成但同步未恢复）。 */
+/** 手动优化后同步尚未恢复时，在数据库设置页显示操作入口。 */
 export function LocalDatabaseOptimizationBanner({ databaseName }: { databaseName: string }) {
   const { t } = useDesktopSpaceOptimizationI18n();
   const state = useSpaceOptimization(databaseName);
-  const ex = state.phase === "exception" ? state.exception : null;
+  if (state.exception?.reason !== "sync-pending") return null;
 
-  if (!ex || ex.bannerDismissed) return null;
-  if (ex.reason !== "interrupted" && ex.reason !== "sync-pending") return null;
-
-  const isInterrupted = ex.reason === "interrupted";
   return (
     <Banner
       tone="warn"
       className="mb-4"
       actions={
-        <>
-          <Button size="sm" onClick={() => expandSpaceOptimizationDialog(databaseName)}>
-            {t("action.viewDetail")}
-          </Button>
-          {isInterrupted && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => dismissSpaceOptimizationBanner(databaseName)}
-            >
-              {t("action.gotIt")}
-            </Button>
-          )}
-        </>
+        <Button size="sm" onClick={() => expandSpaceOptimizationDialog(databaseName)}>
+          {t("action.viewDetail")}
+        </Button>
       }
     >
-      <b>{t(isInterrupted ? "ex.interrupted.title" : "ex.sync-pending.title")}</b>
+      <b>{t("ex.sync-pending.title")}</b>
       <br />
-      {t(isInterrupted ? "ex.interrupted.bannerBody" : "ex.sync-pending.bannerBody")}
+      {t("ex.sync-pending.bannerBody")}
     </Banner>
   );
 }
@@ -125,7 +109,7 @@ export function LocalDatabaseOptimizationBanner({ databaseName }: { databaseName
 /** 融入「当前数据库」分组底部的低负担空间优化行（运行中收起后就地展示阶段进度条）。 */
 export function LocalDatabaseOptimizationRow({ databaseName }: { databaseName: string }) {
   const { t, locale } = useDesktopSpaceOptimizationI18n();
-  const state = useSpaceOptimization(databaseName);
+  const state = useSpaceOptimization(databaseName, true);
   const busy = isOptimizationBusy(state);
 
   if (busy && state.running) {

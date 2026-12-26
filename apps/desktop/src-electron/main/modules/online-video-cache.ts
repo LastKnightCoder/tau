@@ -33,6 +33,7 @@ import {
   isHttpVideoUrl,
   onlineVideoStreamService,
   type StreamRefreshFn,
+  type OpenVideoStreamOptions,
 } from "../services/online-video-stream";
 import { fetchMediaStream } from "../services/online-video-stream-request";
 import { isHlsVideoUrl } from "../services/online-video-hls";
@@ -345,7 +346,13 @@ async function resolvePlayback(
   signal?: AbortSignal,
   refresh?: string,
   audioOnly = false
-): Promise<VideoPlaybackSource & { manualOnly?: boolean; upstreamProxy?: string }> {
+): Promise<
+  VideoPlaybackSource & {
+    manualOnly?: boolean;
+    upstreamProxy?: string;
+    originalKind?: VideoPlaybackSource["kind"];
+  }
+> {
   const options: VideoPlaybackOptions = {
     dashCodecs: target.playback?.dashCodecs ?? [],
     failed: target.playback?.failed,
@@ -362,6 +369,7 @@ async function resolvePlayback(
       ...source,
       kind: "stream",
       canDownload: source.canDownload ?? true,
+      originalKind: source.kind,
       manualOnly: source.canDownload === undefined,
     };
   if (source.kind === "extract") {
@@ -375,13 +383,18 @@ async function resolvePlayback(
         signal ?? new AbortController().signal,
         audioOnly
       );
-      if (resolved) return { ...resolved, upstreamProxy: proxy };
+      if (resolved) return { ...resolved, upstreamProxy: proxy, originalKind: source.kind };
     } catch {
       signal?.throwIfAborted();
     }
   }
   if (audioOnly && (source.kind === "dash" || source.kind === "split"))
-    return { kind: "stream", stream: source.audio, mimeType: "audio/mp4" };
+    return {
+      kind: "stream",
+      originalKind: source.kind,
+      stream: source.audio,
+      mimeType: "audio/mp4",
+    };
   return source;
 }
 
@@ -434,22 +447,77 @@ function rememberTemporaryMedia(localPath: string, owner?: WebContents): OnlineV
   return { localPath, mediaKind: "audio", temporary: true, temporaryId };
 }
 
+function audioFailureReason(stderr: string) {
+  if (/does not contain any stream|matches no streams/i.test(stderr)) return "no-audio";
+  if (/HTTP error|Server returned [45]\d\d/i.test(stderr)) return "http";
+  if (/timed out/i.test(stderr)) return "timeout";
+  if (/Invalid data found/i.test(stderr)) return "invalid-data";
+  if (/Error while decoding|Decoder .*not found/i.test(stderr)) return "decode";
+  if (/No space left on device/i.test(stderr)) return "disk-full";
+  return "unknown";
+}
+
 async function extractAudioFromStream(
-  streamUrl: string,
-  signal?: AbortSignal,
-  onPercent?: (percent: number) => void,
-  hls = false
-): Promise<string> {
+  source: OpenVideoStreamOptions,
+  options: { signal?: AbortSignal; onProgress?: (progress: Progress) => void },
+  originalKind?: VideoPlaybackSource["kind"]
+): Promise<OnlineVideoMediaResult> {
+  const { signal } = options;
   const outputPath = path.join(os.tmpdir(), `tau-stream-audio-${randomUUID()}.mp3`);
+  const report = options.onProgress ? throttle(options.onProgress) : undefined;
+  const statuses = new Set<number>();
+  const opened = onlineVideoStreamService.openStream({
+    ...source,
+    onUpstreamStatus: status => statuses.add(status),
+  });
+  let reason = "unknown";
   try {
-    await MediaUtil.extractAudioForTranscription(streamUrl, outputPath, onPercent, signal, { hls });
+    await MediaUtil.extractAudioForTranscription(
+      opened.url,
+      outputPath,
+      percent => report?.({ stage: "downloading", code: "video.downloading", percent }),
+      signal,
+      {
+        hls: opened.mode === "hls",
+        onFailureStderr: stderr => {
+          reason = audioFailureReason(stderr);
+        },
+      }
+    );
     signal?.throwIfAborted();
-    return outputPath;
+    return rememberTemporaryMedia(outputPath, source.owner ?? undefined);
   } catch (error) {
     await fs.rm(outputPath, { force: true }).catch(() => undefined);
     if (signal?.aborted) throw error;
-    log.warn("[online-video-stream] 音频提取失败");
-    throw new VideoHostFailure("playback");
+    // 子域名、媒体参数和 FFmpeg 原文都可能包含凭据，只记录可识别的类别。
+    const hostname = new URL(source.stream.url).hostname;
+    const domain = [
+      "bilivideo.com",
+      "bilivideo.cn",
+      "bilibili.com",
+      "quark.cn",
+      "googlevideo.com",
+    ].find(value => hostname === value || hostname.endsWith("." + value));
+    const mime = source.mimeType?.split(";")[0].trim().toLowerCase();
+    const exit =
+      error instanceof Error && /^ffmpeg exited with code (-?\d{1,10})\b/.exec(error.message);
+    log.warn("[online-video-stream] 音频提取失败", {
+      source: source.providerId ? "plugin" : "remote",
+      providerId: source.providerId,
+      sourceKind: originalKind ?? source.kind,
+      streamKind: source.kind,
+      domain: domain ?? "other",
+      mimeType:
+        mime && /^(audio|video)\/(mp4|mpeg|webm|ogg|aac|flac|wav|mp2t)$/.test(mime)
+          ? mime
+          : "unknown",
+      upstreamStatuses: [...statuses],
+      ffmpegExitCode: exit ? Number(exit[1]) : undefined,
+      reason,
+    });
+    throw new VideoHostFailure("audioExtraction");
+  } finally {
+    onlineVideoStreamService.close(opened.sessionId);
   }
 }
 
@@ -644,28 +712,20 @@ export async function ensureOnlineVideoMedia(
   const source = await resolvePlayback(target, options.signal, undefined, true);
   if (source.kind === "stream" || source.kind === "hls") {
     if (!isHttpVideoUrl(source.stream.url)) throw new VideoHostFailure("playback");
-    const opened = onlineVideoStreamService.openStream({
-      owner: options.owner ?? null,
-      providerId: target.providerId,
-      proxy: source.upstreamProxy,
-      kind: source.kind,
-      stream: source.stream,
-      ...(source.kind === "stream" && source.mimeType ? { mimeType: source.mimeType } : {}),
-      ...(source.expiresAt !== undefined ? { expiresAt: source.expiresAt } : {}),
-      refresh: createStreamRefresh(target, source, true),
-    });
-    const report = options.onProgress ? throttle(options.onProgress) : undefined;
-    try {
-      const localPath = await extractAudioFromStream(
-        opened.url,
-        options.signal,
-        percent => report?.({ stage: "downloading", code: "video.downloading", percent }),
-        opened.mode === "hls"
-      );
-      return rememberTemporaryMedia(localPath, options.owner);
-    } finally {
-      onlineVideoStreamService.close(opened.sessionId);
-    }
+    return extractAudioFromStream(
+      {
+        owner: options.owner ?? null,
+        providerId: target.providerId,
+        proxy: source.upstreamProxy,
+        kind: source.kind,
+        stream: source.stream,
+        ...(source.kind === "stream" && source.mimeType ? { mimeType: source.mimeType } : {}),
+        ...(source.expiresAt !== undefined ? { expiresAt: source.expiresAt } : {}),
+        refresh: createStreamRefresh(target, source, true),
+      },
+      options,
+      source.originalKind
+    );
   }
   throw new VideoHostFailure("playback");
 }
@@ -692,23 +752,14 @@ export async function extractRemoteVideoAudio(
   } = {}
 ): Promise<OnlineVideoMediaResult> {
   if (!isHttpVideoUrl(url)) throw new VideoHostFailure("playback");
-  const opened = onlineVideoStreamService.openStream({
-    owner: options.owner ?? null,
-    kind: isHlsVideoUrl(url) ? "hls" : "stream",
-    stream: { url },
-  });
-  const report = options.onProgress ? throttle(options.onProgress) : undefined;
-  try {
-    const localPath = await extractAudioFromStream(
-      opened.url,
-      options.signal,
-      percent => report?.({ stage: "downloading", code: "video.downloading", percent }),
-      opened.mode === "hls"
-    );
-    return rememberTemporaryMedia(localPath, options.owner);
-  } finally {
-    onlineVideoStreamService.close(opened.sessionId);
-  }
+  return extractAudioFromStream(
+    {
+      owner: options.owner ?? null,
+      kind: isHlsVideoUrl(url) ? "hls" : "stream",
+      stream: { url },
+    },
+    options
+  );
 }
 
 export interface OnlineVideoCacheEntry extends CacheEntry {

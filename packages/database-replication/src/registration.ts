@@ -4,7 +4,7 @@ import {
   replicaActorReplacementKey,
   type ReplicaActorReplacement,
 } from "./actor-replacement";
-import { encodeUtf8 } from "./bytes";
+import { Buffer, encodeUtf8 } from "./bytes";
 import { createHash, randomUUID } from "./crypto";
 import { ReplicaDiagnostics, replicaDiagnosticId } from "./diagnostics";
 import { readReplicaSyncConfiguration, type ReplicaSyncConfiguration } from "./schedule";
@@ -14,7 +14,13 @@ export interface ReplicaRegistrationScope {
   readonly sourceId: string;
   readonly generation: string;
 }
+export interface ReplicaArchivePin {
+  readonly target: string;
+  readonly root: string;
+  readonly checkpoint: string;
+}
 export interface ReplicaSchemaBinding {
+  readonly archive?: ReplicaArchivePin;
   readonly dataScope?: ReplicaDataScope;
   readonly schemaHistory?: string;
 }
@@ -58,7 +64,9 @@ export function readReplicaPairing(value: string): ReplicaPairing {
       typeof data !== "object" ||
       Array.isArray(data) ||
       keys.some(key => !Object.hasOwn(data, key)) ||
-      Object.keys(data).some(key => ![...keys, "dataScope", "schemaHistory"].includes(key)) ||
+      Object.keys(data).some(
+        key => ![...keys, "dataScope", "schemaHistory", "archive"].includes(key)
+      ) ||
       data.format !== "tau-replica-pairing" ||
       data.version !== 1 ||
       !identifier(data.sourceId) ||
@@ -93,7 +101,7 @@ export function replicaPairing(
   registration: ReplicaRegistration,
   current: Pick<
     ReplicaPairing,
-    "profileHash" | "schemaRevision" | "dataScope" | "schemaHistory"
+    "profileHash" | "schemaRevision" | "dataScope" | "schemaHistory" | "archive"
   > = registration
 ): string {
   if (registration.phase !== "active")
@@ -108,6 +116,7 @@ export function replicaPairing(
         profileHash: current.profileHash,
         schemaRevision: current.schemaRevision,
         ...(current.dataScope ? { dataScope: current.dataScope } : {}),
+        ...(current.archive ? { archive: current.archive } : {}),
         ...(current.schemaHistory ? { schemaHistory: current.schemaHistory } : {}),
       })
     )
@@ -137,6 +146,18 @@ function validSchemaBinding(
   value: ReplicaSchemaBinding & { schemaRevision: number; profileHash: string }
 ): boolean {
   try {
+    if (value.archive !== undefined) {
+      const pin = value.archive;
+      if (
+        !pin ||
+        Object.keys(pin).length !== 3 ||
+        !identifier(pin.checkpoint) ||
+        ![pin.target, pin.root].every(
+          hash => typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash)
+        )
+      )
+        return false;
+    }
     if (value.dataScope === undefined) return value.schemaHistory === undefined;
     const scope = readObject(value.dataScope);
     return (
@@ -158,11 +179,41 @@ function validSchemaBinding(
 function sameSchemaBinding(left: ReplicaSchemaBinding, right: ReplicaSchemaBinding): boolean {
   return (
     canonicalJson(left.dataScope ?? null) === canonicalJson(right.dataScope ?? null) &&
-    left.schemaHistory === right.schemaHistory
+    left.schemaHistory === right.schemaHistory &&
+    canonicalJson(left.archive ?? null) === canonicalJson(right.archive ?? null)
   );
 }
 const migration = () =>
   new Error("REPLICA_REGISTRATION_MIGRATION_REQUIRED: 登记身份或结构不匹配，原登记和队列保留");
+
+/** 同一设备可能并发开多个会话。只使用安全存储确认过的值，损坏时保留原件。 */
+export function createReplicaDeviceCredential(port: ReplicaRegistrationPort) {
+  const valid = (value: unknown): value is string =>
+    typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+  return async (target: string, actor: string): Promise<string> => {
+    if (!valid(target) || !identifier(actor) || actor.includes("#"))
+      throw new Error("REPLICA_SCOPE_INVALID");
+    const key = createHash("sha256")
+      .update(canonicalJson(["tau-replica-device-credential", 1, target, actor]))
+      .digest("hex");
+    try {
+      let value = await port.read(key);
+      if (value === undefined) {
+        const candidate = Buffer.from(
+          globalThis.crypto.getRandomValues(new Uint8Array(32))
+        ).toString("hex");
+        const applied = await port.compare(key, undefined, candidate);
+        value = await port.read(key);
+        if (typeof applied !== "boolean" || (applied && value !== candidate))
+          throw new Error("安全存储写入核验失败");
+      }
+      if (valid(value)) return value;
+    } catch {
+      // 原生错误可能包含调用参数，只向同步宿主返回固定错误码。
+    }
+    throw new Error("REPLICA_DEVICE_CREDENTIAL_UNAVAILABLE");
+  };
+}
 
 export function replicaRegistrationKey(scope: ReplicaRegistrationScope): string {
   if (!identifier(scope.sourceId) || !identifier(scope.generation)) throw migration();
@@ -209,7 +260,9 @@ export function readReplicaRegistration(
       typeof data !== "object" ||
       Array.isArray(data) ||
       fields.some(key => !Object.hasOwn(data, key)) ||
-      Object.keys(data).some(key => ![...fields, "dataScope", "schemaHistory"].includes(key)) ||
+      Object.keys(data).some(
+        key => ![...fields, "dataScope", "schemaHistory", "archive"].includes(key)
+      ) ||
       data.format !== "tau-replica-registration" ||
       data.version !== 1 ||
       ![
@@ -376,6 +429,7 @@ export class ReplicaRegistrations {
       readonly providerId: string;
       readonly initialization: "create" | "join";
       readonly epoch?: string;
+      readonly archive?: ReplicaArchivePin;
       readonly dataScope?: ReplicaDataScope;
       readonly schemaHistory?: string;
     }
@@ -422,6 +476,7 @@ export class ReplicaRegistrations {
             profileHash: library.profileHash,
             schemaRevision: library.schemaRevision,
             ...(input.dataScope ? { dataScope: input.dataScope } : {}),
+            ...(input.archive ? { archive: input.archive } : {}),
             ...(input.schemaHistory ? { schemaHistory: input.schemaHistory } : {}),
             providerId: input.providerId,
             initialization: input.initialization,
@@ -566,9 +621,48 @@ export class ReplicaRegistrations {
     }
     throw new Error("REPLICA_REGISTRATION_CONFLICT: 重新加入意图同时变化，原材料保留");
   }
-  async completeActorReplacement(
+  // 原生安装端持有旧库租约，确认候选从未发布并移走目录后才能复用这个登记槽。
+  async discardRejoinCandidate(
+    scope: ReplicaRegistrationScope,
+    previous: ReplicaRegistration
+  ): Promise<void> {
+    if (
+      scope.generation !== "rejoin-" + replicaRegistrationKey(previous) ||
+      scope.sourceId !== previous.sourceId
+    )
+      throw migration();
+    await this.assertScope(scope);
+    const owner = await this.read(previous);
+    if (
+      !owner ||
+      owner.actor !== previous.actor ||
+      owner.epoch !== previous.epoch ||
+      owner.providerId !== previous.providerId ||
+      owner.intentId !== previous.intentId
+    )
+      throw migration();
+    const key = replicaRegistrationKey(scope);
+    const raw = await this.port.read(key);
+    if (raw === undefined || raw === exitedRegistration(scope)) return;
+    const candidate = readReplicaRegistration(raw, scope);
+    if (
+      candidate.initialization !== "join" ||
+      candidate.epoch !== previous.epoch ||
+      candidate.providerId !== previous.providerId ||
+      !(await this.port.compare(key, raw, exitedRegistration(scope)))
+    )
+      throw migration();
+  }
+  async alignPendingActor(intent: ReplicaActorReplacement, installedActor: string) {
+    return this.recordActor(intent, installedActor, false);
+  }
+  async completeActorReplacement(intent: ReplicaActorReplacement, installedActor: string) {
+    return this.recordActor(intent, installedActor, true);
+  }
+  private async recordActor(
     intent: ReplicaActorReplacement,
-    installedActor: string
+    installedActor: string,
+    complete: boolean
   ): Promise<ReplicaRegistration> {
     if (installedActor !== intent.actor) throw migration();
     const key = replicaRegistrationKey(intent),
@@ -607,6 +701,7 @@ export class ReplicaRegistrations {
       )
         continue;
       if (
+        !complete ||
         saved.phase === "complete" ||
         (await this.port.compare(
           intentKey,

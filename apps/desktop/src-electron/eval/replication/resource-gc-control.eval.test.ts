@@ -27,6 +27,7 @@ import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { auditMainReplicationCatalog } from "@tau/db-schema/main-replication";
 import {
   canonicalJson,
+  encodeReplicaPeerRecord,
   resourceValueReference,
   type TablePolicy,
 } from "@tau/db-schema/replication";
@@ -268,6 +269,32 @@ for (const platform of ["node", "wasm"] as const)
           `${libraryObjectRoot(library.source, library.epoch)}resources/chunks/${manifest.chunks[0]!.sha256}.bin`
       );
       for (let i = 0; i < names.length; i++) await actual.putImmutable(names[i]!, originals[i]!);
+      const stale = await channels[0].begin(context(0), "dry-run", [names[0]]);
+      for (const peer of [0, 1, 0]) await run(peer);
+      expect(channels[0].status.find(item => item.id === stale.id)?.phase).toBe("dry-run");
+      // 已确认的退役依据变化，即使活动成员没变，旧试算也不能再执行。
+      const removeOfflineActor = (actor: string) => {
+        const base = stores[0].peerView().devices.find(device => device.current)?.watermark;
+        if (!base) throw new Error("本机水位缺失");
+        const bytes = encodeReplicaPeerRecord({ ...base, actor, issuer: actor });
+        for (const store of stores) store.receivePeer(bytes);
+        const removal = stores[0].retirePeer(actor);
+        for (const store of stores) {
+          store.receivePeer(removal);
+          expect(store.peerView().verified).toBe(true);
+          expect(
+            store
+              .peerView()
+              .devices.filter(device => device.state === "active")
+              .map(device => device.actor)
+          ).toEqual(stale.value.actors);
+        }
+      };
+      removeOfflineActor("former");
+      await expect(channels[0].execute(context(0), stale.id)).rejects.toThrow(
+        "REPLICA_RESOURCE_GC_WAITING"
+      );
+      expect(await actual.get(names[0])).toEqual(originals[0]);
       const before = stores.map(store => store.driver.db.serialize());
       const dry = await channels[0]!.begin(context(0), "dry-run", [names[0]!]);
       await expect(channels[0]!.execute(context(0), dry.id)).rejects.toThrow(
@@ -325,6 +352,39 @@ for (const platform of ["node", "wasm"] as const)
         firstName = firstLifecycle.object(manifests[0]!.chunks[0]!.sha256);
       expect(await actual.get(firstName)).toEqual(originals[0]);
       await transfer();
+      const held = await channels[0].begin(context(0), "execute", [names[1]]);
+      for (const peer of [0, 1, 0, 0, 1, 0, 1]) await run(peer);
+      expect(stores.every(store => store.resourceCollectionHeld())).toBe(true);
+      removeOfflineActor("another");
+      for (const peer of [0, 1, 0, 1]) await run(peer);
+      expect(deletions).toEqual([]);
+      expect(await actual.get(names[1])).toEqual(originals[1]);
+      expect(channels[0].status.find(item => item.id === held.id)?.phase).toBe("aborted");
+      expect(stores.every(store => !store.resourceCollectionHeld())).toBe(true);
+      const issuer = channels[0];
+      const finalRound = await issuer.begin(context(0), "execute", [names[1]]);
+      for (const peer of [0, 1, 0, 0, 1, 0, 1]) await run(peer);
+      const current = context(0);
+      let cancelledAtConfirmation = false;
+      await issuer.run({
+        ...current,
+        async peers() {
+          const view = await current.peers();
+          if (
+            issuer.status.some(item => item.id === finalRound.id && item.phase === "quarantine")
+          ) {
+            await issuer.cancel(finalRound.id, current.check);
+            cancelledAtConfirmation = true;
+          }
+          return view;
+        },
+      });
+      expect(cancelledAtConfirmation).toBe(true);
+      expect(deletions).toEqual([]);
+      for (const peer of [0, 1, 0, 1]) await run(peer);
+      expect(await actual.get(names[1])).toEqual(originals[1]);
+      expect(issuer.status.find(item => item.id === finalRound.id)?.phase).toBe("aborted");
+      expect(stores.every(store => !store.resourceCollectionHeld())).toBe(true);
       const manual = await channels[0]!.begin(context(0), "execute", [names[1]!]);
       await run(0);
       await run(1);

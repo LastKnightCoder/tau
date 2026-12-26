@@ -43,7 +43,14 @@ export async function openUpgradeFixture(
         : await prepareLocalSchema(
             db,
             registration,
-            registration.profileHash,
+            typeof materialized === "string" &&
+              db
+                .prepare(
+                  "SELECT 1 FROM replica_capture_state WHERE json_type(configuration,'$.writeLayout')='object'"
+                )
+                .get()
+              ? materialized
+              : registration.profileHash,
             directory,
             migrate,
             () => signal.throwIfAborted()

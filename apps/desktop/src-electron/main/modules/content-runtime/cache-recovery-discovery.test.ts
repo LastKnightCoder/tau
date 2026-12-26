@@ -9,6 +9,7 @@ import { setup } from "../collaboration/__tests__/manager-node-document.helpers"
 import { sourceDraftKey } from "../collaboration/content-local-state";
 import { ContentDocumentTable } from "../tables/content-document";
 import { SqliteCacheRecovery } from "../collaboration/cache-recovery-store";
+import { prepareRejoinRecovery } from "../database-replication/rejoin-documents";
 import { ClosedCacheRecoveryDiscovery } from "./cache-recovery-discovery";
 
 afterEach(resetAfterEach);
@@ -39,7 +40,33 @@ async function source() {
   return { ...f, session };
 }
 
-it("后台从归档发现关闭正文，资料库改名后仍按稳定来源保存", async () => {
+it("移除后重配不再从旧正文草稿回灌，其他库的待处理输入不受影响", async () => {
+  const f = await source();
+  const identity = { ...readDocumentIdentity(f.session.doc), documentId: f.localId };
+  for (const workspaceId of ["library", "other"]) {
+    const view = workspaceId + "-view";
+    f.localState.saveInputDraft({ ...identity, workspaceId }, view, {
+      nodeId: "source",
+      field: "code",
+      value: "未上传源码",
+      revision: "old",
+      sequence: 1,
+    });
+    f.localStore.set(sourceDraftKey(view, "source", "code"), { value: "原始源码", sequence: 1 });
+  }
+  f.localStore.metadata(f.session.info);
+  f.sessionRuntime.releaseLibrary("library.db", "rejoin");
+  expect(f.localStore.db.prepare("SELECT workspace_id,value FROM input_drafts").all()).toEqual([
+    { workspace_id: "other", value: "未上传源码" },
+  ]);
+  await f.sessionRuntime.preparePendingContent();
+  expect(ContentDocumentTable.read(f.db, 7)?.content[0].code).toBe("原始源码");
+  expect(
+    f.localStore.db.prepare("SELECT id FROM cache_recovery_batches WHERE status='pending'").all()
+  ).toEqual([]);
+});
+
+async function archivedSourceDraft() {
   const f = await source(),
     identity = {
       ...readDocumentIdentity(f.session.doc),
@@ -62,6 +89,39 @@ it("后台从归档发现关闭正文，资料库改名后仍按稳定来源保�
   expect(f.localStore.list()).toEqual([]);
   expect(f.localSessions.size).toBe(0);
   expect(f.db.prepare("SELECT * FROM content_document_intents").all()).toEqual([]);
+  return { f, identity };
+}
+
+it("重配后已归档的旧草稿原件仍可读取，但后台不会把它重新写回正文", async () => {
+  const { f } = await archivedSourceDraft();
+  const sourceId = f.session.info.source?.librarySourceId;
+  if (!sourceId) throw new Error("原文缺少资料库身份");
+  const db = f.localStore.db;
+  const id = db
+    .prepare(
+      "SELECT id FROM cache_recovery_batches WHERE status='pending' AND scope_kind='document'"
+    )
+    .pluck()
+    .get();
+  if (typeof id !== "string") throw new Error("未生成旧草稿归档");
+  const port = new SqliteCacheRecovery(db);
+  const read = async () => {
+    const inputs = await port.materials(id, "", "input_drafts");
+    expect(inputs.entries).toHaveLength(1);
+    return readCacheRecoveryMaterial(port, inputs.entries[0], () => undefined);
+  };
+  const original = await read();
+  expect(original.value).toBe("关闭后恢复的源码");
+  const release = await prepareRejoinRecovery(db, sourceId);
+  release();
+  f.sessionRuntime.releaseLibrary("library.db", "rejoin");
+  await f.sessionRuntime.preparePendingContent();
+  expect(ContentDocumentTable.read(f.db, 7)?.content[0].code).toBe("原始源码");
+  expect(await read()).toEqual(original);
+});
+
+it("后台从归档发现关闭正文，资料库改名后仍按稳定来源保存", async () => {
+  const { f, identity } = await archivedSourceDraft();
   host.databases.delete("library");
   host.databases.set("renamed", f.db);
   const output =

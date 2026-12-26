@@ -13,6 +13,8 @@ use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 const PART_BYTES: usize = 512 * 1024;
 const FAILURE: &str = "REPLICA_CHANGESET_FAILED: 变化流暂存不可用，原资料与队列保留";
 
+#[path = "replica_archive_install.rs"]
+mod archive;
 #[path = "replica_upgrade_material.rs"]
 mod material;
 pub(crate) fn resume_upgrade(
@@ -31,6 +33,10 @@ pub enum Target {
         isolation: Option<super::capture_isolation::Isolation>,
         witness: Option<String>,
         receipts: Vec<super::capture_exchange::CaptureReceipt>,
+    },
+    Archive {
+        job: String,
+        proof: archive::Proof,
     },
     Receive {
         sequences: BTreeMap<String, String>,
@@ -259,9 +265,17 @@ fn execute_scoped(
                     }
                     replica_bootstrap::uninitialized(db, &scope.configuration)?;
                 }
-                Target::Upgrade { .. } => super::replica_upgrade::ready(db, &scope)?,
+                Target::Upgrade { .. } => super::replica_upgrade::ready_for_window(db, &scope)?,
                 Target::Capture { .. } => {
                     super::capture::verify_configuration(db, &scope.configuration)?
+                }
+                Target::Archive { job, proof } => {
+                    if uuid::Uuid::parse_str(job).map_err(|_| FAILURE)?.to_string() != *job
+                        || bytes == 0
+                    {
+                        return Err(FAILURE.into());
+                    }
+                    proof.validate(db, &scope)?;
                 }
                 Target::Receive { .. } => {
                     super::replica_exchange::validate_transport(db, &scope, true)?
@@ -288,7 +302,14 @@ fn execute_scoped(
                 }
                 state.roots.insert(directory.to_owned());
             }
-            let id = uuid::Uuid::new_v4().to_string();
+            let id = if let Target::Archive { job, .. } = &target {
+                job.clone()
+            } else {
+                uuid::Uuid::new_v4().to_string()
+            };
+            if state.files.contains_key(&id) {
+                return Err(FAILURE.into());
+            }
             let path = directory.join(format!("changes-{id}.bin"));
             let file = OpenOptions::new()
                 .read(true)
@@ -411,6 +432,11 @@ fn execute_scoped(
                     receipts,
                     witness.as_deref(),
                 ),
+                Target::Archive { proof, .. } => {
+                    // 归档只切换复制元数据，不向业务队列广播全库变更。
+                    *received_tables = Some(Vec::new());
+                    proof.commit(db, &scope, expected, &mut changes)
+                }
                 Target::Receive { sequences } => super::replica_exchange::commit_stream(
                     db,
                     &scope,

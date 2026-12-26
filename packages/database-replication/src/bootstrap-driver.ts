@@ -1,3 +1,5 @@
+import { archiveBoundary } from "./archive-boundary";
+import { readReplicaAppliedHorizon } from "./applied-horizon";
 import {
   canonicalJson,
   compileReplicationProfile,
@@ -6,6 +8,7 @@ import {
 } from "@tau/db-schema/replication";
 import { applyAllocatorSequences } from "./allocator-sequences";
 import {
+  archiveJoins,
   isBootstrapProfileMaterial,
   prepareReplicaBootstrap,
   type ReplicaBootstrapAccess,
@@ -103,7 +106,9 @@ export async function prepareDriverReplicaJoin(
   const commit = async (
     input: ReplicaBootstrapCommit & ({ bytes: Uint8Array } | { changes: ReplicaChangesetSource })
   ) => {
+    const archive = input.join?.rollup && archiveJoins.get(input.join.rollup);
     await access.beforeCommit();
+    await archive?.check(configuration.actor);
     access.check();
     const committed = driver.db
       .transaction(() => {
@@ -120,15 +125,16 @@ export async function prepareDriverReplicaJoin(
         for (const table of facts)
           if (driver.db.prepare(`SELECT 1 FROM ${quoteIdentifier(table)} LIMIT 1`).get())
             throw new Error("REPLICA_BOOTSTRAP_NOT_EMPTY: 加入不能覆盖现有资料");
-        const rollup = join.rollup
-          ? readReplicaRollupWitness(join.rollup, {
-              source: configuration.sourceId,
-              epoch: configuration.epoch,
-              profile: configuration.profileHash,
-              protocolEpoch: options.storeOptions?.protocolEpoch,
-              compatibleReadEpochs: options.storeOptions?.compatibleReadEpochs,
-            })
-          : undefined;
+        const rollup =
+          join.rollup && !archive
+            ? readReplicaRollupWitness(join.rollup, {
+                source: configuration.sourceId,
+                epoch: configuration.epoch,
+                profile: configuration.profileHash,
+                protocolEpoch: options.storeOptions?.protocolEpoch,
+                compatibleReadEpochs: options.storeOptions?.compatibleReadEpochs,
+              })
+            : undefined;
         const validate = (row: CapturedRow) => {
           if (
             row.operation !== "insert" ||
@@ -140,7 +146,8 @@ export async function prepareDriverReplicaJoin(
                   policies[row.table]?.scope === "projection" &&
                   configuration.tables.includes(row.table)
                 ) &&
-                !(rollup && REPLICA_ROLLUP_INSTALL_METADATA.includes(row.table)))
+                !((rollup || archive) && REPLICA_ROLLUP_INSTALL_METADATA.includes(row.table)) &&
+                !(archive && row.table === "replica_rollup_frames"))
           )
             throw new Error("REPLICA_BOOTSTRAP_INVALID: 首次基线越出核验范围");
         };
@@ -157,6 +164,20 @@ export async function prepareDriverReplicaJoin(
         applyAllocatorSequences(driver, join.sequences, configuration.tables);
         finalizeReplicaBootstrapStorage(driver.db);
         if (!ready()) throw new Error("REPLICA_BOOTSTRAP_INVALID: 基线未完整安装");
+        if (archive) {
+          const saved = archiveBoundary(
+            driver.db
+              .prepare("SELECT checkpoint FROM replica_state WHERE id='main'")
+              .pluck()
+              .get() as Uint8Array
+          );
+          if (
+            !saved ||
+            canonicalJson(saved) !== canonicalJson(archive.boundary) ||
+            !readReplicaAppliedHorizon(driver.db, saved.covered).complete
+          )
+            throw new Error("REPLICA_ARCHIVE_INVALID");
+        }
         if (rollup && join.rollup)
           assertReplicaRollupInstallation(
             driver.db,

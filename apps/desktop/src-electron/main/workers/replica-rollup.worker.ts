@@ -1,3 +1,14 @@
+import {
+  REPLICA_ARCHIVE_COLLECTION_TABLES,
+  collectReplicaArchive,
+} from "@tau/database-replication/archive-collection";
+import {
+  REPLICA_ARCHIVE_INSTALL_TABLES,
+  resumeReplicaArchive,
+} from "@tau/database-replication/archive-resume";
+import { dirname } from "node:path";
+import { createReplicaChangesetFile } from "../modules/database-replication/changeset-file";
+import { buildReplicaArchive } from "@tau/database-replication/archive-baseline";
 import Database from "better-sqlite3";
 import { constants, setPriority } from "node:os";
 import { replicaDiagnosticError } from "@tau/database-replication/diagnostics";
@@ -76,6 +87,40 @@ async function run(job: RollupJob) {
     );
     if (store.profile.hash !== job.profileHash || store.protocolEpoch !== job.protocolEpoch)
       throw new Error("REPLICA_PROFILE_CHANGED");
+    if (job.resume) {
+      driver.startDelta(
+        job.collect ? REPLICA_ARCHIVE_COLLECTION_TABLES : REPLICA_ARCHIVE_INSTALL_TABLES
+      );
+      try {
+        const plan = { store, state: job.resume, check: () => undefined };
+        const changed = job.collect
+          ? await collectReplicaArchive(plan)
+          : await resumeReplicaArchive({ ...plan, provider });
+        if (!changed) return { verification: {} };
+        const spool = createReplicaChangesetFile(dirname(job.file), job.file + ".changes", true);
+        try {
+          driver.writeDelta(bytes => spool.write(bytes));
+          const { byteLength, sha256 } = spool.seal();
+          return { digest: job.resume.parent, verification: {}, stream: { byteLength, sha256 } };
+        } finally {
+          spool.close();
+        }
+      } finally {
+        driver.stopDelta();
+      }
+    }
+    if (job.archive) {
+      const digest = await buildReplicaArchive({
+        store,
+        provider,
+        task: job.archive,
+        schemaRevision: job.schemaRevision,
+        policies: job.policies,
+        options,
+        check: () => undefined,
+      });
+      return { digest, verification: {} };
+    }
     const existing = job.existing
       ? await readReplicaRollup(provider, {
           ...job.configuration,
@@ -95,7 +140,11 @@ async function run(job: RollupJob) {
       verification
     );
     delete verification.previous;
-    return { digest: result.id, verification };
+    // 本机加速失败不影响已经独立恢复核验的兼容快照。
+    const localReplay = job.buildLocalReplay
+      ? await store.buildLocalReplayBaseline().catch(() => undefined)
+      : undefined;
+    return { digest: result.id, verification, localReplay };
   } finally {
     if (store) store.close();
     else if (driver.db.open) driver.close();

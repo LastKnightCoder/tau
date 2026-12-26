@@ -1,3 +1,4 @@
+import { canonicalJson } from "@tau/db-schema/replication";
 import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
 import {
   asynchronousDatabaseCommand,
@@ -76,6 +77,8 @@ import type {
   FlashcardSourceContextSnippet,
 } from "@/types";
 
+import type { PluginFlashcardQuery } from "@tau/plugins";
+import PLUGIN_FILTER_SQL from "@tau/shared/flashcard-plugin-filter.sql?raw";
 import REVIEW_USAGE_SQL from "@tau/shared/flashcard-review-usage.sql?raw";
 import {
   aggregateFlashcardTodayUsage,
@@ -146,6 +149,7 @@ class FlashcardTable {
       "flashcard:create-deck": this.createDeck.bind(this),
       "flashcard:update-deck": this.updateDeck.bind(this),
       "flashcard:delete-deck": this.deleteDeck.bind(this),
+      "flashcard:plugin-cards": snapshotQueryCommand(this.listPluginCards.bind(this)),
       "flashcard:list-cards": snapshotQueryCommand(this.listFlashcards.bind(this)),
       "flashcard:get-cards-by-ids": snapshotQueryCommand(this.getFlashcardsByIds.bind(this)),
       "flashcard:get-card": snapshotQueryCommand(this.getFlashcard.bind(this)),
@@ -988,6 +992,32 @@ class FlashcardTable {
     return map;
   }
 
+  private static reviewRevision(card: Flashcard) {
+    // 同步会重建 schedule_srs 和参考摘要，只有题目及有效排期的变化才使凭据过期。
+    return createHash("sha256")
+      .update(canonicalJson({ ...card, referenceSummary: null, references: [] }))
+      .digest("hex");
+  }
+
+  static listPluginCards(
+    db: Database.Database,
+    query: PluginFlashcardQuery & { cardIds?: number[] }
+  ) {
+    const rows = (
+      query.cardIds
+        ? db
+            .prepare("SELECT * FROM flashcards WHERE id IN (SELECT value FROM json_each(?))")
+            .all(JSON.stringify(query.cardIds))
+        : db
+            .prepare(`SELECT * FROM flashcards ${PLUGIN_FILTER_SQL}`)
+            .all({ query: JSON.stringify(query) })
+    ) as CardRow[];
+    return rows.map(row => {
+      const card = this.mapCardRow(row, []);
+      return { ...card, reviewRevision: this.reviewRevision(card) };
+    });
+  }
+
   static listFlashcards(
     db: Database.Database,
     params: {
@@ -1417,6 +1447,12 @@ class FlashcardTable {
         | undefined;
       if (!row) return null;
 
+      if (
+        payload.expectedRevision !== undefined &&
+        (row.status === "suspended" ||
+          this.reviewRevision(this.mapCardRow(row, [])) !== payload.expectedRevision)
+      )
+        throw new Error("FLASHCARD_CONFLICT: 闪卡已变化或暂停");
       if (payload.deckId !== row.deck_id) throw new Error("闪卡所属卡组已变化，请重新打开复习");
       db.prepare(seedScheduleSql).run(payload.cardId);
 
@@ -1530,7 +1566,10 @@ class FlashcardTable {
         }
       }
 
-      const updated = this.getFlashcard(db, payload.cardId);
+      const updated =
+        payload.expectedRevision !== undefined
+          ? this.listPluginCards(db, { cardIds: [payload.cardId] })[0]
+          : this.getFlashcard(db, payload.cardId);
       if (!updated) throw new Error(`复习后卡片读取失败：${payload.cardId}`);
       return {
         ...updated,
@@ -1576,6 +1615,11 @@ class FlashcardTable {
         | CardRow
         | undefined;
       if (!row) return null;
+      if (
+        payload.expectedRevision !== undefined &&
+        this.reviewRevision(this.mapCardRow(row, [])) !== payload.expectedRevision
+      )
+        throw new Error("FLASHCARD_CONFLICT: 闪卡已变化");
       const latest = db
         .prepare(
           `SELECT id, review_time, stability, difficulty FROM flashcard_reviews
@@ -1597,6 +1641,8 @@ class FlashcardTable {
         row.memory_difficulty !== latest.difficulty ||
         (row.status === "suspended" && !payload.leechAutoSuspended)
       ) {
+        if (payload.expectedRevision !== undefined)
+          throw new Error("FLASHCARD_UNDO_STALE: 评分记录已变化");
         throw new Error("评分记录已变化，无法撤销");
       }
       const existingData = this.cardData(row);
@@ -1654,7 +1700,10 @@ class FlashcardTable {
           restoreSibStmt.run(nextSibData, nowRestore, item.cardId);
         }
       }
-      const card = this.getFlashcard(db, payload.cardId);
+      const card =
+        payload.expectedRevision !== undefined
+          ? this.listPluginCards(db, { cardIds: [payload.cardId] })[0]
+          : this.getFlashcard(db, payload.cardId);
       if (!card) throw new Error("撤销后卡片读取失败");
       const siblings = this.getFlashcardsByIds(db, {
         cardIds: payload.buriedSiblings?.map(item => item.cardId) ?? [],

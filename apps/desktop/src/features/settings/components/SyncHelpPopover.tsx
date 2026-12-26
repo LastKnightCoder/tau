@@ -8,8 +8,7 @@ export type SyncHelpTopic =
   | "frequency"
   | "downloadMode"
   | "overwriteNoAuto"
-  | "removeDevice"
-  | "cloudGc";
+  | "removeDevice";
 
 export function SyncHelpPopover({ topic }: { topic: SyncHelpTopic }) {
   const { t } = useSyncI18n();

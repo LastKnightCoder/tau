@@ -32,6 +32,7 @@ export function replicaFeedbackMessage(
       errorCode: failure?.errorCode ?? latest?.errorCode,
       step: failure?.step,
       reason: failure?.reason,
+      fetchStage: failure?.fetchStage,
       syncRound: failure?.syncRound,
       suppressed,
     });

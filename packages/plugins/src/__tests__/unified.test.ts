@@ -94,6 +94,24 @@ it("Agent 运行模块按独立运行配置携带代码与任意已声明资源�
     expect(() => validateUnifiedPackageManifest({ ...value, ...override })).toThrow();
 });
 
+it("闪卡复习在构建与分发时都拒绝低报版本的桌面后台包", () => {
+  const source = {
+    ...base,
+    profile: "desktop-v1",
+    backend,
+    permissions: ["flashcards:review"],
+    targets: { desktop: { minAppVersion: "0.78.4" } },
+  };
+  const output = {
+    main: base.main,
+    integrity: { ...base.integrity, "backend.js": "b".repeat(64) },
+  };
+  const built = buildUnifiedPluginManifest(source, output);
+  const targets = { desktop: { minAppVersion: "0.78.3" } };
+  expect(() => buildUnifiedPluginManifest({ ...source, targets }, output)).toThrow("0.78.4");
+  expect(() => validateDistributionManifest({ ...built, targets })).toThrow("0.78.4");
+});
+
 it("同一格式承载桌面 Web 与后台插件，平台不由格式号推断", () => {
   const web = validateDistributionManifest(base);
   const native = validateDistributionManifest({

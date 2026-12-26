@@ -8,6 +8,8 @@ export function syncDeletionError(error: unknown): unknown {
     field(field(error, "$metadata"), "httpStatusCode") ??
     field(field(error, "response"), "status");
   const message = typeof error === "string" ? error : field(error, "message");
+  // 退避秒数也可能是 403，不能把它当成拒绝删除的状态码。
+  if (typeof message === "string" && /^REPLICA_HTTP_(429|503)(?::|$)/.test(message)) return error;
   if (
     String(status) === "403" ||
     [field(error, "code"), field(error, "Code"), field(error, "name"), message].some(

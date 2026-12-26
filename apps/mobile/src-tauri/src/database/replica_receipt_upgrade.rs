@@ -52,7 +52,7 @@ impl UpgradeProof {
         if replica_commit::token(&current)? != expected {
             return Err(STALE.into());
         }
-        let revision:i64=current.query_row("SELECT revision FROM replica_state WHERE id='main' AND materialized=CAST('replica-rows-v3' AS BLOB)",[],|r|r.get(0)).map_err(|_|STALE)?;
+        let revision:i64=current.query_row("SELECT revision FROM replica_state WHERE id='main' AND materialized IN (CAST('replica-rows-v3' AS BLOB), CAST('replica-rows-v3-archive-v1' AS BLOB))",[],|r|r.get(0)).map_err(|_|STALE)?;
         if revision.to_string() != self.revision || !(-840..=840).contains(&self.zone) {
             return Err(INVALID.into());
         }

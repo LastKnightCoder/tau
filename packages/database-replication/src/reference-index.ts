@@ -76,7 +76,10 @@ export class ReplicaReferenceIndex {
         )
         .get(this.indexKey);
     if (!current) {
-      this.db.prepare("DELETE FROM main.replica_reference_index").run();
+      // 重建行引用时保留本机发布的约束前置。行引用键是以 [ 开头的规范数组。
+      this.db
+        .prepare("DELETE FROM main.replica_reference_index WHERE target_key NOT GLOB '#release:*'")
+        .run();
       this.db.prepare("DELETE FROM main.replica_reference_targets").run();
     } else {
       // referenceKey 的规范数组以完整表名和逗号开头，右方括号是该前缀的上界。

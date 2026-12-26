@@ -180,23 +180,75 @@ pub(crate) fn client(redirect: &str) -> Result<&'static reqwest::Client, String>
 }
 // 只返回固定类别，底层错误链可能含有请求地址。
 pub(crate) fn network_failure(error: reqwest::Error) -> &'static str {
-    use std::error::Error;
-    if error.is_timeout() {
-        return "FETCH_TIMEOUT:插件网络请求超时";
+    classify_network_failure(&error).0
+}
+
+// 插件桥在恢复原错误前分离诊断码，媒体缓存仍使用原有类别。
+fn plugin_network_failure(error: reqwest::Error) -> String {
+    let (message, detail) = classify_network_failure(&error);
+    match detail {
+        Some(code) => format!("{message} [{code}]"),
+        None => message.into(),
     }
+}
+
+fn classify_network_failure(error: &reqwest::Error) -> (&'static str, Option<&'static str>) {
+    use std::error::Error;
+    use std::io::ErrorKind;
+    const TIMEOUT: &str = "FETCH_TIMEOUT:插件网络请求超时";
+    if error.is_timeout() {
+        return (TIMEOUT, None);
+    }
+    let mut detail = None;
     let mut source = error.source();
     while let Some(cause) = source {
         // hyper 的 ConnectError 将解析阶段保存在独立的固定消息中。
         if cause.to_string() == "dns error" {
-            return "FETCH_DNS:无法解析服务器地址";
+            return ("FETCH_DNS:无法解析服务器地址", None);
         }
-        if cause.is::<rustls::Error>() {
-            return "FETCH_TLS:服务器安全连接失败";
+        if let Some(tls) = cause.downcast_ref::<rustls::Error>() {
+            use rustls::CertificateError;
+            let code = match tls {
+                rustls::Error::InvalidCertificate(cert) => match cert {
+                    CertificateError::Expired | CertificateError::ExpiredContext { .. } => {
+                        Some("CERT_HAS_EXPIRED")
+                    }
+                    CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => {
+                        Some("CERT_NOT_YET_VALID")
+                    }
+                    CertificateError::Revoked => Some("CERT_REVOKED"),
+                    CertificateError::NotValidForName
+                    | CertificateError::NotValidForNameContext { .. } => {
+                        Some("ERR_TLS_CERT_ALTNAME_INVALID")
+                    }
+                    CertificateError::UnknownIssuer => Some("UNABLE_TO_GET_ISSUER_CERT_LOCALLY"),
+                    _ => None,
+                },
+                _ => None,
+            };
+            return ("FETCH_TLS:服务器安全连接失败", code);
+        }
+        if error.is_redirect() && cause.to_string() == "too many redirects" {
+            detail = Some("FETCH_REDIRECT_LIMIT");
+        }
+        if cause
+            .downcast_ref::<hyper::Error>()
+            .is_some_and(hyper::Error::is_incomplete_message)
+        {
+            detail = Some("FETCH_INCOMPLETE");
         }
         if let Some(io) = cause.downcast_ref::<std::io::Error>() {
-            if io.kind() == std::io::ErrorKind::TimedOut {
-                return "FETCH_TIMEOUT:插件网络请求超时";
-            }
+            detail = match io.kind() {
+                ErrorKind::TimedOut => return (TIMEOUT, None),
+                ErrorKind::ConnectionRefused => Some("ECONNREFUSED"),
+                ErrorKind::ConnectionReset => Some("ECONNRESET"),
+                ErrorKind::ConnectionAborted => Some("ECONNABORTED"),
+                ErrorKind::NetworkUnreachable => Some("ENETUNREACH"),
+                ErrorKind::HostUnreachable => Some("EHOSTUNREACH"),
+                ErrorKind::BrokenPipe => Some("EPIPE"),
+                ErrorKind::UnexpectedEof => Some("FETCH_INCOMPLETE"),
+                _ => detail,
+            };
             if let Some(inner) = io.get_ref() {
                 source = Some(inner);
                 continue;
@@ -204,11 +256,12 @@ pub(crate) fn network_failure(error: reqwest::Error) -> &'static str {
         }
         source = cause.source();
     }
-    if error.is_connect() || error.is_body() || error.is_decode() {
+    let message = if error.is_connect() || error.is_body() || error.is_decode() {
         "FETCH_CONNECT:插件网络连接失败，请检查网络与服务器"
     } else {
         "插件网络连接失败，请检查网络与服务器"
-    }
+    };
+    (message, detail)
 }
 
 fn open_with_timeout(
@@ -273,9 +326,9 @@ fn open_with_timeout(
                 biased;
                 _ = cancelled.changed() => break Err("FETCH_CANCELLED:插件网络请求已取消".into()),
                 result = &mut request_future => break match result {
-                    Ok(response) if request.redirect == "error" && response.status().is_redirection() => Err("插件请求不允许重定向".into()),
+                    Ok(response) if request.redirect == "error" && response.status().is_redirection() => Err("插件请求不允许重定向 [FETCH_REDIRECT_BLOCKED]".into()),
                     Ok(response) => Ok(response),
-                    Err(error) => Err(network_failure(error).into()),
+                    Err(error) => Err(plugin_network_failure(error)),
                 },
                 changed = progress.changed() => {
                     if changed.is_err() { break Err("FETCH_CANCELLED:插件网络请求已取消".into()); }
@@ -370,7 +423,7 @@ async fn read(transfer: &Transfer) -> Result<Option<Bytes>, String> {
         let chunk = tokio::select! {
             biased;
             _ = cancelled.changed() => return Err("FETCH_CANCELLED:插件网络请求已取消".into()),
-            result = tokio::time::timeout(transfer.idle_timeout, response.chunk()) => result.map_err(|_| "FETCH_TIMEOUT:插件网络读取长时间没有进展")?.map_err(network_failure)?,
+            result = tokio::time::timeout(transfer.idle_timeout, response.chunk()) => result.map_err(|_| "FETCH_TIMEOUT:插件网络读取长时间没有进展")?.map_err(plugin_network_failure)?,
         };
         match chunk {
             Some(chunk) => {
@@ -550,6 +603,37 @@ mod tests {
             panic!("unexpected response")
         };
         assert!(message.starts_with("FETCH_CONNECT:"));
+        assert!(message.ends_with(" [ECONNREFUSED]"));
+        assert!(!message.contains("private") && !message.contains("hidden"));
+    }
+
+    #[tokio::test]
+    async fn redirect_loop_reports_limit_without_revealing_target() {
+        use http_body_util::Empty;
+        use hyper::{server::conn::http1, service::service_fn, Response};
+        use hyper_util::rt::TokioIo;
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = server.local_addr().unwrap();
+        let worker = tokio::spawn(async move {
+            while let Ok((socket, _)) = server.accept().await {
+                let redirect = service_fn(|_| async {
+                    Response::builder()
+                        .status(302)
+                        .header("location", "/private?token=hidden")
+                        .body(Empty::<Bytes>::new())
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(socket), redirect)
+                    .await;
+            }
+        });
+        let transfer = open(request(format!("http://{address}/start"), "GET", None)).unwrap();
+        let result = response(&transfer).await;
+        worker.abort();
+        let Err(message) = result else {
+            panic!("unexpected redirect success")
+        };
+        assert!(message.ends_with(" [FETCH_REDIRECT_LIMIT]"));
         assert!(!message.contains("private") && !message.contains("hidden"));
     }
 

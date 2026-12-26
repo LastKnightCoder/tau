@@ -268,6 +268,7 @@ export class WasmReplicaRuntime {
     return new ReplicaDriver({
       // 窄适配面遵循SQL引擎现有同步连接契约，额外宿主API不在WASM开放。
       database: database as Database.Database,
+      auditPageBytes: name && !lease ? 128 * 1024 : undefined,
       command: (name, value) => database.command(name, value),
       fork: value => {
         if (typeof value === "string" && value !== ":memory:")

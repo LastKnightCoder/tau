@@ -105,6 +105,8 @@ fn supported(permission: &str) -> bool {
                 | "pomodoro-audio:write"
                 | "flashcards:read"
                 | "flashcards:write"
+                | "flashcards:readCards"
+                | "flashcards:review"
                 | "speech:input"
         )
 }

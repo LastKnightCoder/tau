@@ -193,6 +193,37 @@ export class ReplicaProviderSession implements ReplicaObjectProvider {
       provider.index?.(scope, receipt, prefixes, archivedDeletes)
     );
   }
+  async ensureConnected(): Promise<void> {
+    await this.request(async () => undefined);
+  }
+  async guardArchiveJoin() {
+    await this.request(async provider => {
+      if (provider.archive) throw new ReplicaProviderSessionChanged();
+      await provider.guardArchiveJoin?.();
+    });
+  }
+  async prepareArchiveActor(actor: string) {
+    await this.request(async provider => provider.prepareArchiveActor?.(actor));
+  }
+  get enrollArchive(): ReplicaObjectProvider["enrollArchive"] {
+    return this.provider?.enrollArchive
+      ? input =>
+          this.request(async provider => {
+            if (!provider.enrollArchive) throw new ReplicaProviderSessionChanged();
+            return provider.enrollArchive(input);
+          })
+      : undefined;
+  }
+  get acknowledgeArchive(): ReplicaObjectProvider["acknowledgeArchive"] {
+    return this.provider?.acknowledgeArchive
+      ? input => this.request(async provider => provider.acknowledgeArchive?.(input))
+      : undefined;
+  }
+  get archive(): ReplicaObjectProvider["archive"] {
+    return this.provider?.archive
+      ? command => this.request(async provider => provider.archive?.(command))
+      : undefined;
+  }
   get pruneCursor(): ReplicaObjectProvider["pruneCursor"] {
     return this.provider?.pruneCursor
       ? (scope, receipt, names) =>
@@ -220,6 +251,13 @@ export class ReplicaProviderSession implements ReplicaObjectProvider {
   }
   listAll(prefix: string) {
     return this.request(async provider => provider.listAll?.(prefix));
+  }
+  captureListingCheck() {
+    const owner = this.provider;
+    return () =>
+      this.request(async provider => {
+        if (provider !== owner) throw new ReplicaProviderSessionChanged("列举期间会话已重绑");
+      });
   }
   list(prefix: string, after?: string) {
     return this.request(provider => provider.list(prefix, after));

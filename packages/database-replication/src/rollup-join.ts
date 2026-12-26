@@ -1,3 +1,6 @@
+import { readReplicaArchiveState } from "./archive-coordinator";
+import { openReplicaArchive } from "./archive-baseline";
+import { invalidArchive } from "./archive-pages";
 import { type ReplicaProgressListener } from "./progress";
 import {
   canonicalJson,
@@ -9,7 +12,12 @@ import {
 } from "@tau/db-schema/replication";
 import type { ReplicaBootstrapJoinSource } from "./bootstrap";
 import { decodeUtf8 } from "./bytes";
-import { readReplicaJoinCheckpoint, type ReplicaJoinOrigin } from "./checkpoint-transfer";
+import {
+  readReplicaJoinHistory,
+  readReplicaJoinCheckpoint,
+  type ReplicaJoinOrigin,
+} from "./checkpoint-transfer";
+import { createReplicaList, type ReplicaListingProvider } from "./object-listing";
 import { bytesHash, libraryObjectRoot } from "./objects";
 import { replicaReadProtocolEpochs } from "./protocol-epochs";
 import {
@@ -19,12 +27,15 @@ import {
 } from "./rollup-transfer";
 import type { ReplicaObjectProvider } from "./transport";
 
-export type ReplicaJoinObjectProvider = Pick<ReplicaObjectProvider, "get"> &
-  Partial<Pick<ReplicaObjectProvider, "list">>;
+export type ReplicaJoinObjectProvider = Pick<
+  ReplicaObjectProvider,
+  "get" | "archive" | "guardArchiveJoin" | "targetIdentity" | "isCurrent"
+> &
+  ReplicaListingProvider & { ensureConnected?(): Promise<void> };
 type RollupScope = { source: string; epoch: string; protocolEpoch: number };
 
 export async function readReplicaRollupListPage(
-  provider: ReplicaJoinObjectProvider,
+  provider: Pick<ReplicaJoinObjectProvider, "list">,
   scope: RollupScope,
   after?: string
 ) {
@@ -58,11 +69,12 @@ export async function* scanReplicaRollupNames(
   provider: ReplicaJoinObjectProvider,
   scope: RollupScope
 ): AsyncGenerator<void, readonly string[]> {
+  const reader = { list: provider.list && createReplicaList(provider) };
   const names = new Set<string>(),
     cursors = new Set<string>();
   let after: string | undefined;
   do {
-    const page = await readReplicaRollupListPage(provider, scope, after);
+    const page = await readReplicaRollupListPage(reader, scope, after);
     for (const name of page.names) {
       if (names.has(name)) throw new Error("REPLICA_ROLLUP_INVALID: 滚动列举重复");
       names.add(name);
@@ -135,6 +147,7 @@ export async function assertReplicaJoinSchema(
   compatibleReadEpochs: readonly number[] = []
 ): Promise<void> {
   if (!provider.list) throw new Error("REPLICA_ROLLUP_DISCOVERY_UNAVAILABLE");
+  const list = createReplicaList(provider);
   const prefix = `${libraryObjectRoot(origin.sourceId, origin.epoch)}schema/`;
   const cursors = new Set<string>();
   const dataScope = origin.dataScope ?? {
@@ -143,7 +156,7 @@ export async function assertReplicaJoinSchema(
   };
   let after: string | undefined;
   do {
-    const page = await provider.list(prefix, after);
+    const page = await list(prefix, after);
     if (!Array.isArray(page.names) || page.names.length > 256)
       throw new Error("REPLICA_JOIN_SCHEMA_INVALID");
     for (const name of page.names) {
@@ -240,7 +253,7 @@ export function readListedReplicaRollup(
 /** 原检查点头固定配对身份；只有覆盖完整可比水位的当前规则滚动材料能替代分页接纳。 */
 export async function readReplicaJoinSource(
   provider: ReplicaJoinObjectProvider,
-  origin: ReplicaJoinOrigin,
+  origin: ReplicaJoinOrigin & { actor?: string },
   current: ReplicationProfile,
   schemaRevision: number,
   protocolEpoch = 1,
@@ -251,6 +264,54 @@ export async function readReplicaJoinSource(
   onProgress?.({ stage: "reading-manifest" });
   if (!Number.isSafeInteger(protocolEpoch) || protocolEpoch < 1)
     throw new Error("REPLICA_PROTOCOL_EPOCH_REQUIRED");
+  await provider.ensureConnected?.();
+  if (origin.archive) {
+    const pin = { ...origin.archive },
+      target = provider.targetIdentity;
+    const scope = {
+      source: origin.sourceId,
+      epoch: origin.epoch,
+      protocolEpoch,
+      schemaRevision,
+      profile: current.hash,
+      checkpoint: pin.checkpoint,
+    };
+    const read = async (command: "read" | "register", actor?: string) => {
+      if (
+        !provider.archive ||
+        provider.targetIdentity !== target ||
+        provider.isCurrent?.() === false
+      )
+        invalidArchive();
+      const state = readReplicaArchiveState(
+        await provider.archive({
+          command,
+          scope,
+          ...(command === "register" ? { actor, pin: { target: pin.target, root: pin.root } } : {}),
+        }),
+        scope
+      );
+      if (
+        provider.targetIdentity !== target ||
+        provider.isCurrent?.() === false ||
+        !state.committed ||
+        (actor !== undefined && !state.members.includes(actor)) ||
+        state.target !== pin.target ||
+        state.committed.root !== pin.root
+      )
+        invalidArchive();
+      return state.committed;
+    };
+    const { task, root } = await read("read");
+    const history = await readReplicaJoinHistory(provider, origin, current, schemaRevision);
+    const rollup = await openReplicaArchive(provider, task, root, async actor => {
+      await read("read", actor);
+    });
+    if (history.first.profile.hash !== rollup.manifest.profiles[0])
+      throw new Error("REPLICA_SCHEMA_HISTORY_INVALID: 归档起点与配对规则不符");
+    await read("register", origin.actor);
+    return { rollup, schemaRevision, profileHistory: history.profileHistory };
+  }
   if (protocolEpoch !== undefined && protocolEpoch >= 1)
     await (verifySchema
       ? verifySchema()
@@ -272,6 +333,39 @@ export async function readReplicaJoinSource(
     onProgress
   );
   const scope = { source: origin.sourceId, epoch: origin.epoch, protocolEpoch };
+  if (provider.archive) {
+    const initial = {
+      ...scope,
+      profile: current.hash,
+      schemaRevision,
+      checkpoint: baseline.header.id,
+    };
+    const target = provider.targetIdentity;
+    // 首代发布前登记也会撤销在途领取。服务在同一事务内拒绝已经过期的旧配对。
+    const state = readReplicaArchiveState(
+      await provider.archive({ command: "read", scope: initial }),
+      initial
+    );
+    if (
+      state.committed ||
+      provider.isCurrent?.() === false ||
+      provider.targetIdentity !== target ||
+      !provider.archive
+    )
+      invalidArchive();
+    const registered = readReplicaArchiveState(
+      await provider.archive({ command: "register", scope: initial, actor: origin.actor }),
+      initial
+    );
+    if (
+      registered.committed ||
+      registered.target !== state.target ||
+      (origin.actor !== undefined && !registered.members.includes(origin.actor)) ||
+      provider.isCurrent?.() === false ||
+      provider.targetIdentity !== target
+    )
+      invalidArchive();
+  }
   const names = await finishScan(scanReadableRollupNames(provider, scope, compatibleReadEpochs));
   const selected = await selectReplicaRollup(provider, names, {
     ...scope,

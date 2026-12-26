@@ -266,11 +266,16 @@ type RowOrigin = {
 type TailHint = { origins: RowOrigin[]; bytes: number };
 type TailEntry = Entry | TailHint | null;
 export interface TailReader {
-  event(id: string): ReplicaEvent | undefined;
+  event(id: string, budget: { remaining: number }): ReplicaEvent | undefined;
   current(ref: RowReference): LogicalRow | undefined;
   baseline(ref: RowReference): LogicalRow | undefined;
   policy: LateEventPolicy;
   byRow?: (event: ReplicaEvent) => boolean;
+  disjoint?: (
+    events: readonly ReplicaEvent[],
+    current: TailReader["current"],
+    maxBytes: number
+  ) => boolean;
 }
 const rowDigest = (row: LogicalRow) =>
   createHash("sha256").update(canonicalJson(row)).digest("hex");
@@ -290,7 +295,8 @@ function restoreUpdate(
   reader: TailReader,
   budget: number
 ): Entry | undefined {
-  const event = reader.event(id);
+  const reads = { remaining: budget };
+  const event = reader.event(id, reads);
   const kind = event && reader.policy(event);
   if (
     !event ||
@@ -327,7 +333,7 @@ function restoreUpdate(
         fields[name] = baseline.fields[name];
         continue;
       }
-      const original = reader.event(source);
+      const original = reader.event(source, reads);
       const write = original?.mutations.find(item => referenceKey(item.row) === key);
       if (!original || !write || write.kind === "delete" || !write.fields[name]) return;
       const { actor, sequence, clock } = original;
@@ -516,7 +522,7 @@ export class PublicationTail {
       WHERE m.event_id=? AND s.event_id<>m.event_id LIMIT 129`)
       .pluck();
     const covered = new Set<string>();
-    let recoveryBudget = this.limits.maxBytes;
+    const recoveryBudget = { remaining: this.limits.maxBytes };
     let length: Database.Statement | undefined;
     for (const row of tail) {
       const entry = this.#entries.get(row.id);
@@ -546,10 +552,9 @@ export class PublicationTail {
           .prepare(`SELECT ${packetLengthSql("payload")} FROM replica_events WHERE id=?`)
           .pluck();
         const size = Number(length.get(row.id));
-        if (!Number.isSafeInteger(size) || size <= 0 || size > recoveryBudget)
+        if (!Number.isSafeInteger(size) || size <= 0 || size > recoveryBudget.remaining)
           return "late-proof-limit";
-        recoveryBudget -= size;
-        const event = reader.event(row.id);
+        const event = reader.event(row.id, recoveryBudget);
         if (
           !event ||
           event.id !== row.id ||

@@ -278,6 +278,8 @@
   "permission.pomodoro-sessions:delete": "删除专注记录 · 同时移除关联的专注日历时段与备注",
   "permission.pomodoro-audio:read": "读取专注声音设置",
   "permission.pomodoro-audio:write": "调整专注声音",
+  "permission.flashcards:readCards": "读取闪卡内容和复习进度",
+  "permission.flashcards:review": "提交和撤销闪卡评分",
   "permission.flashcards:read": "读取闪卡",
   "permission.flashcards:write": "新增和修改闪卡",
   "permission.flashcards:delete": "删除闪卡",

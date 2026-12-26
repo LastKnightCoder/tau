@@ -17,7 +17,7 @@ import {
   type ReplicaSyncConfiguration,
 } from "@tau/database-replication/schedule";
 import { assertContentWriteContext, type ContentWriteContext } from "./content-write-context";
-import { notifyReplicaIntent } from "./database-runtime";
+import { notifyReplicaIntent, replaceLocalLibrary } from "./database-runtime";
 import { confirmMobileReplicaActor } from "./replica-actor-replacement";
 import {
   cancelMobileReplicaCollection,
@@ -193,8 +193,14 @@ async function changeControl(
   if (request.rejoinPairing !== undefined) {
     if (!saved?.enabled || saved.phase !== "active" || request.providerId !== saved.providerId)
       throw conflict();
-    await rejoinMobileReplicaDevice(input.context, request.rejoinPairing, check);
-    return readMobileReplicaControl(input);
+    const prepared = await rejoinMobileReplicaDevice(input.context, request.rejoinPairing, check);
+    check();
+    await replaceLocalLibrary(input.context.database, prepared.install);
+    const { providerId, enabled, phase, intentId } = prepared.registration;
+    return {
+      registration: { providerId, enabled, phase, intentId },
+      runtime: { phase: "stopped" },
+    };
   }
   if (request.retireActor !== undefined || request.collection !== undefined) {
     if (

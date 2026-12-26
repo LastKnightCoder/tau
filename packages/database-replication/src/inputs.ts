@@ -1,7 +1,9 @@
+import { coveredEvent } from "./archive-boundary";
 import { bytesHash } from "./objects";
-import { affectedEvents } from "./affected-events";
+import { affectedEvents, inspectionLimit } from "./affected-events";
 import { replicaWork } from "./diagnostics";
 import { boundedSize } from "./event-window";
+import { replicaLogicalBytes } from "./large-field";
 import { packetLengthSql, readPacket } from "./packet-storage";
 import settledEvent from "@tau/db-schema/src/replication/replica-event-settled.sql?raw";
 import { Buffer } from "./bytes";
@@ -29,7 +31,8 @@ class ReplayBodies {
   constructor(
     private readonly db: Database.Database,
     private readonly decode: (bytes: Uint8Array) => ReplicaEvent,
-    private readonly staged: boolean
+    private readonly staged: boolean,
+    private readonly stageEvent?: (event: ReplicaEvent) => (() => ReplicaEvent) | undefined
   ) {
     this.payload = db.prepare("SELECT payload FROM replica_events WHERE id=?").pluck();
   }
@@ -50,7 +53,7 @@ class ReplayBodies {
         this.bodies.push({ index: decoded.length, size, hash: bytesHash(bytes) });
       return event;
     }
-    const deferred = this.deferred(event, bytesHash(bytes));
+    const deferred = this.deferred(event, bytesHash(bytes), this.stageEvent?.(event));
     if (this.staged && bytes.byteLength < 8192) return deferred;
     if (this.remaining > 0 || this.bodies.length) {
       const input = this.summary(event);
@@ -100,17 +103,22 @@ class ReplayBodies {
   }
   private deferred(
     { protocol, actor, sequence, clock, source, epoch, profile, id }: ReplicaEvent,
-    hash: string
+    hash: string,
+    restore?: () => ReplicaEvent
   ): ReplicaEvent {
     const header = { protocol, actor, sequence, clock, source, epoch, profile, id };
-    const load = () => {
-      if (this.last?.id === header.id && this.last.hash === hash) return this.last.event;
+    const reload = () => {
+      if (restore) return restore();
       const payload = this.payload.get(header.id) as Buffer | undefined;
       if (!payload) throw new Error("REPLICA_PLAN_STALE");
       const bytes = readPacket(this.db, payload);
       if (bytesHash(bytes) !== hash) throw new Error("REPLICA_PLAN_STALE");
+      return this.decode(bytes);
+    };
+    const load = () => {
+      if (this.last?.id === header.id && this.last.hash === hash) return this.last.event;
       replicaWork(this.db).replayReloads++;
-      const event = this.decode(bytes);
+      const event = reload();
       if (event.id !== header.id) throw new Error("REPLICA_PLAN_STALE");
       this.last = { id: header.id, hash, event };
       return event;
@@ -170,7 +178,7 @@ export interface InputLedger {
 // 已生效的前缀不能因新原件改变排序。旧歧义只保留隔离结果，不能当作已应用依赖。
 function stableConflicts(
   db: Database.Database,
-  pending: readonly StoredEvent[],
+  pending: readonly Pick<StoredEvent, "equivocated">[],
   retain: (id: string, recheckDeferred?: boolean) => boolean
 ) {
   if (
@@ -197,7 +205,7 @@ function stableConflicts(
 function waitingSuffix(
   db: Database.Database,
   pending: readonly ReplicaEvent[],
-  decode: (bytes: Uint8Array) => ReplicaEvent,
+  decode: (bytes: Uint8Array) => ReplicaEvent | undefined,
   retain: (id: string, recheckDeferred?: boolean) => boolean,
   selected?: ReadonlyMap<string, ReplicaEvent>
 ) {
@@ -254,11 +262,13 @@ function waitingSuffix(
       return { retry: [], blocked: new Set(waiting.map(row => row.id)) };
   }
   const payload = db.prepare("SELECT payload FROM replica_events WHERE id=?").pluck();
-  return {
-    retry: waiting.map(
-      row => selected?.get(row.id) ?? decode(readPacket(db, payload.get(row.id) as Buffer))
-    ),
-  };
+  const retry: ReplicaEvent[] = [];
+  for (const row of waiting) {
+    const event = selected?.get(row.id) ?? decode(readPacket(db, payload.get(row.id) as Buffer));
+    if (!event) return;
+    retry.push(event);
+  }
+  return { retry };
 }
 
 function waitingRemainsBlocked(
@@ -324,6 +334,36 @@ function waitingRemainsBlocked(
     .get(ids, ids);
 }
 
+function replayDependencies(
+  decoded: readonly ReplicaEvent[],
+  references?: ReadonlyMap<ReplicaEvent, ReplicaReferenceInput>
+) {
+  const dependencies = new Map<string, bigint>();
+  let clock = 0n;
+  const add = (id: string) => {
+    if ((dependencies.get(id) ?? clock) >= clock) dependencies.set(id, clock);
+  };
+  const reference = (ref: RowReference) => {
+    if (ref.birth !== "keyed") add(ref.birth);
+  };
+  for (const item of decoded) {
+    clock = BigInt(item.clock);
+    const event = references?.get(item) ?? item;
+    for (const dependency of event.dependencies) add(dependency);
+    for (const mutation of event.mutations) {
+      reference(mutation.row);
+      if (mutation.kind === "restore") {
+        if (mutation.previous) reference(mutation.previous);
+        if (mutation.deletedBy) add(mutation.deletedBy);
+      }
+      if (mutation.kind !== "delete")
+        for (const field of Object.values(mutation.fields))
+          for (const item of valueReferences(field)) reference(item.target);
+    }
+  }
+  return dependencies;
+}
+
 /** 追加必须证明旧裁决不变，无法确定重算边界时读取全部原件。 */
 export function readReplicaInputs(
   db: Database.Database,
@@ -339,22 +379,40 @@ export function readReplicaInputs(
   ledger?: InputLedger,
   stableScopes = false,
   reload = decode,
-  staged = false
+  staged = false,
+  afterClock?: bigint,
+  archived?: Readonly<Record<string, string>>,
+  stageEvent?: (event: ReplicaEvent) => (() => ReplicaEvent) | undefined
 ) {
   // 已决定完整重放时只读取一次全部原件，避免同时保有待接纳输入的第二份解码结果。
   const allEvents = (reason: string) => {
     beforeFull?.(reason);
-    const bodies = new ReplayBodies(db, reload, staged);
+    const bodies = new ReplayBodies(db, reload, staged, stageEvent);
     const references = new Map<ReplicaEvent, ReplicaReferenceInput>();
     const decoded: ReplicaEvent[] = [],
       quarantined: string[] = [];
-    for (const row of db
-      .prepare("SELECT payload,equivocated FROM replica_events")
-      .iterate() as Iterable<StoredEvent>) {
+    const records =
+      afterClock === undefined
+        ? db.prepare("SELECT payload,equivocated FROM replica_events").iterate()
+        : db
+            .prepare("SELECT payload,equivocated FROM replica_events WHERE lamport>?")
+            .iterate(afterClock);
+    for (const row of records as Iterable<StoredEvent>) {
       const bytes = readPacket(db, row.payload);
       const event = bodies.retain(decode(bytes, staged), bytes, decoded, references);
       decoded.push(event);
       if (row.equivocated) quarantined.push(event.id);
+    }
+    const knownApplied = new Set<string>();
+    if (afterClock !== undefined || archived) {
+      // 只携带尾段实际引用的已应用依赖，不在内存中展开整段旧历史。
+      const prior = db.prepare("SELECT 1 FROM replica_events WHERE id=? AND lamport<=?");
+      for (const id of replayDependencies(decoded, references).keys())
+        if (
+          (afterClock !== undefined && prior.get(id, afterClock)) ||
+          (archived && coveredEvent(archived, id))
+        )
+          knownApplied.add(id);
     }
     return {
       decoded,
@@ -362,17 +420,45 @@ export function readReplicaInputs(
       quarantined,
       incremental: false,
       appendOnly: false,
-      knownApplied: new Set<string>(),
+      knownApplied,
       window: undefined,
     };
   };
   if (forceFull) return allEvents("forced-replay");
-  const pending = db
-    .prepare(
-      "SELECT payload,equivocated FROM replica_events WHERE id IN(SELECT event_id FROM replica_inbox WHERE status='received' AND event_id IS NOT NULL)"
-    )
-    .all() as StoredEvent[];
-  let decoded = pending.map(row => decode(readPacket(db, row.payload)));
+  // 迟到窗口先核对外置字段的实际大小，避免一次持有全部展开值才发现超额。
+  let remaining = late?.tail.limits.maxBytes ?? Infinity;
+  const readInput = (bytes: Uint8Array) => {
+    if (Number.isFinite(remaining)) {
+      remaining -= replicaLogicalBytes(db, bytes);
+      if (remaining < 0) {
+        // 严格追加无需撤回已应用历史，仍由宿主的交接预算决定安装方式。
+        if (
+          db
+            .prepare(`SELECT 1 FROM replica_events WHERE id IN (
+            SELECT event_id FROM replica_inbox WHERE status='received'
+            UNION SELECT event_id FROM replica_applications WHERE status='waiting'
+          ) AND lamport <= (SELECT e.lamport FROM replica_events e
+            WHERE EXISTS (SELECT 1 FROM replica_applications a WHERE a.event_id=e.id AND a.status='applied')
+            ORDER BY e.lamport DESC LIMIT 1) LIMIT 1`)
+            .get()
+        )
+          return;
+        remaining = Infinity;
+      }
+    }
+    return decode(bytes);
+  };
+  const pending: Pick<StoredEvent, "equivocated">[] = [];
+  let decoded: ReplicaEvent[] = [];
+  const incoming = db.prepare(
+    "SELECT payload,equivocated FROM replica_events WHERE id IN(SELECT event_id FROM replica_inbox WHERE status='received' AND event_id IS NOT NULL)"
+  );
+  for (const row of incoming.iterate() as Iterable<StoredEvent>) {
+    const event = readInput(readPacket(db, row.payload));
+    if (!event) return allEvents("late-budget");
+    pending.push({ equivocated: row.equivocated });
+    decoded.push(event);
+  }
   let complete = true;
   if (!ledger) {
     const count = db.prepare("SELECT count(*) FROM replica_events").pluck().get() as bigint;
@@ -452,7 +538,11 @@ export function readReplicaInputs(
     }
     const payload = db.prepare("SELECT payload FROM replica_events WHERE id=?").pluck();
     for (const id of retry)
-      if (all || touched.has(id)) decoded.push(decode(readPacket(db, payload.get(id) as Buffer)));
+      if (all || touched.has(id)) {
+        const event = readInput(readPacket(db, payload.get(id) as Buffer));
+        if (!event) return allEvents("late-budget");
+        decoded.push(event);
+      }
   }
   let highClock = 0n;
   function followsPrefix(appliedOnly: boolean) {
@@ -514,7 +604,7 @@ export function readReplicaInputs(
     suffix = waitingSuffix(
       db,
       incoming,
-      decode,
+      readInput,
       canRetain,
       retryTail ? new Map(decoded.map(event => [event.id, event])) : undefined
     );
@@ -553,28 +643,7 @@ export function readReplicaInputs(
   const knownApplied = new Set<string>();
   if (incremental || window) {
     const selected = new Set(decoded.map(event => event.id));
-    const dependencies = new Map<string, bigint>();
-    let clock = 0n;
-    const add = (id: string) => {
-      if ((dependencies.get(id) ?? clock) >= clock) dependencies.set(id, clock);
-    };
-    const reference = (ref: RowReference) => {
-      if (ref.birth !== "keyed") add(ref.birth);
-    };
-    for (const event of decoded) {
-      clock = BigInt(event.clock);
-      for (const dependency of event.dependencies) add(dependency);
-      for (const mutation of event.mutations) {
-        reference(mutation.row);
-        if (mutation.kind === "restore") {
-          if (mutation.previous) reference(mutation.previous);
-          if (mutation.deletedBy) add(mutation.deletedBy);
-        }
-        if (mutation.kind !== "delete")
-          for (const field of Object.values(mutation.fields))
-            for (const item of valueReferences(field)) reference(item.target);
-      }
-    }
+    const dependencies = replayDependencies(decoded);
     // 普通追加只需确认原件存在并已应用。迟到窗口还须逐条核对时钟。
     const clocks = !!selection || (!!window && !window.sparse);
     const status = db.prepare(
@@ -583,6 +652,7 @@ export function readReplicaInputs(
        CROSS JOIN replica_events e ON e.id=a.event_id WHERE a.status='applied'`
     );
     const ids = [...dependencies.keys()].filter(id => !selected.has(id));
+    if (archived) for (const id of ids) if (coveredEvent(archived, id)) knownApplied.add(id);
     if (suffix?.blocked && ids.some(id => suffix.blocked?.has(id)))
       return allEvents("dependency-clock");
     for (let offset = 0; offset < ids.length; offset += 256) {
@@ -636,41 +706,65 @@ function latePublication(
   reader: TailReader & { tail: PublicationTail },
   verifiedPrefix: boolean
 ) {
-  if (!pending.length || pending.length > 128) return "late-budget";
+  let bytes = reader.tail.limits.maxBytes;
+  let addresses = inspectionLimit(bytes);
+  if (!pending.length || pending.length > addresses) return "late-budget";
   if (db.prepare("SELECT 1 FROM replica_publication_disputes LIMIT 1").get())
     return "publication-disputed";
-  const byId = new Map(pending.map(event => [event.id, event]));
+  const invalid = actorClockConflict(db, verifiedPrefix);
+  const byId = new Map<string, ReplicaEvent>();
+  for (const event of pending) {
+    bytes -= boundedSize(event, bytes);
+    if (bytes < 0) return "late-budget";
+    if (invalid(event.actor, BigInt(event.sequence), BigInt(event.clock))) return "actor-clock";
+    byId.set(event.id, event);
+  }
   const members =
     db.prepare(`SELECT sibling.event_id id,e.lamport FROM replica_publication_members m
     JOIN replica_publication_members sibling ON sibling.publication_id=m.publication_id
-    LEFT JOIN replica_events e ON e.id=sibling.event_id WHERE m.event_id=? LIMIT 129`);
-  const invalid = actorClockConflict(db, verifiedPrefix);
+    LEFT JOIN replica_events e ON e.id=sibling.event_id WHERE m.event_id=? LIMIT ?`);
   let cut = high + 1n,
     firstIndependent = high + 1n;
   const missing = new Set<string>();
   let outsidePolicy = false;
+  // 一个清单只读一次。缺片也占地址预算，不能从已收到的成员数推断整组大小。
   for (const event of pending) {
-    const clock = BigInt(event.clock),
-      sequence = BigInt(event.sequence);
-    if (invalid(event.actor, sequence, clock)) return "actor-clock";
-    const group = members.all(event.id) as { id: string; lamport: bigint | null }[];
-    if (group.length > 128 || group.some(m => m.lamport !== null && !byId.has(m.id)))
-      return "late-group";
-    if (group.some(m => m.lamport === null)) {
-      missing.add(event.id);
+    if (!byId.has(event.id)) continue;
+    const group = members.all(event.id, addresses + 1) as { id: string; lamport: bigint | null }[];
+    addresses -= Math.max(1, group.length);
+    if (addresses < 0) return "late-budget";
+    const unit: ReplicaEvent[] = [];
+    let rank = BigInt(event.clock);
+    for (const member of group) {
+      if (member.lamport === null) continue;
+      const item = byId.get(member.id);
+      if (!item) return "late-group";
+      unit.push(item);
+      byId.delete(member.id);
+      if (member.lamport > rank) rank = member.lamport;
+    }
+    if (!group.length) unit.push(event);
+    if (unit.length < group.length) {
+      // 每份等待回执都含整组缺口，成员地址总数无法独自限制结果大小。
+      const required = new Set(
+        group.filter(member => member.lamport === null).map(member => member.id)
+      );
+      const memberIds = new Set(group.map(member => member.id));
+      for (const dependency of replayDependencies(unit).keys())
+        if (!memberIds.has(dependency)) required.add(dependency);
+      bytes -= unit.length * boundedSize([...required], bytes);
+      if (bytes < 0) return "late-budget";
+      for (const item of unit) missing.add(item.id);
       continue;
     }
-    const rank = group.reduce(
-      (last, m) => (m.lamport !== null && m.lamport > last ? m.lamport : last),
-      clock
-    );
-    if (rank <= high) {
-      const kind = reader.policy(event);
-      if (kind === "independent" && group.length <= 1) {
-        if (clock < firstIndependent) firstIndependent = clock;
+    if (rank > high) continue;
+    for (const item of unit) {
+      const kind = reader.policy(item);
+      if (kind === "independent" && unit.length === 1) {
+        if (rank < firstIndependent) firstIndependent = rank;
       } else if (kind !== "update" && kind !== "edit") outsidePolicy = true;
-      if (rank < cut) cut = rank;
     }
+    if (rank < cut) cut = rank;
   }
   if (missing.size === pending.length) return "waiting";
   const selection = missing.size

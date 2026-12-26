@@ -51,6 +51,8 @@ export const PLUGIN_PERMISSIONS = [
   "chats:read",
   "flashcards:read",
   "flashcards:write",
+  "flashcards:readCards",
+  "flashcards:review",
   "speech:input",
   "tts:synthesize",
   ...aiPermissions,

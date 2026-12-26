@@ -1,11 +1,19 @@
+import { guardArchiveInput } from "./archive-input";
+import { archiveAdvanced, commonReplicaProgress, inspectArchiveProgress } from "./archive-progress";
 import { packetLengthSql } from "./packet-storage";
 import { canonicalJson, replicaVectorCovers, type TablePolicy } from "@tau/db-schema/replication";
 import { readReplicationCatalog } from "./catalog";
+import { publishPeerBundle } from "./peer-bundle";
 import { readReplicaCheckpointPartNames } from "./checkpoint-transfer";
 import { encodeUtf8 } from "./bytes";
+import { createReplicaList } from "./object-listing";
 import { deleteReplicaObjects, replicaDeletionUnavailable } from "./object-deletion";
 import { importReplicaRollup } from "./rollup-import";
-import { replicaRollupBarrier, type ReplicaRollupWitness } from "./rollup-installation";
+import {
+  replicaRollupBarrier,
+  rollupCoverageId,
+  type ReplicaRollupWitness,
+} from "./rollup-installation";
 import { receiveReplicaRollup } from "./rollup-receive";
 import { baselineDigest, type RollupReplayProof, type RollupVerification } from "./rollup-replay";
 import { prepareRollupPages } from "./rollup-state";
@@ -43,7 +51,7 @@ export type RollupObjectRead = ((
   };
 
 export interface ReplicaRollupProcess {
-  /** 仅在尚未开始发布时允许让出，未完成的副本不能用于接纳或裁剪。 */
+  /** 普通收发可在网络批次间先行，未完成的副本不能用于接纳或裁剪。 */
   execute(
     existing: string | undefined,
     context: ReplicaMaintenanceContext,
@@ -51,6 +59,24 @@ export interface ReplicaRollupProcess {
     read?: RollupObjectRead
   ): Promise<string | undefined>;
   close(): Promise<void>;
+}
+
+export function createRollupVerificationTables(
+  snapshot: ReplicaStore,
+  driver: ReplicaStore["driver"]
+) {
+  const catalog = readReplicationCatalog(snapshot.driver.db);
+  for (const table of catalog) driver.db.exec(table.sql);
+  // 正文投影和业务触发器读取的视图不在复制表清单内。
+  const views = snapshot.driver.db
+    .prepare("SELECT sql FROM sqlite_schema WHERE type='view' AND sql IS NOT NULL ORDER BY name")
+    .pluck()
+    .all() as string[];
+  for (const sql of views) driver.db.exec(sql);
+  for (const table of catalog) {
+    for (const index of table.indexes) driver.db.exec(index.sql);
+    for (const trigger of table.triggers) driver.db.exec(trigger.sql);
+  }
 }
 
 /** 封口前必须在空库恢复并核对原检查点，只有本机已核验的历史前缀可复用。 */
@@ -88,20 +114,7 @@ export async function buildVerifiedReplicaRollup(
     const driver = snapshot.driver.scratch();
     let imported: ReplicaStore | undefined;
     try {
-      const catalog = readReplicationCatalog(snapshot.driver.db);
-      for (const table of catalog) driver.db.exec(table.sql);
-      // 正文投影和业务触发器读取的视图不在复制表清单内。
-      const views = snapshot.driver.db
-        .prepare(
-          "SELECT sql FROM sqlite_schema WHERE type='view' AND sql IS NOT NULL ORDER BY name"
-        )
-        .pluck()
-        .all() as string[];
-      for (const sql of views) driver.db.exec(sql);
-      for (const table of catalog) {
-        for (const index of table.indexes) driver.db.exec(index.sql);
-        for (const trigger of table.triggers) driver.db.exec(trigger.sql);
-      }
+      createRollupVerificationTables(snapshot, driver);
       imported = await importReplicaRollup(
         {
           driver,
@@ -161,6 +174,7 @@ export class ReplicaRollupMaintenance {
   private proof?: { target?: string; value: RollupReplayProof };
   private deletionUnavailable = false;
   private pruned: string | undefined;
+  private peerBundle?: string;
   private takeoverCandidate?: string;
   private inspected = -Infinity;
   private retryAfter = -Infinity;
@@ -296,21 +310,41 @@ export class ReplicaRollupMaintenance {
     const peers = await this.measure("rollup-peers", () => context.peers());
     context.check();
     if (context.shouldYield?.()) return false;
+    const stamp = this.source.driver.stamp();
     await this.source.preparePeerHorizon();
     context.check();
+    if (stamp !== this.source.driver.stamp() || context.shouldYield?.()) return false;
     const position = this.source.peerPosition();
     const own = peers.devices.find(device => device.current)?.watermark;
-    return (
+    const ready =
       position.settled &&
       own?.applied[this.source.configuration.actor] === position.localSequence &&
-      replicaVectorCovers(position.applied, rollup.manifest.covered) &&
+      replicaVectorCovers(position.applied, rollup.manifest.covered);
+    const permitted =
+      ready &&
       replicaRollupBarrier(
         { id: rollup.id, manifest: canonicalJson(rollup.manifest) },
         rollup.manifest,
         peers,
         purpose
-      )
-    );
+      );
+    if (ready && !permitted && peers.verified && context.onRollupWait) {
+      const coverage = rollupCoverageId(rollup.id);
+      const waiting = peers.devices.filter(
+        device =>
+          !device.current &&
+          device.state === "active" &&
+          device.watermark &&
+          device.watermark.rollup !== rollup.id &&
+          device.watermark.rollup !== coverage
+      );
+      if (waiting.length)
+        context.onRollupWait(
+          peers,
+          waiting.map(device => device.actor)
+        );
+    }
+    return permitted;
   }
 
   private async remove(
@@ -319,17 +353,26 @@ export class ReplicaRollupMaintenance {
     names: readonly string[]
   ): Promise<boolean> {
     if (!names.length) return true;
-    if (!this.provider.deleteObjects || !(await this.barrier(context, rollup))) return false;
+    if (!this.provider.deleteObjects) return false;
     context.check();
+    const stamp = this.source.driver.stamp();
     let confirm: (() => Promise<void>) | undefined;
     const remove = async () => {
       context.check();
+      // 排队期间成员可能变化。持锁后重新核验，不能借普通设备查询再次申请同一把锁。
+      const inspect = context.exclusive ? context.peersInExclusive : context.peers;
       if (
+        !inspect ||
+        this.source.driver.stamp() !== stamp ||
         context.shouldYield?.() ||
+        !(await this.barrier({ ...context, peers: inspect }, rollup)) ||
+        this.source.driver.stamp() !== stamp ||
         this.source.rollupReceipt()?.id !== rollup.id ||
         !this.provider.deleteObjects
       )
         return false;
+      context.check();
+      if (context.shouldYield?.() || this.source.driver.stamp() !== stamp) return false;
       const receipt = await deleteReplicaObjects(
         this.provider.deleteObjects.bind(this.provider),
         names
@@ -421,11 +464,12 @@ export class ReplicaRollupMaintenance {
     context: ReplicaMaintenanceContext,
     root: string
   ): AsyncGenerator<readonly string[]> {
+    const list = createReplicaList(this.provider);
     let after: string | undefined;
     const cursors = new Set<string>();
     do {
       context.check();
-      const page = await this.provider.list(root, after);
+      const page = await list(root, after);
       context.check();
       if (
         !Array.isArray(page.names) ||
@@ -473,6 +517,7 @@ export class ReplicaRollupMaintenance {
   async run(context: ReplicaMaintenanceContext): Promise<void> {
     if (this.generation !== context.generation) {
       this.generation = context.generation;
+      this.peerBundle = undefined;
       this.verified = undefined;
       this.proof = undefined;
       this.pruned = undefined;
@@ -499,6 +544,26 @@ export class ReplicaRollupMaintenance {
     const position = this.source.peerPosition();
     if (!position.settled) return;
     this.inspected = now;
+    if (this.provider.proveObjects && this.provider.targetIdentity) {
+      const target = this.provider.targetIdentity;
+      try {
+        this.peerBundle = await publishPeerBundle(
+          this.source.driver.db,
+          this.source.configuration,
+          this.provider,
+          () => {
+            context.check();
+            if (context.shouldYield?.() || target !== this.provider.targetIdentity)
+              throw new DOMException("设备副本已让出", "AbortError");
+          },
+          this.peerBundle
+        );
+      } catch {
+        // 可选副本不可用时，原声明与滚动检查点仍可独立核验。
+      }
+      context.check();
+      if (context.shouldYield?.() || target !== this.provider.targetIdentity) return;
+    }
     try {
       context.check();
       const receipt = this.source.rollupReceipt({
@@ -517,7 +582,23 @@ export class ReplicaRollupMaintenance {
       const merge =
         context.rollupUnion !== undefined &&
         replicaVectorCovers(position.applied, context.rollupUnion);
-      const due = merge || Boolean(missing) || this.due(stamp, position.applied, receipt);
+      let due = merge || Boolean(missing) || this.due(stamp, position.applied, receipt);
+      // 只有普通后继可以等待共同进度。首份、缺件修复、合并、升级和已有清单核验仍按原流程。
+      if (due && receipt && !missing && !merge) {
+        const previous = JSON.parse(receipt.manifest) as VerifiedReplicaRollup["manifest"];
+        if (
+          previous.current.profile === this.source.profile.hash &&
+          previous.protocolEpoch === this.source.protocolEpoch &&
+          previous.schemaRevision === this.schemaRevision
+        ) {
+          const peers = this.source.peerView();
+          const upper = commonReplicaProgress(peers);
+          // 兼容快照仍保留全部日志，历史冲突不能永久阻塞它的更新。
+          due = !!upper.reason || archiveAdvanced(upper, previous.covered);
+          context.onArchiveProgress?.(peers, upper);
+          if (!due && upper.waiting.length) context.onRollupWait?.(peers, upper.waiting);
+        }
+      }
       if (
         !due &&
         receipt &&
@@ -581,29 +662,40 @@ export class ReplicaRollupMaintenance {
           !(await this.barrier(context, rollup, "verify"))
         )
           return deferInspection();
-        // 建立私有副本时可以让出。已进入发布、接纳或裁剪流程的核验不能中断或省略。
-        const defer = new Error("REPLICA_ROLLUP_DEFERRED");
-        const checkSnapshot = () => {
+        if (due && context.onArchiveProgress) {
+          const peers = this.source.peerView();
+          const progress = await inspectArchiveProgress(
+            this.source,
+            commonReplicaProgress(peers),
+            context.shouldYield
+          );
           context.check();
-          if (context.shouldYield?.()) throw defer;
-        };
+          if (progress.reason === "changed" || context.shouldYield?.()) return;
+          context.onArchiveProgress(peers, progress);
+        }
         const target = this.provider.targetIdentity;
         const snapshotStamp = this.source.driver.stamp();
-        const snapshot = await this.measure("rollup-snapshot", async () => {
-          try {
-            checkSnapshot();
-            return await this.snapshot(checkSnapshot);
-          } catch (error) {
-            if (error !== defer) throw error;
-          }
-        });
+        let validate = guardArchiveInput(this.source, target);
+        const checkSnapshot = () => {
+          context.check();
+          if (target !== this.provider.targetIdentity || this.provider.isCurrent?.() === false)
+            throw new ReplicaProviderSessionChanged();
+        };
+        const checkArchive = () => {
+          checkSnapshot();
+          validate();
+        };
+        const snapshot = await this.measure("rollup-snapshot", () => this.snapshot(checkSnapshot));
         if (!snapshot) return;
         const verification: RollupVerification = {};
         let verifiedLocalBytes = 0;
         let read: RollupObjectRead;
         try {
-          context.check();
-          if (context.shouldYield?.()) return;
+          await context.yieldToSync?.();
+          checkArchive();
+          // 读事务固定前可能又进入了一批，后续检查也要涵盖这部分。
+          if (this.source.driver.stamp() !== snapshotStamp)
+            validate = guardArchiveInput(this.source, target);
           if (due && receipt && !merge && !missing)
             verification.previous = this.previousProof(target, receipt.id);
           const reader = due && target ? this.openReader?.(target) : undefined;
@@ -619,7 +711,12 @@ export class ReplicaRollupMaintenance {
           context.onProgress?.({ stage: due ? "publishing-rollup" : "verifying-rollup" });
           if ("execute" in snapshot) {
             const id = await this.measure("rollup-verify", () =>
-              snapshot.execute(due ? undefined : rollup?.id, context, verification, read)
+              snapshot.execute(
+                due ? undefined : rollup?.id,
+                { ...context, check: checkSnapshot, checkArchive },
+                verification,
+                read
+              )
             );
             context.check();
             if (id === undefined) return;
@@ -633,10 +730,17 @@ export class ReplicaRollupMaintenance {
             rollup = await buildVerifiedReplicaRollup(
               snapshot.store,
               {
-                list: this.provider.list.bind(this.provider),
-                get: read,
+                list: createReplicaList(this.provider),
+                get: async name => {
+                  await context.yieldToSync?.();
+                  checkSnapshot();
+                  return read(name);
+                },
                 prepareRollup: read.prepareRollup,
                 putImmutable: async (name, bytes) => {
+                  await context.yieldToSync?.();
+                  checkSnapshot();
+                  if (name.includes("/rollups/manifests/")) checkArchive();
                   await this.provider.putImmutable(name, bytes);
                   context.onRollupUpload?.(bytes.byteLength);
                 },
@@ -656,9 +760,8 @@ export class ReplicaRollupMaintenance {
         context.check();
         const verified = rollup;
         const check = () => {
-          context.check();
-          if (target && target !== this.provider.targetIdentity)
-            throw new ReplicaProviderSessionChanged();
+          checkSnapshot();
+          validate(verified.id);
         };
         const current = () => {
           check();
@@ -670,6 +773,8 @@ export class ReplicaRollupMaintenance {
             this.schemaRevision === verified.manifest.schemaRevision
           );
         };
+        await context.yieldToSync?.();
+        check();
         let restoredPages = 0;
         const result = await this.measure("rollup-adopt", () =>
           receiveReplicaRollup(

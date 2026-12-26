@@ -43,7 +43,7 @@ fn original(
     r: &RecoveryRequest,
     state: &[u8],
 ) -> Result<Option<(String, String)>, String> {
-    let cache = json!([r.source, r.document]).to_string();
+    let cache = crate::content_history::archive_key(&r.source, &r.document, &r.generation);
     let mobile: Option<String> = db
         .query_row(
             "SELECT metadata FROM history_cache.local_content_history
@@ -55,7 +55,7 @@ fn original(
         .optional()
         .map_err(sql)?;
     if let Some(metadata) = mobile {
-        return Ok(Some((cache, metadata)));
+        return Ok(Some((json!([r.source, r.document]).to_string(), metadata)));
     }
     let closed:Option<(i64,String)>=db.query_row("SELECT sequence,metadata FROM document_history_entries
         WHERE document_id=? AND revision=? AND sequence=checkpoint AND byte_count=? AND json_extract(metadata,'$.kind')='baseline'
@@ -91,7 +91,7 @@ fn cache_basis(
     state: &[u8],
     candidate: &Recovery,
 ) -> Result<Option<String>, String> {
-    let cache_id = json!([r.source, r.document]).to_string();
+    let cache_id = crate::content_history::archive_key(&r.source, &r.document, &r.generation);
     let mut query = db
         .prepare(
             "SELECT sequence,checkpoint,metadata,state FROM history_cache.local_content_history

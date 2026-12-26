@@ -9,7 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 #[path = "replica_pages.rs"]
@@ -18,6 +18,8 @@ pub(crate) mod pages;
 pub(crate) mod receipt;
 
 const PART_BYTES: usize = 512 * 1024;
+const RELEASE_BYTES: u64 = 8 * 1024 * 1024;
+pub(super) const FULL: &str = "REPLICA_STORAGE_FULL: 后台升级空间不足，已保存的本机编辑保留";
 const FAILURE: &str = "REPLICA_SNAPSHOT_FAILED: 规划快照不可用，原资料与队列保留";
 
 pub(super) fn copy_snapshot_pages(db: &Connection, destination: &Connection) -> Result<(), String> {
@@ -29,10 +31,31 @@ fn copy_pages(
     destination: &Connection,
     cancelled: &AtomicBool,
 ) -> Result<(), String> {
+    backup_database(db, destination, cancelled)?;
+    // Backup会更新目标的schema cookie；隔离规划必须继续使用来源捕获见证。
+    let cookie: i64 = db
+        .pragma_query_value(None, "schema_version", |row| row.get(0))
+        .map_err(|_| FAILURE)?;
+    destination
+        .pragma_update(None, "schema_version", cookie)
+        .map_err(|_| FAILURE)?;
+    Ok(())
+}
+
+pub(super) fn backup_database(
+    db: &Connection,
+    destination: &Connection,
+    cancelled: &AtomicBool,
+) -> Result<(), String> {
     if db.is_autocommit() {
         return Err(FAILURE.into());
     }
-    // 来源读事务固定同一版本；只复制私有文件，不序列化完整映像。
+    // 来源读事务固定同一版本，失败时由 SQLite 回滚整个目标写事务。
+    #[cfg(unix)]
+    let destination_file = destination
+        .path()
+        .filter(|file| !file.is_empty())
+        .map(PathBuf::from);
     let backup = unsafe {
         ffi::sqlite3_backup_init(
             destination.handle(),
@@ -44,9 +67,23 @@ fn copy_pages(
     if backup.is_null() {
         return Err(FAILURE.into());
     }
+    let mut steps = 0;
     let status = loop {
         if cancelled.load(Ordering::Relaxed) {
             break ffi::SQLITE_INTERRUPT;
+        }
+        // 复制期间其他文件也可能增长。让出保留空间前仍须正常结束 backup 句柄。
+        steps += 1;
+        #[cfg(unix)]
+        if steps % 64 == 0
+            && destination_file.as_ref().is_some_and(|file| {
+                rustix::fs::statvfs(file).is_ok_and(|disk| {
+                    disk.f_bavail.saturating_mul(disk.f_frsize)
+                        < super::replica_upgrade::pending::RESERVE
+                })
+            })
+        {
+            break ffi::SQLITE_FULL;
         }
         let status = unsafe { ffi::sqlite3_backup_step(backup, 128) };
         if status != ffi::SQLITE_OK {
@@ -57,38 +94,71 @@ fn copy_pages(
     if cancelled.load(Ordering::Relaxed) {
         return Err("REPLICA_SNAPSHOT_CANCELLED: 规划已关闭".into());
     }
+    if status == ffi::SQLITE_FULL || finish == ffi::SQLITE_FULL {
+        return Err("REPLICA_STORAGE_FULL: 规划空间不足，原件和编辑保留".into());
+    }
     if status != ffi::SQLITE_DONE || finish != ffi::SQLITE_OK {
         return Err(FAILURE.into());
     }
-    // Backup会更新目标的schema cookie；隔离规划必须继续使用来源捕获见证。
-    let cookie: i64 = db
-        .pragma_query_value(None, "schema_version", |row| row.get(0))
-        .map_err(|_| FAILURE)?;
-    destination
-        .pragma_update(None, "schema_version", cookie)
-        .map_err(|_| FAILURE)?;
     Ok(())
 }
+// 只回收一次性升级副本。文件系统不支持稀疏区间时保留原占用，空间检查仍生效。
+fn release_extent(file: &File, offset: u64) {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    {
+        use rustix::fs::{fallocate, FallocateFlags};
+        let _ = fallocate(
+            file,
+            FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE,
+            offset,
+            RELEASE_BYTES,
+        );
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        use std::os::fd::AsRawFd;
+        let range = libc::fpunchhole_t {
+            fp_flags: 0,
+            reserved: 0,
+            fp_offset: offset as i64,
+            fp_length: RELEASE_BYTES as i64,
+        };
+        // SAFETY: 文件句柄在调用期间有效，区间参数使用系统声明的布局。
+        unsafe {
+            libc::fcntl(file.as_raw_fd(), libc::F_PUNCHHOLE, &range);
+        }
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "linux")))]
+    let _ = (file, offset);
+}
+
 struct SnapshotFile {
     path: PathBuf,
     file: Option<File>,
     stamp: String,
     bytes: u64,
     sha256: String,
+    streamed: u64,
     replay: Option<super::replica_upgrade::disk::Session>,
 }
 impl Drop for SnapshotFile {
     fn drop(&mut self) {
         drop(self.replay.take());
         drop(self.file.take());
-        let _ = fs::remove_file(&self.path);
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let mut sidecar = self.path.as_os_str().to_os_string();
-            sidecar.push(suffix);
-            let _ = fs::remove_file(PathBuf::from(sidecar));
-        }
+        discard_private_snapshot(&self.path);
     }
 }
+
+// 只读打开 WAL 模式的留底也可能生成共享内存和日志文件。
+pub(super) fn discard_private_snapshot(path: &Path) {
+    let _ = fs::remove_file(path);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        let _ = fs::remove_file(PathBuf::from(sidecar));
+    }
+}
+
 impl SnapshotFile {
     fn freeze(db: &Connection, directory: &Path, cancelled: &AtomicBool) -> Result<Self, String> {
         if db.is_autocommit() {
@@ -114,6 +184,7 @@ impl SnapshotFile {
             stamp,
             bytes: 0,
             sha256: String::new(),
+            streamed: 0,
             replay: None,
         };
         {
@@ -128,7 +199,11 @@ impl SnapshotFile {
         if replica_commit::token(db)? != snapshot.stamp {
             return Err(FAILURE.into());
         }
-        let file = File::open(&snapshot.path).map_err(|_| FAILURE)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&snapshot.path)
+            .map_err(|_| FAILURE)?;
         snapshot.bytes = file.metadata().map_err(|_| FAILURE)?.len();
         if snapshot.bytes < 512
             || snapshot.bytes % 512 != 0
@@ -157,6 +232,42 @@ impl SnapshotFile {
         self.sha256 = receipt::hex(hash.finish());
         Ok(())
     }
+    fn transfer(&mut self, offset: u64, length: usize, consume: bool) -> Result<Vec<u8>, String> {
+        if !consume {
+            if self.streamed != 0 {
+                return Err(FAILURE.into());
+            }
+            return self.read(offset, length);
+        }
+        // 页桥可能在送达后丢失回执，当前分片可由普通命令重读，禁止跳读和回读旧段。
+        let end = offset.checked_add(length as u64).ok_or(FAILURE)?;
+        if self.replay.is_some()
+            || end > self.bytes
+            || !offset.is_multiple_of(PART_BYTES as u64)
+            || (end != self.bytes && length != PART_BYTES)
+            || (offset != self.streamed && end != self.streamed)
+        {
+            return Err(FAILURE.into());
+        }
+        let bytes = self.read(offset, length)?;
+        if offset == self.streamed && offset.is_multiple_of(RELEASE_BYTES) {
+            let file = self.file.as_ref().ok_or(FAILURE)?;
+            #[cfg(unix)]
+            {
+                let disk = rustix::fs::fstatvfs(file).map_err(|_| FULL)?;
+                if disk.f_bavail.saturating_mul(disk.f_frsize)
+                    < super::replica_upgrade::pending::RESERVE + RELEASE_BYTES
+                {
+                    return Err(FULL.into());
+                }
+            }
+            if offset > 0 {
+                release_extent(file, offset - RELEASE_BYTES);
+            }
+        }
+        self.streamed = end;
+        Ok(bytes)
+    }
     fn read(&mut self, offset: u64, length: usize) -> Result<Vec<u8>, String> {
         if self.sha256.len() != 64 {
             return Err("REPLICA_SNAPSHOT_NOT_READY: 快照摘要尚未完成".into());
@@ -174,6 +285,7 @@ impl SnapshotFile {
 }
 
 struct OwnedSnapshot {
+    archive_window: Option<Weak<()>>,
     scope: CaptureScope,
     purpose: SnapshotPurpose,
     snapshot: Arc<Mutex<SnapshotFile>>,
@@ -188,7 +300,8 @@ impl Drop for OwnedSnapshot {
 }
 #[derive(Default)]
 struct Snapshots {
-    freezing: BTreeMap<String, (CaptureScope, Arc<AtomicBool>)>,
+    archive_windows: BTreeMap<String, Arc<()>>,
+    freezing: BTreeMap<String, (CaptureScope, SnapshotPurpose, Arc<AtomicBool>)>,
     files: BTreeMap<String, OwnedSnapshot>,
     roots: HashSet<PathBuf>,
 }
@@ -216,7 +329,16 @@ pub enum SnapshotPurpose {
     UpgradeCapture,
     Receive,
     Upgrade,
+    Archive(#[serde(deserialize_with = "archive_task")] uuid::Uuid),
     Retention,
+}
+fn archive_task<'de, D: serde::Deserializer<'de>>(input: D) -> Result<uuid::Uuid, D::Error> {
+    let task = String::deserialize(input)?;
+    let id = uuid::Uuid::parse_str(&task).map_err(serde::de::Error::custom)?;
+    if id.to_string() != task || id.get_version_num() != 4 {
+        return Err(serde::de::Error::custom("REPLICA_SNAPSHOT_INVALID"));
+    }
+    Ok(id)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -231,6 +353,8 @@ pub struct ReadRequest {
     id: String,
     offset: u64,
     length: usize,
+    #[serde(default)]
+    consume: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -269,13 +393,19 @@ fn read_owned(input: &ReadRequest) -> Result<Value, String> {
     let file = {
         let state = snapshots()?;
         let owned = state.files.get(&input.id).ok_or(FAILURE)?;
-        if !owns(&owned.scope, &input.scope) {
+        if !owns(&owned.scope, &input.scope)
+            || (input.consume
+                && !matches!(
+                    owned.purpose,
+                    SnapshotPurpose::Upgrade | SnapshotPurpose::UpgradeCapture
+                ))
+        {
             return Err("REPLICA_SNAPSHOT_INVALID: 快照来源不符".into());
         }
         Arc::clone(&owned.snapshot)
     };
     let mut snapshot = file.lock().map_err(|_| FAILURE)?;
-    let bytes = snapshot.read(input.offset, input.length)?;
+    let bytes = snapshot.transfer(input.offset, input.length, input.consume)?;
     Ok(json!({"offset":input.offset,"bytes":STANDARD.encode(bytes)}))
 }
 
@@ -297,20 +427,29 @@ pub(crate) fn replay_snapshot<T>(
         (item.snapshot.clone(), item.cancelled.clone())
     };
     let mut snapshot = file.lock().map_err(|_| FAILURE)?;
-    if snapshot.sha256.len() != 64 || cancelled.load(Ordering::Relaxed) {
+    if snapshot.streamed != 0
+        || (snapshot.file.is_none() && snapshot.replay.is_none())
+        || snapshot.sha256.len() != 64
+        || cancelled.load(Ordering::Relaxed)
+    {
         return Err(FAILURE.into());
     }
+    // 磁盘回放独占私有快照。逆放开始后即使校验失败，也不能再按原摘要交给其他读者。
+    drop(snapshot.file.take());
     let SnapshotFile {
         path,
         stamp,
         replay,
         ..
     } = &mut *snapshot;
-    let result = apply(path, stamp, replay)?;
+    let result = apply(path, stamp, replay);
+    if result.is_err() {
+        drop(replay.take());
+    }
     if cancelled.load(Ordering::Relaxed) {
         return Err(FAILURE.into());
     }
-    Ok(result)
+    result
 }
 
 pub(crate) fn validate_active_scope(app: &AppHandle, scope: &CaptureScope) -> Result<(), String> {
@@ -327,6 +466,8 @@ struct UpgradeChunk {
     id: String,
     offset: u64,
     length: usize,
+    #[serde(default)]
+    consume: bool,
 }
 
 fn read_upgrade_chunk(
@@ -359,17 +500,18 @@ fn read_upgrade_chunk(
     {
         return Err(FAILURE.into());
     }
-    snapshot.read(input.offset, input.length)
+    snapshot.transfer(input.offset, input.length, input.consume)
 }
 
-pub(super) fn copy_for_planning(
+pub(super) fn import_for_planning(
     scope: &CaptureScope,
     id: &str,
     bytes: u64,
     hash: &str,
     target: &mut File,
+    target_path: &Path,
 ) -> Result<(), String> {
-    let snapshot = {
+    let (snapshot, upgrade) = {
         let state = snapshots()?;
         let owned = state.files.get(id).ok_or(FAILURE)?;
         let original = &owned.scope.configuration;
@@ -384,11 +526,38 @@ pub(super) fn copy_for_planning(
         {
             return Err("REPLICA_SNAPSHOT_INVALID".into());
         }
-        Arc::clone(&owned.snapshot)
+        (
+            Arc::clone(&owned.snapshot),
+            matches!(
+                owned.purpose,
+                SnapshotPurpose::Upgrade | SnapshotPurpose::UpgradeCapture
+            ),
+        )
     };
     let mut snapshot = snapshot.lock().map_err(|_| FAILURE)?;
-    if snapshot.sha256 != hash || snapshot.bytes != bytes || hash.len() != 64 {
+    if snapshot.streamed != 0
+        || snapshot.replay.is_some()
+        || snapshot.sha256 != hash
+        || snapshot.bytes != bytes
+        || hash.len() != 64
+    {
         return Err("REPLICA_SNAPSHOT_INVALID".into());
+    }
+    // 原生文件适配器拥有独占空文件，同卷可直接接管。接管后仍由适配器核对全文与文件头。
+    if upgrade {
+        use std::io::Write;
+        if snapshot.file.is_some() && fs::rename(&snapshot.path, target_path).is_ok() {
+            *target = snapshot.file.take().ok_or(FAILURE)?;
+            return Ok(());
+        }
+        for offset in (0..bytes).step_by(PART_BYTES) {
+            let chunk =
+                snapshot.transfer(offset, PART_BYTES.min((bytes - offset) as usize), true)?;
+            target
+                .write_all(&chunk)
+                .map_err(super::replica_storage::io)?;
+        }
+        return Ok(());
     }
     let source = snapshot.file.as_mut().ok_or(FAILURE)?;
     source.rewind().map_err(|_| FAILURE)?;
@@ -397,6 +566,18 @@ pub(super) fn copy_for_planning(
         return Err("REPLICA_SNAPSHOT_INVALID".into());
     }
     Ok(())
+}
+
+pub(crate) fn release_window(owner: &str) {
+    if let Ok(mut state) = snapshots() {
+        state.archive_windows.remove(owner);
+        state.files.retain(|_, file| {
+            !file
+                .archive_window
+                .as_ref()
+                .is_some_and(|token| token.upgrade().is_none())
+        });
+    }
 }
 
 pub(crate) fn release(input: &ReleaseRequest) -> Result<(), String> {
@@ -410,16 +591,26 @@ pub(crate) fn release(input: &ReleaseRequest) -> Result<(), String> {
         {
             return Err("REPLICA_SNAPSHOT_INVALID: 快照来源不符".into());
         }
+        if let Some((scope, _, cancelled)) = state.freezing.get(id) {
+            if !owns(scope, &input.scope) {
+                return Err("REPLICA_SNAPSHOT_INVALID: 快照来源不符".into());
+            }
+            cancelled.store(true, Ordering::Relaxed);
+        }
         state.files.remove(id);
     } else {
-        for (scope, cancelled) in state.freezing.values() {
-            if owns(scope, &input.scope) {
+        // 并行归档只按任务 ID 清理，前台会话退出不得回收它的独立快照。
+        let release_scope = |scope: &CaptureScope, purpose: SnapshotPurpose| {
+            !matches!(purpose, SnapshotPurpose::Archive(_)) && owns(scope, &input.scope)
+        };
+        for (scope, purpose, cancelled) in state.freezing.values() {
+            if release_scope(scope, *purpose) {
                 cancelled.store(true, Ordering::Relaxed);
             }
         }
         state
             .files
-            .retain(|_, owned| !owns(&owned.scope, &input.scope));
+            .retain(|_, owned| !release_scope(&owned.scope, owned.purpose));
     }
     Ok(())
 }
@@ -481,7 +672,8 @@ fn open_pinned(
         SnapshotPurpose::Receive => {
             super::replica_exchange::validate_transport(tx, &input.scope, true)?
         }
-        SnapshotPurpose::Upgrade => super::replica_upgrade::ready(tx, &input.scope)?,
+        SnapshotPurpose::Upgrade => super::replica_upgrade::ready_for_window(tx, &input.scope)?,
+        SnapshotPurpose::Archive(_) => super::replica_exchange::validate_state(tx, &input.scope)?,
         SnapshotPurpose::Retention => {
             super::replica_exchange::validate_state(tx, &input.scope)?;
             if cache.is_none() {
@@ -515,11 +707,19 @@ fn open_pinned(
         }
         state.roots.insert(directory.to_owned());
     }
-    let id = uuid::Uuid::new_v4().to_string();
+    let id = match input.purpose {
+        SnapshotPurpose::Archive(task) => task,
+        _ => uuid::Uuid::new_v4(),
+    }
+    .to_string();
+    if state.freezing.contains_key(&id) || state.files.contains_key(&id) {
+        return Err("REPLICA_SNAPSHOT_INVALID: 快照已打开".into());
+    }
     let cancelled = Arc::new(AtomicBool::new(false));
-    state
-        .freezing
-        .insert(id.clone(), (input.scope.clone(), Arc::clone(&cancelled)));
+    state.freezing.insert(
+        id.clone(),
+        (input.scope.clone(), input.purpose, Arc::clone(&cancelled)),
+    );
     drop(state);
     // 占用容量但不持有登记锁，关闭同一作用域可中止正在复制的文件。
     let frozen = (|| {
@@ -537,17 +737,34 @@ fn open_pinned(
                 None
             };
             let mut snapshot = if let Some(boundary) = boundary {
-                boundary.check(&input.scope.configuration)?;
+                boundary.check_writer(&input.scope.configuration)?;
+                if !boundary.has_originals(tx)? {
+                    return Err(FAILURE.into());
+                }
                 let original = boundary.original_file(tx)?;
                 let archive =
                     Connection::open_with_flags(original, OpenFlags::SQLITE_OPEN_READ_ONLY)
                         .map_err(|_| FAILURE)?;
                 let old = archive.unchecked_transaction().map_err(|_| FAILURE)?;
+                // 归档副本还需从主库刷新已确认的复制元数据，按原件实际页数额外预留一份。
+                if !super::replica_upgrade::pending::has_space(&old, 3)? {
+                    return Err(FULL.into());
+                }
                 let mut image = SnapshotFile::freeze(&old, directory, &cancelled)?;
                 boundary.refresh_queue(tx, &image.path)?;
                 image.bytes = fs::metadata(&image.path).map_err(|_| FAILURE)?.len();
                 image
             } else {
+                // 先回收中断残留。导入完成即释放冻结文件，回放日志与导入副本不同时占用第三份。
+                if matches!(
+                    input.purpose,
+                    SnapshotPurpose::Upgrade
+                        | SnapshotPurpose::UpgradeCapture
+                        | SnapshotPurpose::Archive(_)
+                ) && !super::replica_upgrade::pending::has_space(tx, 2)?
+                {
+                    return Err(FULL.into());
+                }
                 SnapshotFile::freeze(tx, directory, &cancelled)?
             };
             snapshot.stamp = main_stamp.clone();
@@ -564,6 +781,7 @@ fn open_pinned(
     state.files.insert(
         id,
         OwnedSnapshot {
+            archive_window: None,
             scope: input.scope.clone(),
             purpose: input.purpose,
             snapshot: Arc::new(Mutex::new(snapshot)),
@@ -695,6 +913,17 @@ pub async fn replica_snapshot_open(
     payload: OpenRequest,
 ) -> Result<Value, String> {
     crate::plugin_transport::window_allowed(&window)?;
+    // 窗口同名重建也不能接管已销毁窗口的归档任务。
+    let archive_window = if matches!(payload.purpose, SnapshotPurpose::Archive(_)) {
+        Some(Arc::downgrade(
+            snapshots()?
+                .archive_windows
+                .entry(window.label().to_owned())
+                .or_default(),
+        ))
+    } else {
+        None
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let directory = app
             .path()
@@ -733,6 +962,15 @@ pub async fn replica_snapshot_open(
             drop(db);
             open_pinned(&tx, &payload, &directory, cache, stamp, || drop(cache_lock))?
         };
+        if let Some(token) = archive_window {
+            let id = result["id"].as_str().ok_or(FAILURE)?;
+            let mut state = snapshots()?;
+            if token.upgrade().is_none() {
+                state.files.remove(id);
+                return Err("REPLICA_SNAPSHOT_CANCELLED: 归档窗口已关闭".into());
+            }
+            state.files.get_mut(id).ok_or(FAILURE)?.archive_window = Some(token);
+        }
         seal(result)
     })
     .await
@@ -780,6 +1018,10 @@ pub async fn replica_snapshot_release(
     crate::plugin_transport::window_allowed(&window)?;
     release(&payload)
 }
+
+#[cfg(test)]
+#[path = "replica_snapshot_pressure.rs"]
+mod pressure;
 
 #[cfg(test)]
 mod tests {
@@ -1002,7 +1244,7 @@ mod tests {
         drop(source);
         fs::remove_dir_all(directory).unwrap();
     }
-    fn scope_fixture() -> (Connection, CaptureScope) {
+    pub(super) fn scope_fixture() -> (Connection, CaptureScope) {
         use super::super::capture::{self, CaptureConfiguration};
         let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch(include_str!(
@@ -1698,7 +1940,92 @@ mod tests {
     }
 
     #[test]
+    fn streamed_upgrade_only_retries_the_current_part_and_cannot_reenter_planning() {
+        let _registry = SNAPSHOT_TEST_LOCK.lock().unwrap();
+        let (db, scope) = scope_fixture();
+        let directory = std::env::temp_dir().join(format!("tau-transfer-{}", uuid::Uuid::new_v4()));
+        let freeze = |purpose| {
+            let opened = seal(
+                open(
+                    &db,
+                    &OpenRequest {
+                        scope: scope.clone(),
+                        purpose,
+                    },
+                    &directory,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            (
+                opened["id"].as_str().unwrap().to_owned(),
+                opened["bytes"].as_u64().unwrap(),
+                opened["sha256"].as_str().unwrap().to_owned(),
+            )
+        };
+        let (id, bytes, hash) = freeze(SnapshotPurpose::UpgradeCapture);
+        let part = |offset| ReadRequest {
+            scope: scope.clone(),
+            id: id.clone(),
+            offset,
+            length: PART_BYTES,
+            consume: true,
+        };
+        let wrong = freeze(SnapshotPurpose::Capture);
+        assert!(read(
+            &db,
+            &ReadRequest {
+                id: wrong.0,
+                ..part(0)
+            }
+        )
+        .is_err());
+        assert!(read(&db, &part(PART_BYTES as u64)).is_err());
+        let first = read_upgrade_chunk(
+            UpgradeChunk {
+                id: id.clone(),
+                offset: 0,
+                length: PART_BYTES,
+                consume: true,
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        let repeated = read(&db, &part(0)).unwrap();
+        assert_eq!(STANDARD.encode(first), repeated["bytes"]);
+        read(&db, &part(PART_BYTES as u64)).unwrap();
+        assert!(read(&db, &part(0)).is_err());
+        let path = directory.join("candidate");
+        let mut target = File::create(&path).unwrap();
+        assert!(import_for_planning(&scope, &id, bytes, &hash, &mut target, &path).is_err());
+        release(&ReleaseRequest {
+            scope: scope.clone(),
+            id: None,
+        })
+        .unwrap();
+        let (fresh, length, digest) = freeze(SnapshotPurpose::UpgradeCapture);
+        assert_eq!(digest, hash);
+        import_for_planning(&scope, &fresh, length, &digest, &mut target, &path).unwrap();
+        release(&ReleaseRequest { scope, id: None }).unwrap();
+        drop(target);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(fs::read(&path).unwrap())),
+            hash
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn pinned_reader_keeps_original_version_and_rejects_install_after_local_write() {
+        check_pinned_reader(SnapshotPurpose::Receive);
+    }
+
+    #[test]
+    fn pinned_archive_keeps_original_version_after_local_write_and_rejects_unprepared_input() {
+        check_pinned_reader(SnapshotPurpose::Archive(uuid::Uuid::new_v4()));
+    }
+
+    fn check_pinned_reader(purpose: SnapshotPurpose) {
         let _registry = SNAPSHOT_TEST_LOCK.lock().unwrap();
         let directory = std::env::temp_dir().join(format!("tau-reader-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&directory).unwrap();
@@ -1719,7 +2046,7 @@ mod tests {
             &tx,
             &OpenRequest {
                 scope: scope.clone(),
-                purpose: SnapshotPurpose::Receive,
+                purpose,
             },
             &directory,
             None,
@@ -1728,6 +2055,7 @@ mod tests {
         )
         .unwrap();
         drop(tx);
+        let result = seal(result).unwrap();
         assert_eq!(result["stamp"], before);
         let id = result["id"].as_str().unwrap().to_owned();
         let copy = snapshots().unwrap().files[&id]
@@ -1736,7 +2064,44 @@ mod tests {
             .unwrap()
             .path
             .clone();
-        let frozen = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        if let SnapshotPurpose::Archive(job) = purpose {
+            assert_eq!(id, job.to_string());
+            let duplicate = OpenRequest {
+                scope: scope.clone(),
+                purpose,
+            };
+            assert!(open(&fixture, &duplicate, &directory).is_err());
+            // 前台线程按作用域扫尾时，归档副本应继续可读。
+            release(&ReleaseRequest {
+                scope: scope.clone(),
+                id: None,
+            })
+            .unwrap();
+            let mut request = ReadRequest {
+                scope: scope.clone(),
+                id: id.clone(),
+                offset: 0,
+                length: 512,
+                consume: false,
+            };
+            let header = read(&active, &request).unwrap();
+            assert_eq!(
+                header["bytes"],
+                STANDARD.encode(&fs::read(&copy).unwrap()[..512])
+            );
+            request.consume = true;
+            assert!(read(&active, &request).is_err());
+            let blocked = open(
+                &active,
+                &OpenRequest {
+                    scope: scope.clone(),
+                    purpose: SnapshotPurpose::Archive(uuid::Uuid::new_v4()),
+                },
+                &directory,
+            );
+            assert!(blocked.unwrap_err().starts_with("REPLICA_CAPTURE_PENDING"));
+        }
+        let frozen = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let value = |db: &Connection| {
             db.query_row("SELECT value FROM facts", [], |row| row.get::<_, String>(0))
                 .unwrap()
@@ -1756,6 +2121,7 @@ mod tests {
             id: Some(id),
         })
         .unwrap();
+        assert!(!copy.exists());
         drop(reader);
         drop(active);
         fs::remove_dir_all(directory).unwrap();
@@ -1823,7 +2189,8 @@ mod tests {
                 scope: wrong.clone(),
                 id: id.clone(),
                 offset: 0,
-                length: 512
+                length: 512,
+                consume: false,
             }
         )
         .is_err());
@@ -1842,6 +2209,7 @@ mod tests {
                     id: id.clone(),
                     offset,
                     length: PART_BYTES,
+                    consume: false,
                 },
             )
             .unwrap();
@@ -1871,7 +2239,8 @@ mod tests {
                 scope: scope.clone(),
                 id: id.clone(),
                 offset: 0,
-                length: 512
+                length: 512,
+                consume: false,
             }
         )
         .unwrap_err()

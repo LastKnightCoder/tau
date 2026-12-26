@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { isNetworkCode, networkFailure, type NetworkFailure } from "@tau/shared/network-failure";
 import { Buffer } from "./bytes";
 import { bytesHash } from "./objects";
 import { replicaHttpFailure } from "./schedule";
@@ -203,6 +204,7 @@ const triggers = [
 ] as const;
 const payloadKinds = ["events", "attachments", "fields", "checkpoint", "rollup", "check"] as const;
 export interface ReplicaDiagnosticDetail {
+  readonly fetchStage?: NetworkFailure["stage"];
   readonly watchState?: (typeof watchStates)[number];
   readonly trigger?: (typeof triggers)[number];
   readonly payloadKind?: (typeof payloadKinds)[number];
@@ -292,6 +294,7 @@ export interface ReplicaDiagnosticDetail {
   readonly commitMs?: number;
   readonly setupMs?: number;
   readonly storageStage?: (typeof storageStages)[number];
+  readonly oldGenerationMb?: number;
   readonly peakBytes?: number;
   readonly filesCreated?: number;
   readonly filesClosed?: number;
@@ -423,6 +426,7 @@ const errorCodes = new Set([
   "REPLICA_CAPTURE_CONFLICT",
   "REPLICA_TRANSACTION_ABORTED",
   "REPLICA_FAILURE",
+  "ERR_WORKER_OUT_OF_MEMORY",
   "REPLICA_FIELD_PENDING",
   "REPLICA_FIELD_CAPACITY",
   "REPLICA_FIELD_WAITING",
@@ -484,12 +488,15 @@ const errorCodes = new Set([
   "REPLICA_PROTOCOL_EPOCH_INVALID",
   "REPLICA_PROTOCOL_EPOCH_REQUIRED",
   "REPLICA_DEVICE_RETIRED",
+  "REPLICA_DEVICE_CREDENTIAL_UNAVAILABLE",
+  "REPLICA_ARCHIVE_DEVICE_UNREGISTERED",
   "REPLICA_ACTOR_REPLACEMENT_INVALID",
   "REPLICA_ACTOR_REPLACEMENT_WAITING",
   "REPLICA_PEER_INVALID",
   "REPLICA_PEER_CAPACITY",
   "REPLICA_PEER_UNAVAILABLE",
   "REPLICA_DELETE_INVALID",
+  "REPLICA_CONDITIONAL_WRITE_UNAVAILABLE",
   "REPLICA_DELETE_UNSUPPORTED",
   "REPLICA_DELETE_FORBIDDEN",
   "REPLICA_DELETE_UNCONFIRMED",
@@ -562,13 +569,6 @@ const errorCodes = new Set([
   "SQLITE_CONSTRAINT_TRIGGER",
   "SQLITE_ABORT",
   "SQLITE_INTERRUPT",
-  "ETIMEDOUT",
-  "ECONNREFUSED",
-  "ECONNRESET",
-  "ENOTFOUND",
-  "EAI_AGAIN",
-  "ENETUNREACH",
-  "EHOSTUNREACH",
   "EACCES",
   "ENOENT",
   "ENOSPC",
@@ -577,7 +577,9 @@ const errorCodes = new Set([
   "EIO",
 ]);
 const safeCode = (value: string) =>
-  errorCodes.has(value) || /^REPLICA_HTTP_[1-5][0-9]{2}$/.test(value);
+  errorCodes.has(value) ||
+  /^REPLICA_HTTP_[1-5][0-9]{2}$/.test(value) ||
+  (!value.startsWith("FETCH_") && isNetworkCode(value.replace(/^REPLICA_(?=FETCH_)/, "")));
 export function replicaDiagnosticError(error: unknown): string {
   if (error instanceof Error) {
     const code = /^([A-Z0-9_]+)(?=:|$)/.exec(error.message)?.[1];
@@ -592,22 +594,27 @@ export function replicaDiagnosticError(error: unknown): string {
 }
 
 // 只在记录事件时追溯底层错误，避免改变回放阻塞与重试条件。
-function eventErrorCode(error: unknown): string {
+function eventFailure(error: unknown) {
+  if (error === undefined) return {};
+  const network = networkFailure(error);
+  const stage = network?.stage ? { fetchStage: network.stage } : {};
   try {
     for (let depth = 0; depth < 5; depth++) {
       if (typeof error === "string") error = new Error(error);
       if (!(error instanceof Error)) break;
       const code = replicaDiagnosticError(error);
-      if (code !== "REPLICA_FAILURE") return code;
-      const status = Reflect.get(error, "status");
-      if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599)
-        return `REPLICA_HTTP_${status}`;
+      if (code !== "REPLICA_FAILURE") return { errorCode: code, ...stage };
       error = error.cause;
     }
   } catch {
     // 外部错误对象的属性读取也可能失败。
   }
-  return "REPLICA_FAILURE";
+  const code = network?.code ?? "REPLICA_FAILURE";
+  if (code === "FETCH_CANCELLED") return { errorCode: "REPLICA_CANCELLED", ...stage };
+  return {
+    errorCode: code.startsWith("HTTP_") || code.startsWith("FETCH_") ? `REPLICA_${code}` : code,
+    ...stage,
+  };
 }
 
 // 不包装插件异常，保留会话重绑、取消和服务端退避的原始判断依据。
@@ -636,6 +643,7 @@ const reasons = new Set([
   "deleteObjects",
   "proveObject",
   "proveObjects",
+  "archive",
   "history-proof",
   "replay-unchanged",
   "storage-snapshot",
@@ -850,7 +858,7 @@ export function recordReplicaDiagnostic(
     syncRound,
     phase,
     action,
-    ...(error === undefined ? {} : { errorCode: eventErrorCode(error) }),
+    ...eventFailure(error),
     time: Date.now(),
   };
   try {
@@ -950,6 +958,8 @@ function detail(input: ReplicaDiagnosticDetail): ReplicaDiagnosticDetail {
     string,
     number | string | readonly string[] | NonNullable<ReplicaDiagnosticDetail["foreignKeys"]>
   > = {};
+  if (input.fetchStage === "headers" || input.fetchStage === "body")
+    result.fetchStage = input.fetchStage;
   for (const key of [
     "schemaRevision",
     "protocolEpoch",
@@ -1013,6 +1023,7 @@ function detail(input: ReplicaDiagnosticDetail): ReplicaDiagnosticDetail {
     "encodeMs",
     "commitMs",
     "setupMs",
+    "oldGenerationMb",
     "peakBytes",
     "filesCreated",
     "filesClosed",
@@ -1227,7 +1238,7 @@ export class ReplicaDiagnostics {
       syncRound: this.#round,
       phase,
       action,
-      ...(error === undefined ? {} : { errorCode: eventErrorCode(error) }),
+      ...eventFailure(error),
       time: this.now(),
     };
     this.#events.push(event);
@@ -1286,11 +1297,7 @@ export class ReplicaDiagnostics {
           stable.documentHash,
           stable.eventHash,
         ]);
-    const value = JSON.stringify([
-      phase,
-      stable,
-      error === undefined ? null : eventErrorCode(error),
-    ]);
+    const value = JSON.stringify([phase, stable, eventFailure(error)]);
     const previous = this.#states.get(key);
     const now = this.now();
     // 连续慢回放可能长时间没有状态变化，保留低频耗时样本。

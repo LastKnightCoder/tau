@@ -14,13 +14,22 @@ import { RendererSyncRegistry } from "@tau/plugins/provider-host";
 import type { SyncProvider, RemoteFileInfo } from "@tau/plugins/sync";
 import {
   AutomaticReplicaSync,
+  ReplicaProviderSessionChanged,
   bytesHash,
   libraryObjectRoot,
 } from "@tau/database-replication/transport";
+import { runReplicaArchive } from "@tau/database-replication/archive-coordinator";
 import { replicaResourceGcNames } from "@tau/database-replication/resource-gc-control";
+import { createReplicaList } from "@tau/database-replication/object-listing";
 import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
 import { recentReplicaDiagnostics } from "@tau/database-replication/diagnostics";
 import { PluginReplicaProvider } from "@tau/database-replication/plugin-provider";
+import { fetchFailureReply, readFetchReply } from "../../../src/services/fetch-bridge";
+import {
+  syncFailureReply,
+  syncReplyError,
+  type SyncRendererReply,
+} from "../../../shared/sync-renderer";
 import { openMobileReplicaProvider } from "../../../../mobile/src/app/plugins/replica";
 import { setMobileSettingSnapshot } from "../../../../mobile/src/services/mobileSettingsBridge";
 import { readReplicaRegistration } from "@tau/database-replication/registration";
@@ -263,7 +272,7 @@ it("批量挑战只放行本轮逐项匹配的页，缺项直接下载，旧服�
   await expect(read(names[1])).resolves.toBeUndefined();
 });
 
-it("发布后回读规则失败，重试和摘要截断仍保留具体操作，原因变化后不沿用旧错误", async () => {
+async function publishedProfile() {
   const storage = new ObjectStorage();
   const { provider } = await plugin(storage);
   const store = await peer();
@@ -277,10 +286,6 @@ it("发布后回读规则失败，重试和摘要截断仍保留具体操作，�
   if (!original) throw new Error("未发布规则文件");
   const download = storage.downloadFile.bind(storage);
   const secret = "https://private.invalid/file?token=private-token";
-  storage.downloadFile = async name => {
-    if (name === path) throw new Error("Invalid response: 503: " + secret);
-    return download(name);
-  };
   const report = () => {
     const summary = store.diagnosticSummary();
     const text = replicaFeedbackMessage(
@@ -292,11 +297,94 @@ it("发布后回读规则失败，重试和摘要截断仍保留具体操作，�
     expect(text).not.toContain("private-token");
     expect(text).not.toContain("private.invalid");
     expect(text).not.toContain(store.profile.hash);
-    return text
+    const lines = text
       .split("\n")
       .filter(line => line.startsWith("{"))
-      .map(line => JSON.parse(line))
-      .find(event => event.action === "unconfirmed");
+      .map(line => JSON.parse(line));
+    const failure = lines.find(event => event.action === "unconfirmed");
+    expect(lines[0]).toMatchObject({
+      step: failure.step,
+      errorCode: failure.errorCode,
+      syncRound: failure.syncRound,
+    });
+    expect(lines[0].fetchStage).toBe(failure.fetchStage);
+    expect(lines[0].reason).toBe(failure.reason);
+    return failure;
+  };
+  const failDownload = async (reply: SyncRendererReply) => {
+    const restored = syncReplyError(structuredClone(reply));
+    expect(restored).toMatchObject({ name: reply.errorName, message: reply.error });
+    for (const key of ["cause", "code", "status"]) expect(restored).not.toHaveProperty(key);
+    storage.downloadFile = async name => {
+      if (name === path) throw restored;
+      return download(name);
+    };
+    await expect(sync.syncNow()).rejects.toThrow(restored.message);
+    return report();
+  };
+  return { storage, store, sync, trace, path, original, download, secret, report, failDownload };
+}
+
+// 规则下载故障经过两次 IPC 后曾只剩 Failed to fetch，导致反馈无法区分连接和响应流错误。
+it("下载失败跨两次回执后可定位原因与阶段，诊断不改变重试依据", async () => {
+  const { secret, failDownload } = await publishedProfile();
+  const network = (code: string) => new TypeError("fetch failed", { cause: { code, url: secret } });
+  for (const [failure, stage, errorCode] of [
+    [network("ENOTFOUND"), "headers", "ENOTFOUND"],
+    [network("CERT_HAS_EXPIRED"), "headers", "CERT_HAS_EXPIRED"],
+    [network("UND_ERR_SOCKET"), "headers", "UND_ERR_SOCKET"],
+    [new TypeError("terminated", { cause: network("UND_ERR_SOCKET") }), "body", "UND_ERR_SOCKET"],
+    [network(secret), "headers", "REPLICA_FETCH_UNKNOWN"],
+  ] as const) {
+    const reply = structuredClone(fetchFailureReply(failure, stage));
+    expect(JSON.stringify(reply)).not.toContain("private-token");
+    let rendererError: unknown;
+    try {
+      readFetchReply(reply);
+    } catch (error) {
+      rendererError = error;
+    }
+    expect(rendererError).toMatchObject({ name: failure.name, message: failure.message });
+    expect(await failDownload(syncFailureReply(randomUUID(), rendererError))).toMatchObject({
+      step: "schema-profile-read",
+      reason: "downloadFile",
+      errorCode,
+      fetchStage: stage,
+    });
+  }
+});
+
+it("插件仅给出通用下载错误时明确未知，结构化状态优先，异常字段不进入反馈", async () => {
+  const { secret, failDownload } = await publishedProfile();
+  const cyclic = new TypeError("Failed to fetch");
+  cyclic.cause = cyclic;
+  const unreadable = Object.defineProperty(new TypeError("Failed to fetch"), "cause", {
+    get() {
+      throw new Error(secret);
+    },
+  });
+  const forged = syncFailureReply(randomUUID(), new TypeError("Failed to fetch"));
+  Object.assign(forged, { diagnostic: { code: secret, stage: secret } });
+  const denied = Object.assign(new TypeError("Failed to fetch"), { status: 403 });
+  for (const [reply, errorCode] of [
+    [syncFailureReply(randomUUID(), new TypeError("Failed to fetch")), "REPLICA_FETCH_UNKNOWN"],
+    [syncFailureReply(randomUUID(), denied), "REPLICA_HTTP_403"],
+    [syncFailureReply(randomUUID(), cyclic), "REPLICA_FETCH_UNKNOWN"],
+    [syncFailureReply(randomUUID(), unreadable), "REPLICA_FETCH_UNKNOWN"],
+    [forged, "REPLICA_FETCH_UNKNOWN"],
+  ] as const) {
+    const failure = await failDownload(reply);
+    expect(failure).toMatchObject({ reason: "downloadFile", errorCode });
+    expect(failure.fetchStage).toBeUndefined();
+  }
+});
+
+it("发布后回读规则失败，重试和摘要截断仍保留具体操作，原因变化后不沿用旧错误", async () => {
+  const { storage, store, sync, trace, path, original, download, secret, report } =
+    await publishedProfile();
+  storage.downloadFile = async name => {
+    if (name === path) throw new Error("Invalid response: 503: " + secret);
+    return download(name);
   };
   await expect(sync.syncNow()).rejects.toThrow("503");
   await expect(sync.syncNow()).rejects.toThrow("503");
@@ -433,6 +521,12 @@ it("可选删除只处理明确命名的本库对象，旧插件仍可读写且�
     await expect(provider.deleteObjects([kept])).rejects.toThrow("REPLICA_DELETE_FORBIDDEN");
     expect(await provider.get(kept)).toEqual(new Uint8Array([1, 0, 255]));
   }
+  // 冷却时长恰为 403 秒时仍可重试，不能永久禁用删除。
+  for (const status of [429, 503]) {
+    const message = `REPLICA_HTTP_${status}: Retry-After=403`;
+    storage.denied = new Error(message);
+    await expect(provider.deleteObjects([kept])).rejects.toThrow(message);
+  }
   storage.denied = undefined;
   storage.invalidReply = true;
   await expect(provider.deleteObjects([kept])).rejects.toThrow("回执越出");
@@ -457,8 +551,9 @@ it("按完整对象路径补拉，排序与续读不混淆不同目录的同名�
   expect(await provider.get(`${root}data/z/item.bin`)).toEqual(new Uint8Array([7]));
 });
 
-it("旧插件的完整目录可被整理端口连续读完", async () => {
+it("整理端口读完多页分片时只向旧插件列举一次目录", async () => {
   const storage = new ObjectStorage(),
+    listings = vi.spyOn(storage, "listFiles"),
     { provider } = await plugin(storage),
     prefix = root + "resources/chunks/";
   const paths = Array.from(
@@ -469,8 +564,97 @@ it("旧插件的完整目录可被整理端口连续读完", async () => {
     .reverse()
     .map(path => ({ path, name: path.slice(prefix.length), size: 1 }));
   const result: string[] = [];
-  for await (const name of replicaResourceGcNames(provider, prefix, () => {})) result.push(name);
+  for await (const name of replicaResourceGcNames(provider, prefix, () => undefined))
+    result.push(name);
   expect(result).toEqual(paths);
+  expect(listings).toHaveBeenCalledTimes(1);
+});
+
+it("宿主交错转发同一目录的两轮扫描时各自续读，窗口释放后不再交付余页", async () => {
+  const storage = new ObjectStorage(),
+    { provider, sessions } = await plugin(storage),
+    list = createReplicaList(provider),
+    prefix = root + "data/epoch-1/rollups/manifests/";
+  const path = (index: number) => prefix + index.toString(16).padStart(64, "0") + ".json";
+  const shared = Array.from({ length: 256 }, (_, index) => path(index));
+  for (const name of [...shared, path(256)]) storage.objects.set(name, Uint8Array.of(1));
+  const first = await list(prefix);
+  storage.objects.delete(path(256));
+  storage.objects.set(path(257), Uint8Array.of(2));
+  const second = await list(prefix);
+  for (const page of [first, second]) {
+    expect(page.names).toEqual(shared);
+    expect(page.next).toBeTypeOf("string");
+  }
+  expect(await list(prefix, second.next)).toEqual({ names: [path(257)] });
+  expect(await list(prefix, first.next)).toEqual({ names: [path(256)] });
+  const pending = await list(prefix);
+  sessions.releaseOwner(10);
+  await expect(list(prefix, pending.next)).rejects.toThrow();
+});
+
+it.each(["本地续页", "并发读取"])(
+  "%s 发现会话失效时下轮可直接重试，同目标重绑也拒绝旧页",
+  async trigger => {
+    const storage = new ObjectStorage(),
+      first = await plugin(storage, 10),
+      replacement = await plugin(new ObjectStorage(), 20),
+      prefix = root + "resources/chunks/";
+    for (let index = 0; index < 257; index++)
+      storage.objects.set(prefix + index + ".bin", Uint8Array.of(1));
+    let current = first.provider;
+    const session = new ReplicaProviderSession(async () => current);
+    const list = createReplicaList(session);
+    try {
+      await session.beginRound(async () => undefined);
+      const pending = await list(prefix);
+      const concurrent = await list(prefix);
+      first.sessions.releaseOwner(10);
+      current = replacement.provider;
+      await expect(
+        trigger === "本地续页" ? list(prefix, pending.next) : session.get(prefix + "0.bin")
+      ).rejects.toBeInstanceOf(ReplicaProviderSessionChanged);
+      await session.beginRound(async () => undefined);
+      expect((await list(prefix)).names).toEqual([]);
+      await expect(list(prefix, concurrent.next)).rejects.toBeInstanceOf(
+        ReplicaProviderSessionChanged
+      );
+    } finally {
+      await session.close();
+    }
+  }
+);
+
+it("提供方没有完整目录时按原生游标续读，空目录或列举失败均不另开分页", async () => {
+  const prefix = root + "resources/chunks/";
+  const session = new ReplicaProviderSession(async () => ({
+    async get() {
+      return undefined;
+    },
+    async putImmutable() {
+      throw new Error("列举不能写入");
+    },
+    async list(_prefix, after) {
+      if (after === undefined) return { names: [prefix + "a"], next: "opaque/+==" };
+      if (after === "opaque/+==") return { names: [prefix + "b"] };
+      throw new Error("无效游标");
+    },
+  }));
+  const scan = async () => {
+    const names: string[] = [];
+    for await (const name of replicaResourceGcNames(session, prefix, () => undefined))
+      names.push(name);
+    return names;
+  };
+  try {
+    expect(await scan()).toEqual([prefix + "a", prefix + "b"]);
+    const failure = new Error("offline");
+    vi.spyOn(session, "listAll").mockResolvedValueOnce([]).mockRejectedValueOnce(failure);
+    expect(await scan()).toEqual([]);
+    await expect(scan()).rejects.toBe(failure);
+  } finally {
+    await session.close();
+  }
 });
 
 it("远端重复路径、穿越路径和跨资料库列表不能作为成功补拉", async () => {
@@ -582,9 +766,11 @@ async function s3Server(pageSize = 2) {
   const createS3 = module.createS3SyncProvider;
   const state = {
     denied: false,
+    ignoreCondition: false,
     dropNextPut: false,
     dropNextRead: false,
     objects: new Map<string, Uint8Array>(),
+    reads: [] as string[],
     puts: [] as string[],
     lists: [] as string[],
   };
@@ -592,12 +778,14 @@ async function s3Server(pageSize = 2) {
     void (async () => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const key = decodeURIComponent(url.pathname.replace(/^\/bucket\//, ""));
+      // 连接探测不能消耗业务写入丢回执和后续回读断连的故障注入。
+      const replicaObject = key.startsWith("sync/tau-replica-v1/");
       const fail = (status: number, code: string) => {
         res.writeHead(status, { "Content-Type": "application/xml" });
         res.end(`<Error><Code>${code}</Code></Error>`);
       };
       if (state.denied || !req.headers.authorization) return fail(403, "AccessDenied");
-      if (req.method === "GET" && state.dropNextRead) {
+      if (req.method === "GET" && replicaObject && state.dropNextRead) {
         state.dropNextRead = false;
         req.socket.destroy();
         return;
@@ -622,9 +810,10 @@ async function s3Server(pageSize = 2) {
         for await (const chunk of req) chunks.push(Buffer.from(chunk));
         state.puts.push(key);
         if (req.headers["if-none-match"] !== "*") return fail(400, "MissingCondition");
-        if (state.objects.has(key)) return fail(412, "PreconditionFailed");
+        if (!state.ignoreCondition && state.objects.has(key))
+          return fail(412, "PreconditionFailed");
         state.objects.set(key, Buffer.concat(chunks));
-        if (state.dropNextPut) {
+        if (replicaObject && state.dropNextPut) {
           state.dropNextPut = false;
           state.dropNextRead = true;
           req.socket.destroy();
@@ -633,6 +822,7 @@ async function s3Server(pageSize = 2) {
         res.end();
         return;
       }
+      state.reads.push(key);
       const bytes = state.objects.get(key);
       if (!bytes) return fail(404, "NoSuchKey");
       res.setHeader("Content-Length", bytes.byteLength);
@@ -673,6 +863,21 @@ async function s3Server(pageSize = 2) {
   };
 }
 
+it("S3 服务忽略条件写入时，宿主不能凭已有同内容对象确认本次写入", async () => {
+  const { state, create } = await s3Server();
+  const { provider } = await plugin(create());
+  const name = root + "data/existing.bin";
+  const key = "sync/" + name;
+  const bytes = Uint8Array.of(1, 2, 3);
+  state.objects.set(key, bytes);
+  state.ignoreCondition = true;
+  await expect(provider.putImmutable(name, bytes)).rejects.toThrow(
+    "REPLICA_CONDITIONAL_WRITE_UNAVAILABLE:"
+  );
+  expect(state.puts).not.toContain(key);
+  expect(state.reads).not.toContain(key);
+});
+
 it("官方 S3 插件经真实宿主会话和 HTTP 完成双端增量、离线恢复与晚加入", async () => {
   const { state, create } = await s3Server();
   const left = await peer();
@@ -684,6 +889,27 @@ it("官方 S3 插件经真实宿主会话和 HTTP 完成双端增量、离线恢
   const send = new AutomaticReplicaSync(left, first.provider, 1, 60_000);
   const receive = new AutomaticReplicaSync(right, second.provider, 1, 60_000);
   syncs.push(send, receive);
+  // 支持不可变条件写并不证明存储端能在同一笔提交里撤销旧设备的发布权限。
+  const candidate = await runReplicaArchive({
+    provider: first.provider,
+    scope: {
+      ...namespace,
+      checkpoint: left.checkpoint().id,
+      profile: left.profile.hash,
+      protocolEpoch: 1,
+      schemaRevision: 1,
+    },
+    actor: left.configuration.actor,
+    inspect: async () => {
+      throw new Error("旧提供方不应规划新版归档");
+    },
+    build: async () => {
+      throw new Error("旧提供方不应上传新版归档");
+    },
+    check: () => undefined,
+  });
+  expect(candidate).toBeUndefined();
+  expect([...state.objects.keys()].filter(name => name.startsWith("sync/" + root))).toEqual([]);
   const pending = left.frames().map(bytesHash),
     before = visible(left);
   state.dropNextPut = true;

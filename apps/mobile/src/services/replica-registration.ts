@@ -1,3 +1,5 @@
+import { mobileArchivePairing } from "./replica-background";
+import { createReplicaList } from "@tau/database-replication/object-listing";
 import type { ReplicaProgressListener } from "@tau/database-replication/progress";
 import { canKeepTableResource } from "@tau/collaboration";
 import { isResourceAppearanceLiteral, mediaSourceLocation } from "@tau/collaboration/replication";
@@ -38,7 +40,7 @@ import {
   type ReplicaRegistration,
   type ReplicaRegistrations,
 } from "@tau/database-replication/registration";
-import type { ReplicaObjectProvider } from "@tau/database-replication/transport";
+import { pullReplicaRejoin, type ReplicaObjectProvider } from "@tau/database-replication/transport";
 import { mapTableResources, storedFieldModels } from "@tau/database/model";
 import {
   mainReplicaStorageTypes,
@@ -57,7 +59,7 @@ import { MobileReplicaHost, type MobileReplicaRegistration } from "./replica-hos
 import { mobileReplicaRegistrations } from "./replica-registration-storage";
 import { archiveMobileReplicaResource } from "./replica-resources";
 import { prepareMobilePdfSessions } from "./replica-session-preparation";
-import { bootstrapMobileReplicaWorker } from "./replica-worker/endpoint";
+import { bootstrapMobileReplicaWorker, createMobileReplicaWorker } from "./replica-worker/endpoint";
 
 export type NativeRegistrationObservation = Omit<MainReplicaRegistrationObservation, "catalog"> & {
   readonly exitIntent?: string;
@@ -212,7 +214,17 @@ export async function describeMobileReplicaLibrary(input: ObservationInput) {
   input.check();
   assertContentWriteContext(input.context);
   const original = inspected.dataScope;
+  const archive = await mobileArchivePairing(input.context);
+  input.check();
+  if (
+    registration.archive &&
+    (!archive ||
+      registration.archive.target !== archive.target ||
+      registration.archive.checkpoint !== archive.checkpoint)
+  )
+    throw new Error("REPLICA_PAIRING_NOT_READY");
   return replicaPairing(registration, {
+    archive,
     profileHash: inspected.profile.hash,
     schemaRevision: SCHEMA_REVISION,
     ...(original &&
@@ -782,8 +794,15 @@ export async function prepareMobileReplicaLibrary(input: {
 export async function installMobileReplicaLibrary(
   input: Parameters<typeof prepareMobileReplicaLibrary>[0] & {
     readonly onProgress?: ReplicaProgressListener;
-    readonly checkpointProvider: Pick<ReplicaObjectProvider, "get"> &
-      Partial<Pick<ReplicaObjectProvider, "list">>;
+    readonly rejoin?: {
+      provider: ReplicaObjectProvider;
+      retired: { actor: string; digest: string };
+    };
+    readonly checkpointProvider: Pick<
+      ReplicaObjectProvider,
+      "get" | "archive" | "guardArchiveJoin" | "targetIdentity" | "isCurrent"
+    > &
+      Partial<Pick<ReplicaObjectProvider, "list">> & { ensureConnected?(): Promise<void> };
     readonly signal?: AbortSignal;
   }
 ) {
@@ -823,8 +842,11 @@ export async function installMobileReplicaLibrary(
   );
   if (typeof lease !== "string" || !lease || lease.length > 256)
     throw new Error("REPLICA_REPLY_INVALID: 候选租约回执无效");
-  let result: { ok: true; value: typeof prepared } | { ok: false; error: unknown };
-  const listCheckpointObjects = input.checkpointProvider.list?.bind(input.checkpointProvider);
+  let result:
+    | { ok: true; value: typeof prepared & { configuration: CapturedSourceConfiguration } }
+    | { ok: false; error: unknown };
+  const listCheckpointObjects =
+    input.checkpointProvider.list && createReplicaList(input.checkpointProvider);
   try {
     check();
     const transport: ReplicaInvoke = async <T>(
@@ -864,6 +886,9 @@ export async function installMobileReplicaLibrary(
       } else if (
         [
           "replica_storage",
+          ...(input.rejoin
+            ? ["replica_capture_registration", "replica_capture_observe", "replica_endpoint"]
+            : []),
           "replica_snapshot_open",
           "replica_snapshot_read",
           "replica_snapshot_release",
@@ -877,6 +902,7 @@ export async function installMobileReplicaLibrary(
       if (!cleanup) await current();
       return value;
     };
+    await input.checkpointProvider.ensureConnected?.();
     await bootstrapMobileReplicaWorker(
       { database: prepared.candidate.name, configuration },
       {
@@ -888,6 +914,27 @@ export async function installMobileReplicaLibrary(
       check,
       transport,
       {
+        async guardArchiveJoin() {
+          await current();
+          await input.checkpointProvider.guardArchiveJoin?.();
+          await current();
+        },
+        ...(input.checkpointProvider.archive
+          ? {
+              get targetIdentity() {
+                return input.checkpointProvider.targetIdentity;
+              },
+              isCurrent: () => input.checkpointProvider.isCurrent?.() !== false,
+              archive: async (
+                command: import("@tau/database-replication/archive-coordinator").ReplicaArchiveCommand
+              ) => {
+                await current();
+                const result = await input.checkpointProvider.archive?.(command);
+                await current();
+                return result;
+              },
+            }
+          : {}),
         ...(listCheckpointObjects
           ? {
               async list(prefix: string, after?: string) {
@@ -916,10 +963,31 @@ export async function installMobileReplicaLibrary(
       })
     )
       throw new Error("REPLICA_REGISTRATION_MIGRATION_REQUIRED: 候选基线未就绪，禁止发布");
+    if (input.rejoin) {
+      const worker = await createMobileReplicaWorker(
+        { database: prepared.candidate.name, configuration },
+        { policies: inspected.policies, profile: inspected.profile, profileAnchor: registration },
+        check,
+        transport,
+        input.signal
+      );
+      try {
+        await pullReplicaRejoin(
+          worker.endpoint,
+          input.rejoin.provider,
+          SCHEMA_REVISION,
+          inspected.dataScope,
+          check,
+          input.rejoin.retired
+        );
+      } finally {
+        await worker.close();
+      }
+    }
     input.onProgress?.({ stage: "registering" });
     registration = await registrations.update(await current(), { phase: "active" });
     check();
-    result = { ok: true, value: { ...prepared, registration } };
+    result = { ok: true, value: { ...prepared, registration, configuration } };
   } catch (error) {
     result = { ok: false, error };
   }
@@ -1033,7 +1101,7 @@ export async function restoreMobileReplicaRegistration(input: {
   const observation = await observe();
   if (observation.exitIntent && !observation.hasReplicaMaterial)
     await input.registrations.completeExit(observation.generation, observation.exitIntent);
-  await confirmMobileReplicaActor({
+  const pending = await confirmMobileReplicaActor({
     database: input.context.database,
     observation,
     registrations: input.registrations,
@@ -1067,7 +1135,7 @@ export async function restoreMobileReplicaRegistration(input: {
   };
   return new MobileReplicaHost(
     {
-      pairingRequired: observation.actorRetired,
+      pairingRequired: observation.actorRetired || !!pending,
       preparation: input.preparation,
       async pendingLocal(scope) {
         const result = await (input.transport ?? invoke)<{ pendingLocal: boolean }>(
@@ -1106,6 +1174,7 @@ export async function restoreMobileReplicaRegistration(input: {
           schemaRevision: registration.schemaRevision,
           dataScope: registration.dataScope,
           schemaHistory: registration.schemaHistory,
+          archive: registration.archive,
         },
         ...(!inspected.initialized
           ? registration.initialization === "join"
@@ -1116,31 +1185,8 @@ export async function restoreMobileReplicaRegistration(input: {
       schemaRevision: inspected.library.schemaRevision,
       dataScope: inspected.dataScope,
       enabled: async () => (await current()).enabled,
-      async refreshScope() {
-        const lineage = await input.registrations.actorReplacement(registration, true);
-        check();
-        if (lineage && (lineage.phase === "pending" || lineage.actor !== registration.actor)) {
-          const completed = await confirmMobileReplicaActor({
-            database: input.context.database,
-            observation: await observe(),
-            registrations: input.registrations,
-            transport: input.transport,
-            check,
-          });
-          if (completed) registration = completed;
-        }
-        return {
-          database: input.context.database,
-          configuration: captureConfiguration(
-            registration,
-            inspected.policies,
-            captured,
-            inspected.profile.hash
-          ),
-        };
-      },
-      async rejoin(endpoint, close, active) {
-        registration = await rejoinMobileReplicaActor({
+      async rejoin(pairing, signal, active) {
+        return rejoinMobileReplicaActor({
           registration,
           registrations: input.registrations,
           scope: {
@@ -1152,20 +1198,12 @@ export async function restoreMobileReplicaRegistration(input: {
               inspected.profile.hash
             ),
           },
-          endpoint,
-          close,
+          pairing,
+          provider: () => input.provider(registration, signal, active),
           check: active,
           transport: input.transport,
+          policies: input.policies,
         });
-        return {
-          database: input.context.database,
-          configuration: captureConfiguration(
-            registration,
-            inspected.policies,
-            captured,
-            inspected.profile.hash
-          ),
-        };
       },
       async ready() {
         if (

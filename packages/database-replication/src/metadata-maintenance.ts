@@ -14,7 +14,7 @@ import {
   REPLICA_ROW_WITNESS_PREFIX,
   replicaRowWitnesses,
 } from "./row-witness";
-import { ROW_STORAGE_FORMAT } from "./rows";
+import { ARCHIVE_ROW_STORAGE_FORMAT, ROW_STORAGE_FORMAT } from "./rows";
 
 export function replicaMetadataStorageReady(db: Database.Database): boolean {
   return replicaRowStorageReady(db) && replicaReferenceStorageCompleted(db);
@@ -81,7 +81,11 @@ export function finalizeReplicaBootstrapStorage(db: Database.Database): void {
 
 export function replicaRowStorageReady(db: Database.Database): boolean {
   const marker = db.prepare("SELECT materialized FROM replica_state WHERE id='main'").pluck().get();
-  return isReplicaBytes(marker) && Buffer.from(marker).equals(ROW_STORAGE_FORMAT);
+  return (
+    isReplicaBytes(marker) &&
+    (Buffer.from(marker).equals(ROW_STORAGE_FORMAT) ||
+      Buffer.from(marker).equals(ARCHIVE_ROW_STORAGE_FORMAT))
+  );
 }
 
 /** 保留原包与队列，只有完整原逻辑行和实际SQL逐类型相等才转换。 */

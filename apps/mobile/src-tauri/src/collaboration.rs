@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::AppHandle;
 
+use crate::database::{capture, MainConnection};
 use crate::setting::resolve_app_dir;
 
 mod cache_adoption;
@@ -464,7 +465,7 @@ pub(crate) fn source_version(conn: &rusqlite::Connection, id: &str) -> Result<Va
 
 fn resolve_recovery_source(
     conn: &mut rusqlite::Connection,
-    main: &rusqlite::Connection,
+    main: &MainConnection,
     id: &str,
 ) -> Result<Value, String> {
     use rusqlite::OptionalExtension;
@@ -472,7 +473,9 @@ fn resolve_recovery_source(
     let Some(mut record) = read_recovery(&tx, id)? else {
         return Ok(Value::Null);
     };
-    let source = crate::database::resolve_collaboration_source(main, &record)?;
+    let main_tx = capture::transaction(main).map_err(|e| e.to_string())?;
+    let source = crate::database::resolve_collaboration_source(&main_tx, &record)?;
+    main_tx.commit().map_err(|e| e.to_string())?;
     if source != record["source"] || !record["sourceVersion"].is_string() {
         if source.is_null() {
             record.as_object_mut().unwrap().remove("source");
@@ -1401,6 +1404,65 @@ mod cache_tests {
         assert_eq!(remaining, ["ambiguous", "foreign"]);
     }
 
+    #[test]
+    fn rejoin_discards_only_the_replaced_local_generation_of_the_same_source() {
+        let db = database();
+        for (id, name, generation) in [
+            ("old", "a.db", "previous"),
+            ("sibling", "b.db", "sibling"),
+            ("fresh", "a.db", "fresh"),
+        ] {
+            let metadata = json!({"mode":"local","source":{"librarySourceId":"source","databaseName":name,"generation":generation,"contentDocumentId":"doc"}});
+            db.execute(
+                "INSERT INTO sessions(id,metadata,state) VALUES(?1,?2,x'01')",
+                rusqlite::params![id, metadata.to_string()],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO document_drafts VALUES(?1,'source',?1,'base',0,x'02','digest',1,0)",
+                [id],
+            )
+            .unwrap();
+            let key = format!("doc:{generation}");
+            db.execute(
+                "INSERT INTO node_views VALUES('source',?1,'node','local','{}','1')",
+                [&key],
+            )
+            .unwrap();
+            db.execute("INSERT INTO migrations VALUES(?1,'source',?1,'{}')", [&key])
+                .unwrap();
+        }
+        let registered = ["a.db", "b.db"].map(|name| crate::models::DatabaseItem {
+            name: name.into(),
+            version: 0,
+        });
+        release_rejoined_sessions(&db, "a.db", "source", "previous", &registered).unwrap();
+        let values = |sql: &str| {
+            db.prepare(sql)
+                .unwrap()
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        assert_eq!(
+            values("SELECT id FROM sessions ORDER BY id"),
+            ["fresh", "sibling"]
+        );
+        for table in ["node_views", "migrations"] {
+            assert_eq!(
+                values(&format!(
+                    "SELECT document_id FROM {table} ORDER BY document_id"
+                )),
+                ["doc:fresh", "doc:sibling"]
+            );
+        }
+        assert_eq!(
+            values("SELECT document_id FROM document_drafts ORDER BY document_id"),
+            ["fresh", "sibling"]
+        );
+    }
+
     fn shared_payload() -> SessionCacheWrite {
         let mut initial = payload(&[1, 2], None);
         initial.metadata = json!({
@@ -1463,24 +1525,26 @@ mod cache_tests {
         }
     }
 
-    fn shared_main_database() -> rusqlite::Connection {
+    fn shared_main_database() -> MainConnection {
         let main = rusqlite::Connection::open_in_memory().unwrap();
-        main.execute_batch("CREATE TABLE library_identity(id INTEGER,source_id TEXT);
-            INSERT INTO library_identity VALUES(1,'library');
-            CREATE TABLE contents(id INTEGER,create_time INTEGER);
-            INSERT INTO contents VALUES(7,10);
-            CREATE TABLE content_documents(content_id INTEGER,document_id TEXT,revision TEXT);
-            INSERT INTO content_documents VALUES(7,'body','downloaded');
-            CREATE TABLE collaboration_bindings(content_id INTEGER,content_created_at INTEGER,
-                document_id TEXT,server_url TEXT,source_type TEXT,source_id INTEGER,source_title TEXT);
-            INSERT INTO collaboration_bindings VALUES(7,10,'doc','https://collab.test','article',1,'Title');").unwrap();
-        main
+        main.execute_batch(include_str!(
+            "../../../../packages/db-schema/schema/main.sql"
+        ))
+        .unwrap();
+        main.execute_batch("INSERT INTO library_identity VALUES(1,'library','base',NULL,1);
+            INSERT INTO contents(id,create_time,update_time) VALUES(7,10,10);
+            INSERT INTO content_documents(content_id,document_id,format_version,contract_ids,revision)
+                VALUES(7,'body',4,'[]','downloaded');
+            INSERT INTO collaboration_bindings(content_id,content_created_at,server_url,document_id,source_type,source_id,source_title)
+                VALUES(7,10,'https://collab.test','doc','article',1,'Title');").unwrap();
+        MainConnection::new(main)
     }
 
     #[test]
     fn downloading_rebinds_from_the_new_library_without_rebasing_later_conflicts() {
         let mut db = database();
-        let main = shared_main_database();
+        let mut main = shared_main_database();
+        capture::enable_for_test(&mut main, &["collaboration_bindings"]);
         write_cache_snapshot(&mut db, shared_payload()).unwrap();
         release_library_sessions(&db, "data.db", Some("library"), &[]).unwrap();
         let rebound = resolve_recovery_source(&mut db, &main, "doc").unwrap();
@@ -1490,12 +1554,22 @@ mod cache_tests {
         let observed = resolve_recovery_source(&mut db, &main, "doc").unwrap();
         assert_eq!(observed["source"]["projectionRevision"], "downloaded");
         assert_eq!(observed["sourceVersion"], rebound["sourceVersion"]);
+        assert_eq!(capture::pending_for_test(&main), 0);
         main.execute(
             "UPDATE collaboration_bindings SET content_created_at=11",
             [],
         )
         .unwrap();
+        let before = capture::pending_for_test(&main);
+        main.execute_batch("CREATE TEMP TRIGGER fail_capture BEFORE INSERT ON main.replica_capture_parts BEGIN SELECT RAISE(ABORT,'capture fault'); END").unwrap();
+        assert!(resolve_recovery_source(&mut db, &main, "doc")
+            .unwrap_err()
+            .contains("capture fault"));
+        assert_eq!(capture::pending_for_test(&main), before);
+        assert_eq!(read_recovery(&db, "doc").unwrap(), Some(observed));
+        main.execute_batch("DROP TRIGGER fail_capture").unwrap();
         let detached = resolve_recovery_source(&mut db, &main, "doc").unwrap();
+        assert_eq!(capture::pending_for_test(&main), before + 1);
         assert!(detached.get("source").is_none());
         assert_ne!(detached["sourceVersion"], rebound["sourceVersion"]);
         let invalid_binding: bool = main
@@ -2035,6 +2109,26 @@ pub(crate) fn release_library_sessions(
     workspace: Option<&str>,
     registered: &[crate::models::DatabaseItem],
 ) -> Result<(), String> {
+    release_sessions(conn, name, workspace, None, registered)
+}
+
+pub(crate) fn release_rejoined_sessions(
+    conn: &rusqlite::Connection,
+    name: &str,
+    workspace: &str,
+    generation: &str,
+    registered: &[crate::models::DatabaseItem],
+) -> Result<(), String> {
+    release_sessions(conn, name, Some(workspace), Some(generation), registered)
+}
+
+fn release_sessions(
+    conn: &rusqlite::Connection,
+    name: &str,
+    workspace: Option<&str>,
+    generation: Option<&str>,
+    registered: &[crate::models::DatabaseItem],
+) -> Result<(), String> {
     let unambiguous = |alias: &str| {
         !registered.iter().any(|item| {
             item.name != name
@@ -2048,44 +2142,54 @@ pub(crate) fn release_library_sessions(
         .map_err(|e| e.to_string())?;
     let result = (|| {
         let source_version = uuid::Uuid::new_v4().to_string();
-        let owned = "(json_extract(metadata,'$.source.librarySourceId')=?3 OR (json_extract(metadata,'$.source.librarySourceId') IS NULL AND json_extract(metadata,'$.source.databaseName') IN (?1,?2)))";
+        let owned = if generation.is_some() {
+            "(json_extract(metadata,'$.source.librarySourceId')=?3
+                AND json_extract(metadata,'$.source.databaseName') IN (?1,?2)
+                AND json_extract(metadata,'$.source.generation')=?4)"
+        } else {
+            "(?4 IS NULL AND (json_extract(metadata,'$.source.librarySourceId')=?3 OR
+                (json_extract(metadata,'$.source.librarySourceId') IS NULL AND json_extract(metadata,'$.source.databaseName') IN (?1,?2))))"
+        };
         let local =
             format!("{owned} AND coalesce(json_extract(metadata,'$.mode'),'shared')='local'");
+        // 同源的其他本机副本共用 workspace，重配只释放旧代次的明确文档。
+        for table in ["node_views", "migrations"] {
+            conn.execute(
+                &format!("DELETE FROM {table} WHERE workspace_id=?3 AND (?4 IS NULL OR document_id IN (
+                    SELECT coalesce(json_extract(metadata,'$.source.contentDocumentId'),id) || ':' || ?4 FROM sessions WHERE {owned}
+                    UNION ALL SELECT id FROM sessions WHERE {local}
+                ))"),
+                rusqlite::params![stem, full, workspace, generation],
+            ).map_err(|e|e.to_string())?;
+        }
         for table in ["updates", "resources", "input_drafts", "document_drafts"] {
             conn.execute(
                 &format!("DELETE FROM {table} WHERE document_id IN (SELECT id FROM sessions WHERE {local})"),
-                rusqlite::params![stem, full,workspace],
+                rusqlite::params![stem, full, workspace, generation],
             )
             .map_err(|e| e.to_string())?;
         }
         conn.execute(
             &format!("DELETE FROM entity_holds WHERE holder IN (SELECT 'document:' || id FROM sessions WHERE {local})"),
-            rusqlite::params![stem, full,workspace],
+            rusqlite::params![stem, full, workspace, generation],
         )
         .map_err(|e| e.to_string())?;
         conn.execute(
             &format!("DELETE FROM sessions WHERE {local}"),
-            rusqlite::params![stem, full, workspace],
+            rusqlite::params![stem, full, workspace, generation],
         )
         .map_err(|e| e.to_string())?;
         conn.execute(
-            &format!("UPDATE sessions SET metadata=json_set(json_remove(metadata,'$.source'),'$.sourceVersion',?4) WHERE {owned}"),
-            rusqlite::params![stem, full, workspace, source_version],
+            &format!("UPDATE sessions SET metadata=json_set(json_remove(metadata,'$.source'),'$.sourceVersion',?5) WHERE {owned}"),
+            rusqlite::params![stem, full, workspace, generation, source_version],
         )
         .map_err(|e| e.to_string())?;
         let recovery_owned = owned.replace("metadata", "value");
         conn.execute(
-            &format!("UPDATE settings SET value=json_set(json_remove(value,'$.source'),'$.sourceVersion',?4) WHERE key LIKE 'session-recovery:%' AND {recovery_owned}"),
-            rusqlite::params![stem, full, workspace, source_version],
+            &format!("UPDATE settings SET value=json_set(json_remove(value,'$.source'),'$.sourceVersion',?5) WHERE key LIKE 'session-recovery:%' AND {recovery_owned}"),
+            rusqlite::params![stem, full, workspace, generation, source_version],
         )
         .map_err(|e| e.to_string())?;
-        for table in ["node_views", "migrations"] {
-            conn.execute(
-                &format!("DELETE FROM {table} WHERE workspace_id=?1"),
-                rusqlite::params![workspace],
-            )
-            .map_err(|e| e.to_string())?;
-        }
         Ok(())
     })();
     conn.execute_batch(if result.is_ok() { "COMMIT" } else { "ROLLBACK" })

@@ -12,6 +12,7 @@ import {
   type ReplicaFactGcMark,
 } from "./fact-gc-mark";
 import {
+  matchesReplicaGcMembership,
   readReplicaGcControlFields,
   readReplicaGcMaterial,
   publishReplicaGcMaterial,
@@ -119,10 +120,57 @@ export function replicaFactGcReplies(
 }
 
 export interface ReplicaFactGcAuthorization {
+  /** 只用于本机发起提交前复核，不改变已提交事件的接纳材料。 */
+  readonly probe?: Uint8Array;
   readonly plan: Uint8Array;
   readonly quarantine: Uint8Array;
   readonly held: readonly Uint8Array[];
   readonly confirmed: readonly Uint8Array[];
+}
+
+export function replicaFactGcMarkMatchesProbe(
+  mark: ReplicaFactGcMark,
+  probe: ReplicaGcMaterial<ReplicaFactGcProbe>
+) {
+  return (
+    probe.value.mode === "execute" &&
+    mark.nonce === probe.id &&
+    mark.handler === probe.value.handler &&
+    canonicalJson(mark.scope) === canonicalJson(probe.value.scope) &&
+    canonicalJson(mark.horizon) === canonicalJson(probe.value.horizon) &&
+    canonicalJson(mark.entries) === canonicalJson(probe.value.entries) &&
+    canonicalJson(mark.participants.map(member => member.actor)) ===
+      canonicalJson(probe.value.actors)
+  );
+}
+
+export function verifyReplicaFactGcMembership(
+  mark: ReplicaFactGcMark,
+  issuer: string,
+  peers: ReplicaPeerView,
+  original?: Uint8Array
+) {
+  if (original) {
+    const probe = readReplicaFactGcProbe(original, mark.scope, mark.nonce);
+    if (
+      issuer !== probe.value.issuer ||
+      !replicaFactGcMarkMatchesProbe(mark, probe) ||
+      !matchesReplicaGcMembership("fact", probe.value, peers)
+    )
+      return invalid();
+    return;
+  }
+  const membership = replicaResourceGcMembership(peers, mark.scope);
+  if (
+    /^[a-f0-9]{64}$/.test(mark.nonce) ||
+    peers.recovered ||
+    peers.retirementDigests?.length ||
+    !membership ||
+    canonicalJson(membership.actors) !==
+      canonicalJson(mark.participants.map(member => member.actor)) ||
+    !replicaVectorCovers(membership.horizon, mark.horizon)
+  )
+    return invalid();
 }
 
 /** 只验证共同控制事实；新鲜成员检查仅用于发起删除，不阻止接纳已经核准的迟到事实。 */
@@ -176,15 +224,7 @@ export function verifyReplicaFactGcAuthorization(
       canonicalJson(held.map(receipt => ({ actor: receipt.value.actor, receipt: receipt.id })))
   )
     return invalid();
-  if (peers) {
-    const membership = replicaResourceGcMembership(peers, mark.scope);
-    if (
-      !membership ||
-      canonicalJson(membership.actors) !== canonicalJson(actors) ||
-      !replicaVectorCovers(membership.horizon, mark.horizon)
-    )
-      return invalid();
-  }
+  if (peers) verifyReplicaFactGcMembership(mark, round.value.issuer, peers, input.probe);
   return { id, mark, issuer: round.value.issuer, round: round.id };
 }
 

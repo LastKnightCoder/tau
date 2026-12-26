@@ -418,7 +418,8 @@ export function proposeReplicaHistoryGc(
   store: ReplicaStore,
   schemaRevision: number,
   local?: Parameters<typeof observeReplicaHistoryGc>[2],
-  ids?: readonly string[]
+  ids?: readonly string[],
+  excluded?: ReadonlySet<string>
 ) {
   const observation = observeReplicaHistoryGc(store, schemaRevision, local),
     versions = new Map(observation.versions.map(version => [version.id, version])),
@@ -435,6 +436,7 @@ export function proposeReplicaHistoryGc(
             version.original &&
             version.guards &&
             !dependencies.needed.has(version.id) &&
+            !excluded?.has(version.id) &&
             (!selected || selected.has(version.id))
         )
         .slice(0, 256)

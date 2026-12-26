@@ -16,7 +16,7 @@ import { whiteboardValidationPolicies } from "../../main/modules/database-replic
 import { mainReplicaStoreOptions } from "@tau/database-replication/main/storage";
 import { desktopReplicaCodecs } from "../../main/modules/database-replication/codecs";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
-import { ReplicaStore } from "@tau/database-replication/store";
+import { ReplicaStore, type ReplicaStoreOptions } from "@tau/database-replication/store";
 import { managedReplicaDatabase } from "../../main/modules/database-replication/managed";
 import { desktopMainReplicaStoreOptions } from "../../main/modules/database-replication/main-storage";
 import { ensureMainSchema, initializeReplicaMainSchema } from "../../main/modules/main-schema";
@@ -40,7 +40,12 @@ export async function peer(
   actor: string,
   checkpoint?: ReplicaCheckpoint,
   path = ":memory:",
-  control: { fail: boolean; corruptLegacy?: boolean } = { fail: false },
+  control: {
+    fail: boolean;
+    corruptLegacy?: boolean;
+    maxTransactions?: number;
+    publicationPolicy?: ReplicaStoreOptions["publicationPolicy"];
+  } = { fail: false },
   fullReplay = false
 ) {
   const database = new Database(path);
@@ -51,6 +56,9 @@ export async function peer(
   if (!checkpoint && !database.prepare("SELECT 1 FROM replica_state").get())
     ContentIdentityTable.establishBaseline(database);
   const declaration = policies(database),
+    storage = fullLibrary
+      ? desktopMainReplicaStoreOptions(declaration)
+      : mainReplicaStoreOptions(declaration, {}),
     store = await ReplicaStore.open(
       new ReplicaDriver({}, database),
       { ...namespace, actor },
@@ -59,13 +67,14 @@ export async function peer(
       undefined,
       desktopReplicaCodecs,
       {
-        eventWindow: fullReplay ? false : undefined,
+        publicationPolicy: control.publicationPolicy,
+        eventWindow: fullReplay ? false : { maxTransactions: control.maxTransactions },
+        lateEventPolicy: storage.lateEventPolicy,
+        replayByRow: storage.replayByRow,
+        replayDisjoint: storage.replayDisjoint,
         projector(db, profile, scope) {
-          const projection = (
-            fullLibrary
-              ? desktopMainReplicaStoreOptions(declaration)
-              : mainReplicaStoreOptions(declaration, {})
-          ).projector!(db, profile, scope);
+          if (!storage.projector) throw new Error("白板投影未接入");
+          const projection = storage.projector(db, profile, scope);
           return {
             localInputs: projection.localInputs,
             tables: projection.tables,

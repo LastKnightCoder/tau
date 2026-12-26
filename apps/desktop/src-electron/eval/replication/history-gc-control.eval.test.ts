@@ -28,7 +28,7 @@ import {
   type ReplicaObjectProvider,
 } from "@tau/database-replication/transport";
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
-import { canonicalJson } from "@tau/db-schema/replication";
+import { canonicalJson, encodeReplicaPeerRecord } from "@tau/db-schema/replication";
 import readHistory from "@tau/db-schema/src/history-archive/read.sql?raw";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -248,6 +248,7 @@ for (const backend of ["node", "wasm"] as const)
         await syncs[at]!.start();
       };
 
+      let beforeExecute: (() => Promise<void>) | undefined;
       for (const [at, store] of stores.entries()) {
         const endpoint = endpoints[at]!,
           scope = {
@@ -257,18 +258,25 @@ for (const backend of ["node", "wasm"] as const)
             protocolEpoch: 1,
             schemaRevision: 52,
           };
+        const ports = replicaHistoryGcPorts(
+          endpoint,
+          {
+            scope,
+            actor: store.configuration.actor,
+            local: () => replicaLocalFactGcPlans(store.driver.db, library),
+          },
+          true
+        );
         channels.push(
           new ReplicaFactGcChannel(
             provider,
-            replicaHistoryGcPorts(
-              endpoint,
-              {
-                scope,
-                actor: store.configuration.actor,
-                local: () => replicaLocalFactGcPlans(store.driver.db, library),
+            {
+              ...ports,
+              async execute(...args) {
+                await beforeExecute?.();
+                return ports.execute(...args);
               },
-              true
-            ),
+            },
             0
           )
         );
@@ -314,6 +322,32 @@ for (const backend of ["node", "wasm"] as const)
       ).toEqual(["a", "b"]);
       const begin = (mode: "dry-run" | "execute") =>
         syncs[0]!.maintain(context => channels[0]!.begin(context, mode));
+      const removeOfflineActor = async (actor: string) => {
+        const store = stores[0];
+        const base = store.peerView().devices.find(device => device.current)?.watermark;
+        if (!base) throw new Error("本机水位缺失");
+        store.receivePeer(encodeReplicaPeerRecord({ ...base, actor, issuer: actor }));
+        await syncs[0].retireDevice(actor);
+        for (const sync of syncs) {
+          const view = await sync.maintain(context => context.peers());
+          expect(view.verified).toBe(true);
+          expect(
+            view.devices.filter(device => device.state === "active").map(device => device.actor)
+          ).toEqual(["a", "b"]);
+          expect(view.devices.find(device => device.actor === actor)?.state).toBe("retired");
+        }
+      };
+      const stale = await begin("dry-run");
+      await advance(() =>
+        channels[0].status.some(item => item.id === stale.id && item.phase === "dry-run")
+      );
+      await removeOfflineActor("former");
+      await expect(
+        syncs[0].maintain(context => channels[0].execute(context, stale.id))
+      ).rejects.toThrow("REPLICA_FACT_GC_WAITING");
+      expect(stores[0].driver.db.prepare("SELECT id FROM replica_events").pluck().all()).toEqual([
+        "a#1",
+      ]);
       const before = stores.map(store => store.driver.db.serialize());
       const dry = await begin("dry-run");
       await expect(
@@ -338,6 +372,63 @@ for (const backend of ["node", "wasm"] as const)
       for (const [at, store] of stores.entries())
         writeFileSync(join(directory, `veto-${at}.db`), store.driver.db.serialize());
       stores[1]!.driver.db.exec("DELETE FROM private_roots");
+      const expired = await begin("execute");
+      await advance(() => stores.every(store => store.resourceCollectionHeld()));
+      await removeOfflineActor("another");
+      await advance(() => stores.every(store => !store.resourceCollectionHeld()));
+      expect(channels[0].status.find(item => item.id === expired.id)?.phase).toBe("aborted");
+      for (const store of stores) {
+        expect(store.driver.db.prepare("SELECT id FROM replica_events").pluck().all()).toEqual([
+          "a#1",
+        ]);
+        expect(
+          store.driver.db
+            .prepare("SELECT version_key FROM content_history_versions WHERE state IS NULL")
+            .all()
+        ).toEqual([]);
+      }
+      const issuer = channels[0];
+      for (const stage of ["最后一次设备核验", "提交入口"]) {
+        const finalRound = await begin("execute");
+        await advance(() =>
+          channels.every(channel =>
+            channel.status.some(item => item.id === finalRound.id && item.phase === "quarantine")
+          )
+        );
+        let cancelledAtConfirmation = false;
+        await syncs[0].maintain(async context => {
+          const cancel = async () => {
+            await issuer.cancel(finalRound.id, context.check);
+            cancelledAtConfirmation = true;
+          };
+          if (stage === "提交入口") beforeExecute = cancel;
+          await issuer.run({
+            ...context,
+            async peers() {
+              const view = await context.peers();
+              if (
+                stage === "最后一次设备核验" &&
+                issuer.status.some(item => item.id === finalRound.id && item.phase === "quarantine")
+              )
+                await cancel();
+              return view;
+            },
+          });
+        });
+        beforeExecute = undefined;
+        expect(cancelledAtConfirmation, stage).toBe(true);
+        expect(
+          stores[0].driver.db.prepare("SELECT id FROM replica_events").pluck().all(),
+          stage
+        ).toEqual(["a#1"]);
+        await advance(() => stores.every(store => !store.resourceCollectionHeld()));
+        expect(issuer.status.find(item => item.id === finalRound.id)?.phase).toBe("aborted");
+        expect(
+          stores[0].driver.db
+            .prepare("SELECT version_key FROM content_history_versions WHERE state IS NULL")
+            .all()
+        ).toEqual([]);
+      }
       blockConfirmation = true;
       const cancelled = await begin("execute");
       await expect(begin("execute")).rejects.toThrow("REPLICA_FACT_GC_WAITING");

@@ -2,7 +2,8 @@ import type { TablePolicy } from "@tau/db-schema/replication";
 import type { ReplicaRegistration } from "@tau/database-replication/registration";
 
 export interface MobileCandidateFixture {
-  readonly name: "clean" | "commit" | "before" | "after" | "legacy" | "cancel" | "pause";
+  readonly name: "clean" | "commit" | "before" | "after" | "legacy" | "cancel" | "pause" | "rejoin";
+  readonly retired?: { actor: string; digest: string };
   readonly pairing: string;
   readonly incompatiblePolicies?: Readonly<Record<string, TablePolicy>>;
   readonly policies: Readonly<Record<string, TablePolicy>>;

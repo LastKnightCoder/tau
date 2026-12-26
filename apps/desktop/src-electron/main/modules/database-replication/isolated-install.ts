@@ -10,7 +10,12 @@ import { mainReplicaSource } from "@tau/database-replication/main/registration";
 import { desktopReplicaCodecs } from "./codecs";
 import { desktopMainReplicaStoreOptions } from "./main-storage";
 import { domainEventQueue, ReplicaDriver } from "./driver";
-import type { ActivationJob, InstallationStep, InstallationTarget } from "./activation-worker";
+import type {
+  ActivationJob,
+  InstallationStep,
+  InstallationTarget,
+  InstallationNotice,
+} from "./activation-worker";
 
 // 按实际转交的变更计量。原子组超额时整组移交，不能截断结果或省略依赖。
 export function requiresIsolatedInstall(result: ReplicaIncrementalPlan | ReplicaBackgroundPlan) {
@@ -54,6 +59,7 @@ export async function installDesktopPlan(
   mirror: SharedDriver | undefined,
   check: () => void,
   confirm: (step: InstallationStep) => Promise<void>,
+  stage: (notice: InstallationNotice) => void,
   diagnostics: ReplicaStore["diagnostics"]
 ) {
   if (!mirror || job.maintenance !== undefined) throw new Error("REPLICA_PLAN_INVALID");
@@ -90,9 +96,19 @@ export async function installDesktopPlan(
       }
     );
     try {
-      const notice = store.installIsolatedPlan(result, mirror, stamp, current);
+      // 在事务内交接通知内容，不等待主线程。只有 SQLite 提交成功后才允许原连接派发。
+      const committed = new Int32Array(new SharedArrayBuffer(4));
+      store.installIsolatedPlan(result, mirror, stamp, current, change =>
+        stage({ change, committed })
+      );
+      Atomics.store(committed, 0, 1);
       await forwardWriterEvents(db, target, rows => confirm({ phase: "events", rows }));
-      await confirm({ phase: "committed", notice, events: result.events, mode: result.mode });
+      await confirm({
+        phase: "committed",
+        events: result.events,
+        mode: result.mode,
+        reordered: !!result.prepared.reordered,
+      });
       current();
       if (db.pragma("data_version", { simple: true }) !== version)
         throw new Error("REPLICA_PLAN_STALE");

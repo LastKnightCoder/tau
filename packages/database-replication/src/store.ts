@@ -1,3 +1,12 @@
+import { archiveBoundary, coveredEvent, type ArchiveBoundary } from "./archive-boundary";
+export { localReplayLimit } from "./local-replay";
+import { inspectArchiveProgress } from "./archive-progress";
+import {
+  encodeLocalReplay,
+  readLocalReplay,
+  settledReplay,
+  type LocalReplayPrefix,
+} from "./local-replay";
 import { replayJournal, type ReplayCheckpoint } from "./replay-checkpoint";
 import { readPacket, packetLengthSql } from "./packet-storage";
 import type {
@@ -118,7 +127,12 @@ import {
   type NativeScalar,
   type ReplicaImageEvidence,
 } from "./driver";
-import { ReplicaEventWindow, type EventWindowLimits, type LateEventPolicy } from "./event-window";
+import {
+  ReplicaEventWindow,
+  type EventWindowLimits,
+  type LateEventPolicy,
+  type TailReader,
+} from "./event-window";
 import {
   createFactMirror,
   factMirrorDigest,
@@ -143,6 +157,7 @@ import {
   encodeCapturedPacket,
   readReplicaFields,
   replicaFieldMaxBytes,
+  replicaLogicalBytes,
   replicaFieldStorage,
   validateReplicaFieldWire,
   type ReplicaFieldKind,
@@ -195,6 +210,7 @@ import {
   type PublicationPlan,
   type ReplicaPublicationPolicy,
 } from "./publication-queue";
+import { publicationConstraints } from "./publication-constraints";
 import { ReplicaReferenceIndex } from "./reference-index";
 import { completeReplicaReferenceStorage, writeReplicaReferenceBasis } from "./reference-storage";
 import {
@@ -227,7 +243,7 @@ import {
 } from "./rollup-transfer";
 import { decodeStoredRow, type StoredReplicaRow } from "./row-encoding";
 import { ReplicaRowWitnesses, bindReplicaRowWitnesses, replicaRowWitnesses } from "./row-witness";
-import { ROW_STORAGE_FORMAT, ReplicaRows } from "./rows";
+import { ARCHIVE_ROW_STORAGE_FORMAT, ROW_STORAGE_FORMAT, ReplicaRows } from "./rows";
 import { encodeReplicaProfileMaterial } from "./schema-history";
 import { replicaSqlEncoding } from "./sql-fields";
 import {
@@ -442,15 +458,21 @@ export interface ReplicaUpgradeFacts {
 }
 export interface ReplicaStoreOptions {
   readonly stageInstall?: (driver: ReplicaDriver) => Buffer | ReplicaStreamedInstall;
+  readonly stageReplayEvent?: (event: ReplicaEvent) => (() => ReplicaEvent) | undefined;
   readonly stageReplayFields?: (input: ReplicaEvent | LogicalRow) => void;
   readonly batchReceive?: boolean;
   readonly upgradeSession?: UpgradeSession;
   readonly pageSession?: PageSession;
+  readonly fileCapture?: {
+    yieldToHost(): Promise<void>;
+    checkpoint?: ReplicaStoreOptions["upgradeCheckpoint"];
+  };
   readonly onBootstrapProgress?: import("./progress").ReplicaProgressListener;
   /** 升级阶段只提交规则迁移，待收事件留给正式开库。 */
-  readonly upgradeOnly?: boolean;
+  readonly upgradeOnly?: boolean | "metadata";
   /** 结构已就绪，旧同步状态由宿主在隔离副本中升级。此连接须先绑定耐久捕获。 */
   readonly deferUpgradeFrom?: string;
+  readonly localReplayBaseline?: () => string | undefined;
   readonly replayCheckpoint?: ReplayCheckpoint;
   readonly onUpgradeVerified?: (proof: ReplicaUpgradeFacts) => void;
   readonly upgradeCheckpoint?: { prefix?: string; save(prefix: string): void };
@@ -546,6 +568,7 @@ export interface ReplicaStoreOptions {
       readonly maintenance?: unknown;
       readonly workerMirror: boolean;
       readonly appendRevision?: bigint;
+      readonly windowRevision?: bigint;
       readonly beforeInstall?: () => void;
       readonly committed?: (notice: ReplicaCommitted) => void;
     }
@@ -556,6 +579,7 @@ export interface ReplicaStoreOptions {
         stamp: string;
         events: number;
         mode: ReplicaBackgroundPlan["mode"];
+        reordered: boolean;
       }
   >;
   readonly beforeCheckpointInstall?: () => Promise<void>;
@@ -565,6 +589,8 @@ export interface ReplicaStoreOptions {
   readonly lateEventPolicy?: LateEventPolicy;
   /** 只允许行键和已声明引用能确定影响范围的写入。 */
   readonly replayByRow?: (event: ReplicaEvent) => boolean;
+  /** 只允许与已应用后缀完全无交集的更新，不授予撤回旧事件或本机封组的资格。 */
+  readonly replayDisjoint?: TailReader["disjoint"];
   readonly eventWindow?: false | EventWindowLimits;
   /** 返回同一队列内每组原生批次的结束位置（不含）。无法证明可共同发布时逐笔转换。 */
   readonly captureGroupEnds?: (
@@ -604,6 +630,7 @@ interface PreparedData {
   readonly ancestors?: ReadonlySet<string>;
   readonly window?: ReplicaEventWindow;
   readonly windowed: boolean;
+  readonly independentWindow?: boolean;
   readonly reordered?: boolean;
   readonly adoption?: LocalAdoption;
 }
@@ -612,7 +639,7 @@ function hasPhysicalChanges(plan: Pick<PreparedData, "changeset" | "streamed">) 
 }
 /** 仅在受信任的宿主规划线程与所属连接之间传递，不能用作外部导入格式。 */
 export interface ReplicaBackgroundPlan {
-  readonly mode: "full" | "append";
+  readonly mode: "full" | "append" | "window";
   readonly privateCandidates?: PrivateCandidates;
   readonly recovery?: readonly string[];
   readonly profile: string;
@@ -652,10 +679,10 @@ export class ReplicaPlanningInputStale extends Error {
     super("REPLICA_PLAN_STALE");
   }
 }
-/** 只读线程已确认严格追加，但变更集需要在隔离连接重算和安装。 */
-export interface ReplicaIsolatedAppend {
-  readonly appendRevision: bigint;
-}
+/** 只交接同一修订的重判资格，不能把只读线程的候选或前值带到安装连接。 */
+export type ReplicaIsolatedReplay =
+  | { readonly appendRevision: bigint; readonly windowRevision?: never }
+  | { readonly windowRevision: bigint; readonly appendRevision?: never };
 export interface ReplicaIncrementalPlan {
   readonly prepared: ReplicaBackgroundPlan["prepared"];
   readonly window?: WindowSnapshot;
@@ -712,7 +739,7 @@ export interface ReplicaIncrementalPlanner {
     source: ReplicaStore,
     mirror: object,
     input: ReplicaPlanningInput
-  ): Promise<ReplicaIncrementalPlan | ReplicaIsolatedAppend | undefined>;
+  ): Promise<ReplicaIncrementalPlan | ReplicaIsolatedReplay | undefined>;
   advance(mirror: object, bytes: Uint8Array, projections: readonly CapturedRow[]): void;
   reset(): void;
 }
@@ -838,6 +865,7 @@ export class ReplicaStore {
   #verifiedFactsStamp: string | undefined;
   #factMirror: ReplicaDriver | undefined;
   readonly #pageSession?: PageSession;
+  readonly #fileCapture?: ReplicaStoreOptions["fileCapture"];
   readonly #pageScope?: string;
   #auditSource?: { token: string; stamp: string; context: string };
   #cleanMetadataStamp?: string;
@@ -845,13 +873,17 @@ export class ReplicaStore {
   #privateCandidates?: PrivateCandidates;
   #pageLocalTables?: ReadonlySet<string>;
   readonly #lateEventPolicy: LateEventPolicy | undefined;
+  readonly #localReplayBaseline: ReplicaStoreOptions["localReplayBaseline"];
   #replayCheckpoint?: ReplayCheckpoint;
   readonly #stageInstall: ReplicaStoreOptions["stageInstall"];
+  readonly #stageReplayEvent: ReplicaStoreOptions["stageReplayEvent"];
   readonly #stageReplayFields: ReplicaStoreOptions["stageReplayFields"];
   readonly #replayByRow: ReplicaStoreOptions["replayByRow"];
+  readonly #replayDisjoint: ReplicaStoreOptions["replayDisjoint"];
   #eventWindow: ReplicaEventWindow | undefined;
   #publicationReplayRequired = true;
   readonly #publicationQueue: ReplicaPublicationQueue | undefined;
+  readonly #publicationConstraints?: ReturnType<typeof publicationConstraints>;
   #captureReferences?: { stamp: string; index: PublicationReferences };
   readonly #publicationPolicy: ReplicaPublicationPolicy | undefined;
   readonly #chunkedBlobs: ChunkedBlobVerifier;
@@ -912,6 +944,8 @@ export class ReplicaStore {
     if (driver.pages && options.pageSession) {
       this.#pageSession = options.pageSession;
       this.#pageScope = options.pageSession.scope();
+    } else if (!driver.pages && !driver.db.memory) {
+      this.#fileCapture = options.fileCapture;
     }
     this.#backgroundPlan = options.backgroundPlan;
     this.#backgroundVerification = options.diagnosticRole
@@ -932,6 +966,8 @@ export class ReplicaStore {
     this.#localRoots = options.localRoots;
     this.diagnostics = options.diagnostics ?? new ReplicaDiagnostics(configuration);
     this.#stageInstall = options.stageInstall;
+    this.#localReplayBaseline = options.localReplayBaseline;
+    this.#stageReplayEvent = options.stageReplayEvent;
     this.#stageReplayFields = options.stageReplayFields;
     this.#diagnosticRole = options.diagnosticRole ?? "source";
     this.#verificationScope = options.verificationScope;
@@ -1067,6 +1103,10 @@ export class ReplicaStore {
       options.publicationPolicy?.(driver.db, profile, codecs)
     );
     this.#publicationPolicy = publicationPolicy;
+    if (publicationPolicy)
+      this.#publicationConstraints = publicationConstraints(driver.db, profile, bytes =>
+        this.replayEvent(bytes, true)
+      );
     this.#publicationQueue =
       publicationPolicy &&
       new ReplicaPublicationQueue(
@@ -1077,6 +1117,7 @@ export class ReplicaStore {
       );
     this.#lateEventPolicy = options.lateEventPolicy;
     this.#replayByRow = options.replayByRow;
+    this.#replayDisjoint = options.replayDisjoint;
     this.#eventWindow =
       options.eventWindow === false ? undefined : new ReplicaEventWindow(options.eventWindow);
   }
@@ -1206,13 +1247,29 @@ export class ReplicaStore {
         existing.actor_id !== configuration.actor
       )
         throw new Error("复制身份或结构不匹配，必须先完成显式迁移或分支初始化");
+      const archived = store.archiveStart() !== undefined;
+      const format = archived ? ARCHIVE_ROW_STORAGE_FORMAT : ROW_STORAGE_FORMAT;
+      if (
+        archived &&
+        !reader &&
+        !driver.db.readonly &&
+        sameBytes(existing.materialized, ROW_STORAGE_FORMAT)
+      ) {
+        const updated = driver.db
+          .prepare(
+            "UPDATE replica_state SET materialized=? WHERE id='main' AND checkpoint=? AND revision=? AND materialized=?"
+          )
+          .run(format, existing.checkpoint, existing.revision, ROW_STORAGE_FORMAT);
+        if (updated.changes !== 1) throw new Error("REPLICA_PLAN_STALE");
+        existing.materialized = format;
+      }
       if (options.deferUpgradeFrom !== undefined) {
         if (
           reader ||
           !options.backgroundPlan ||
           options.initialization !== "resume" ||
           existing.profile_hash !== options.deferUpgradeFrom ||
-          !sameBytes(existing.materialized, ROW_STORAGE_FORMAT)
+          !sameBytes(existing.materialized, format)
         )
           throw new Error("REPLICA_PROFILE_CHANGED");
         store.#deferredUpgrade = true;
@@ -1220,7 +1277,7 @@ export class ReplicaStore {
       }
       if (existing.profile_hash !== profile.hash) {
         if (reader) throw new Error("REPLICA_PROFILE_CHANGED");
-        if (!sameBytes(existing.materialized, ROW_STORAGE_FORMAT))
+        if (!sameBytes(existing.materialized, format))
           throw new Error(
             "REPLICA_PROFILE_MIGRATION_REQUIRED: 先沿原profile完成旧行存储接管，原材料保留"
           );
@@ -1233,7 +1290,8 @@ export class ReplicaStore {
               options.yieldUpgrade,
               true,
               options.upgradeCheckpoint,
-              options.onUpgradeVerified
+              options.onUpgradeVerified,
+              options.upgradeOnly === "metadata"
             );
             // 交接证明只供原连接首次开库使用，升级连接不能代替普通接收。
             store.#reconciledStamp = undefined;
@@ -1253,7 +1311,7 @@ export class ReplicaStore {
         }
         return store;
       }
-      if (!sameBytes(existing.materialized, ROW_STORAGE_FORMAT))
+      if (!sameBytes(existing.materialized, format))
         throw new Error("REPLICA_STORAGE_DAMAGED: 不支持开发期同步行格式，原资料保留");
       return store;
     }
@@ -2921,11 +2979,19 @@ export class ReplicaStore {
               dependencies: [...captured.event.dependencies, previousPart].sort(),
             }
           : captured.event;
-      const event = validateCapturedEvent(input, this.profile, this.limits);
+      let event = validateCapturedEvent(input, this.profile, this.limits);
+      const rows = appendLocalReplicaEvent(this.profile, captured.observedRows, event, this.codecs);
+      const observed = new Map(captured.observedRows.map(row => [referenceKey(row.ref), row]));
+      const ordered = this.#publicationConstraints?.(event, observed, rows, ref =>
+        this.rowStorage.current(ref)
+      );
+      if (ordered && ordered !== event) {
+        event = validateCapturedEvent(ordered, this.profile, this.limits);
+        timing.dependencyCount = event.dependencies.length;
+      }
       const payload = encodeCapturedPacket(event, replicaFieldStorage(this.driver.db).put);
       if (payload.length > this.limits.maxBytes) throw new Error("复制包超出接纳预算");
       timing.encodeMs = lap();
-      const rows = appendLocalReplicaEvent(this.profile, captured.observedRows, event, this.codecs);
 
       this.driver.db
         .prepare("INSERT INTO replica_events(id,actor,sequence,lamport,payload) VALUES(?,?,?,?,?)")
@@ -2937,7 +3003,6 @@ export class ReplicaStore {
       persistBindings(this.driver.db, captured.bindings, this.profile);
       this.rowStorage.save(rows, event.id);
       this.#referenceIndex?.update(rows);
-      const observed = new Map(captured.observedRows.map(row => [referenceKey(row.ref), row]));
       // 更新仍以旧行追溯原引用；新增行直接复用同一事务刚保存的事实。
       for (const row of rows) {
         const key = referenceKey(row.ref);
@@ -2946,13 +3011,12 @@ export class ReplicaStore {
       const publication = this.#publicationQueue?.capture(
         event,
         ref => observed.get(referenceKey(ref)) ?? this.rowStorage.current(ref),
-        references
+        references,
+        previousPart
       );
       this.driver.db
-        .prepare(
-          "UPDATE replica_state SET next_sequence=?,lamport=?,revision=?,materialized=? WHERE id='main'"
-        )
-        .run(sequence, clock, increment(state.revision), ROW_STORAGE_FORMAT);
+        .prepare("UPDATE replica_state SET next_sequence=?,lamport=?,revision=? WHERE id='main'")
+        .run(sequence, clock, increment(state.revision));
       timing.scopeCount = publication?.scopeCount ?? 0;
       return {
         event,
@@ -3048,7 +3112,10 @@ export class ReplicaStore {
       state.epoch !== this.configuration.epoch ||
       state.source_id !== this.configuration.source ||
       state.profile_hash !== this.profile.hash ||
-      !sameBytes(state.materialized, ROW_STORAGE_FORMAT)
+      !sameBytes(
+        state.materialized,
+        candidate.archiveStart() ? ARCHIVE_ROW_STORAGE_FORMAT : ROW_STORAGE_FORMAT
+      )
     )
       throw new Error("REPLICA_PROFILE_CHANGED");
     if (state.revision !== revision) return;
@@ -3251,7 +3318,10 @@ export class ReplicaStore {
             current.source_id !== this.configuration.source ||
             current.epoch !== this.configuration.epoch ||
             current.profile_hash !== this.profile.hash ||
-            !sameBytes(current.materialized, ROW_STORAGE_FORMAT) ||
+            !sameBytes(
+              current.materialized,
+              writer.archiveStart() ? ARCHIVE_ROW_STORAGE_FORMAT : ROW_STORAGE_FORMAT
+            ) ||
             db
               .prepare("SELECT active FROM replica_install_context WHERE id='main'")
               .pluck()
@@ -3892,7 +3962,8 @@ export class ReplicaStore {
       async sql => this.driver.db.prepare(sql).all() as Record<string, unknown>[],
       after,
       this.driver.db.inTransaction ? undefined : this.driver.stamp(),
-      () => (this.driver.db.inTransaction ? undefined : this.driver.stamp())
+      () => (this.driver.db.inTransaction ? undefined : this.driver.stamp()),
+      this.archiveStart()?.root
     );
   }
   knownEncodings(encodings: readonly string[]): readonly string[] {
@@ -3909,6 +3980,19 @@ export class ReplicaStore {
         encoding_id: string;
       }[];
       known.push(...rows.map(row => row.encoding_id));
+      const archive = this.archiveStart();
+      if (archive) {
+        const hashes = this.driver.db
+          .prepare(
+            `SELECT lower(hex(encoding_hash)) FROM replica_rollup_frames WHERE manifest_hash=? AND encoding_hash IN(${page.map(() => "?").join(",")})`
+          )
+          .pluck()
+          .all(
+            Buffer.from(archive.root, "hex"),
+            ...page.map(hash => Buffer.from(hash, "hex"))
+          ) as string[];
+        for (const hash of hashes) if (!known.includes(hash)) known.push(hash);
+      }
     }
     return known;
   }
@@ -4242,7 +4326,9 @@ export class ReplicaStore {
 
   planPeerHorizon(input: { revision: bigint; horizon: boolean; records: boolean }) {
     return this.readPlanningSnapshot(input.revision, () => ({
-      position: input.horizon ? readReplicaAppliedHorizon(this.driver.db) : undefined,
+      position: input.horizon
+        ? readReplicaAppliedHorizon(this.driver.db, this.archiveStart()?.covered)
+        : undefined,
       records: input.records ? this.peerStore().readSelection() : undefined,
     }));
   }
@@ -4400,6 +4486,15 @@ export class ReplicaStore {
     input: ReturnType<ReplicaStore["decodeReceipt"]>
   ) {
     const { status, detail, event, originalEvent, eventPayload, group } = input;
+    const archive = this.archiveStart();
+    if (archive && event) {
+      if (coveredEvent(archive.covered, event.id) || BigInt(event.clock) <= BigInt(archive.clock)) {
+        if (this.knownEncodings([encoding]).length) return { status };
+        throw new Error("REPLICA_ARCHIVE_INVALID: 输入早于已核验基线");
+      }
+      if (group?.events.some(id => coveredEvent(archive.covered, id)))
+        throw new Error("REPLICA_ARCHIVE_INVALID: 发布组跨越归档边界");
+    }
     this.driver.db
       .prepare(
         "INSERT OR IGNORE INTO replica_inbox(encoding_id,payload,event_id,status,detail) VALUES(?,?,?,?,?)"
@@ -4939,6 +5034,7 @@ export class ReplicaStore {
   }
   async preparePageHorizon(read: Parameters<typeof readCompletePageHorizon>[2]): Promise<void> {
     if (!this.#pageSession || !this.driver.pages) return;
+    if (this.archiveStart()) return;
     const stamp = this.driver.stamp();
     const { revision, profile_hash: profile } = this.state();
     if (
@@ -4967,7 +5063,7 @@ export class ReplicaStore {
         stamp,
         revision: state.revision,
         profile: state.profile_hash,
-        value: readReplicaAppliedHorizon(this.driver.db),
+        value: readReplicaAppliedHorizon(this.driver.db, this.archiveStart()?.covered),
       };
       if (!this.driver.db.inTransaction && this.driver.stamp() === stamp)
         this.#peerHorizon = horizon;
@@ -5046,8 +5142,8 @@ export class ReplicaStore {
       )
     );
   }
-  peerView(): ReplicaPeerView {
-    return this.peerStore().view();
+  peerView(mode?: "maintenance"): ReplicaPeerView {
+    return this.peerStore().view(mode);
   }
   peerRecords(): readonly Uint8Array[] {
     return this.peerStore().outgoing();
@@ -5173,6 +5269,23 @@ export class ReplicaStore {
   prepare(beforeFull?: () => void): PreparedReplicaPlan {
     this.requireLocalPlanning();
     if (!this.driver.db.readonly) this.ensureReferenceIndex();
+    if (
+      !beforeFull &&
+      this.#localReplayBaseline &&
+      this.#publicationReplayRequired &&
+      this.driver.db.prepare("SELECT 1 FROM replica_publications LIMIT 1").get() &&
+      !this.#applyingMaintenance &&
+      !this.#upgradeProgress
+    ) {
+      let cache: string | undefined;
+      try {
+        cache = this.#localReplayBaseline();
+      } catch {
+        /* 缓存不可读时保留原路径。 */
+      }
+      const token = cache && this.localReplayPlan(cache);
+      if (token) return token;
+    }
     const prepare = () => {
       try {
         return this.prepareOnce(true, undefined, false, beforeFull);
@@ -5643,8 +5756,15 @@ export class ReplicaStore {
   }
   async preparePageFacts(progress?: ReplicaStoreOptions["onBootstrapProgress"]): Promise<void> {
     const session = this.#pageSession;
-    if (!session || (this.#factMirror && this.#verifiedFactsStamp === this.driver.stamp())) return;
+    if (!session && !this.#fileCapture) return;
+    if (this.#factMirror && this.#verifiedFactsStamp === this.driver.stamp()) return;
     if (this.driver.db.inTransaction) throw new Error("分页核验需要空闲连接");
+    if (!session) {
+      // 文件副本没有页租约。首笔捕获前分段核验，让出线程并在恢复时检查取消和水位。
+      const file = this.#fileCapture;
+      if (file) await this.auditOpening(file.yieldToHost, progress, true, file.checkpoint);
+      return;
+    }
     const stamp = this.driver.stamp();
     const started = Date.now();
     const beforeReads = session.pageReads?.(this.driver);
@@ -5775,7 +5895,8 @@ export class ReplicaStore {
     yieldToHost?: () => Promise<void>,
     recheckContext = true,
     checkpoint?: ReplicaStoreOptions["upgradeCheckpoint"],
-    verified?: ReplicaStoreOptions["onUpgradeVerified"]
+    verified?: ReplicaStoreOptions["onUpgradeVerified"],
+    metadataOnly = false
   ): Promise<void> {
     const saved = session && upgradePlans.get(session);
     if (session) upgradePlans.delete(session);
@@ -5846,7 +5967,30 @@ export class ReplicaStore {
       this.#prepared.delete(token);
       this.#verifiedFactsStamp = undefined;
       this.#replayCheckpoint = undefined;
-      return this.commitUpgrade(undefined, yieldToHost, false, undefined, verified);
+      return this.commitUpgrade(undefined, yieldToHost, false, undefined, verified, metadataOnly);
+    }
+    // 未知字段的写前值仍是旧端可见的默认值。先保留该值和原包，等本机捕获排空后再统一裁决。
+    if (metadataOnly && this.#unknownState?.materializable) {
+      this.#prepared.delete(token);
+      if (!data || data.adoption || data.windowed || session || contextChanged)
+        throw new Error("REPLICA_UPGRADE_STALE");
+      this.driver.db
+        .transaction(() => {
+          if (this.driver.stamp() !== stamp || data.stamp !== stamp || !this.#factMirror)
+            throw new Error("REPLICA_UPGRADE_STALE");
+          for (const page of this.upgradePages(data.upgradeRows)) this.rowStorage.save(page);
+          this.driver.db
+            .prepare("UPDATE replica_state SET profile_hash=?,revision=? WHERE id='main'")
+            .run(this.profile.hash, increment(data.revision));
+          this.#materializedProfile = this.profile.hash;
+          this.#referenceIndex?.ensure(
+            () => this.rowStorage.currentPages(500),
+            this.#history.hasFutureSchema
+          );
+        })
+        .immediate();
+      this.invalidatePlanning();
+      return;
     }
     if (
       ((session || yieldToHost) && (this.driver.stamp() !== stamp || contextChanged)) ||
@@ -6029,16 +6173,18 @@ export class ReplicaStore {
     saveMirror: (mirror: ReplicaDriver) => Promise<void>,
     progress?: ReplicaStoreOptions["onBootstrapProgress"],
     maintenance?: unknown,
-    appendRevision?: bigint
+    appendRevision?: bigint,
+    windowRevision?: bigint
   ): Promise<ReplicaBackgroundPlan> {
+    const revision = appendRevision ?? windowRevision;
     if (verified) {
       this.restoreVerifiedMirror(this.driver.stamp());
-      // 事实核验本身不足以复用旧发布组，只有同一修订的追加规划才允许重新走增量判定。
+      // 事实核验本身不足以复用旧发布组，追加和独立迟到输入都必须由同一修订重新证明。
       this.#publicationReplayRequired = true;
-      if (appendRevision !== undefined && maintenance === undefined) {
+      if (revision !== undefined && maintenance === undefined) {
         const state = this.state();
         if (
-          state.revision !== appendRevision ||
+          state.revision !== revision ||
           state.profile_hash !== this.profile.hash ||
           state.actor_id !== this.configuration.actor ||
           state.source_id !== this.configuration.source ||
@@ -6074,13 +6220,25 @@ export class ReplicaStore {
     let token: PreparedReplicaPlan;
     try {
       token = this.prepare();
+      const candidate = this.#prepared.get(token);
+      if (
+        candidate &&
+        (candidate.windowed || (windowRevision !== undefined && this.#replay.mode === "append")) &&
+        (windowRevision === undefined ||
+          !candidate.independentWindow ||
+          candidate.adoption ||
+          candidate.reordered)
+      ) {
+        this.#prepared.delete(token);
+        token = this.prepareOnce(false, undefined, true);
+      }
     } finally {
       this.#applyingMaintenance = undefined;
       this.#openingProgress = undefined;
     }
     const plan = this.#prepared.get(token);
     this.#prepared.delete(token);
-    if (!plan || !this.#factMirror || plan.windowed) throw new Error("REPLICA_PLAN_INVALID");
+    if (!plan || !this.#factMirror) throw new Error("REPLICA_PLAN_INVALID");
     // 在隔离连接先验证派生数据。只有零写入的结果可直接确认，实际修复仍走原事务。
     const projectionsCurrent =
       !plan.rowsChanged &&
@@ -6122,7 +6280,7 @@ export class ReplicaStore {
       recovery,
       privateCandidates: verifiedAdmissions ? this.#privateCandidates : undefined,
       window: window?.snapshot(),
-      mode: this.#replay.mode === "append" ? "append" : "full",
+      mode: this.#replay.mode,
       projectionsCurrent,
       admissions: verifiedAdmissions ? undefined : admissions,
       verifiedAdmissions,
@@ -6134,7 +6292,7 @@ export class ReplicaStore {
     yieldToHost: () => Promise<void>,
     progress?: ReplicaStoreOptions["onBootstrapProgress"],
     verifiedOpening?: VerifiedOpening,
-    append?: ReplicaIsolatedAppend & { stamp: string }
+    recheck?: ReplicaIsolatedReplay & { stamp: string }
   ) {
     if (
       !this.#backgroundPlan ||
@@ -6149,11 +6307,11 @@ export class ReplicaStore {
     const scope = this.#verificationScope?.();
     const zone = new Date().getTimezoneOffset();
     if (
-      append &&
-      (append.stamp !== stamp ||
+      recheck &&
+      (recheck.stamp !== stamp ||
         this.#verifiedFactsStamp !== stamp ||
         this.#publicationReplayRequired ||
-        this.state().revision !== append.appendRevision)
+        this.state().revision !== (recheck.appendRevision ?? recheck.windowRevision))
     )
       throw new Error("REPLICA_PLAN_STALE");
     this.requireCapturedPrefix();
@@ -6197,7 +6355,8 @@ export class ReplicaStore {
     let handoff: Awaited<ReturnType<NonNullable<ReplicaStoreOptions["backgroundPlan"]>>>;
     try {
       handoff = await this.#backgroundPlan(this, verified, progress, {
-        appendRevision: append?.appendRevision,
+        appendRevision: recheck?.appendRevision,
+        windowRevision: recheck?.windowRevision,
         workerMirror: !!this.#backgroundVerification,
         committed: change => {
           notice = change;
@@ -6234,6 +6393,7 @@ export class ReplicaStore {
         this.#eventWindow?.clear();
         this.#failedReplay = undefined;
         this.acceptVerifiedFacts(committed);
+        this.#publicationReplayRequired = handoff.reordered;
         this.#projectionScope = scope && scope + ":" + zone;
         this.#replay = { ...this.#replay, mode: handoff.mode, events: handoff.events };
         return;
@@ -6268,8 +6428,9 @@ export class ReplicaStore {
     result: ReplicaBackgroundPlan,
     mirror: ReplicaDriver,
     stamp: string,
-    check: () => void
-  ): ReplicaCommitted {
+    check: () => void,
+    stage: (notice: ReplicaCommitted) => void
+  ): void {
     if (
       this.#diagnosticRole !== "candidate" ||
       this.driver.db.inTransaction ||
@@ -6281,7 +6442,7 @@ export class ReplicaStore {
     const changes: ReplicaCommitted[] = [];
     const release = this.onCommitted(change => changes.push(change));
     try {
-      return this.driver.db
+      this.driver.db
         .transaction(() => {
           check();
           this.adoptBackgroundPlan(
@@ -6295,7 +6456,8 @@ export class ReplicaStore {
           const change = changes[0];
           if (changes.length !== 1 || !change || change.origin !== "remote")
             throw new Error("REPLICA_PLAN_INVALID");
-          return change;
+          stage(change);
+          check();
         })
         .immediate();
     } finally {
@@ -6380,7 +6542,7 @@ export class ReplicaStore {
   planReadOnly(
     input: ReplicaPlanningInput,
     changes: readonly { bytes: Uint8Array; projections: readonly CapturedRow[] }[]
-  ): ReplicaIncrementalPlan | undefined {
+  ): ReplicaIncrementalPlan | ReplicaIsolatedReplay | undefined {
     const db = this.driver.db;
     if (!db.readonly || this.#diagnosticRole !== "candidate")
       throw new Error("REPLICA_PLAN_INVALID");
@@ -6394,20 +6556,33 @@ export class ReplicaStore {
       )
         throw new Error("REPLICA_PLAN_STALE");
       if (state.revision !== input.revision) throw new ReplicaPlanningInputStale();
-      // 大发布组直接交给磁盘规划，避免先在增量线程完整解码并因交接超额重算。
-      if (
-        input.localFirst &&
-        !input.warm &&
-        db
-          .prepare(
-            `SELECT 1 WHERE (SELECT SUM(${packetLengthSql("payload")}) FROM replica_events WHERE id IN (
-           SELECT event_id FROM replica_inbox WHERE status='received' AND event_id IS NOT NULL
-           UNION SELECT event_id FROM replica_applications WHERE status='waiting'
-         ))>4*1024*1024`
-          )
-          .get()
-      )
-        return;
+      let isolated: ReplicaIsolatedReplay | "full" | undefined;
+      // 大批迟到输入可能生成比增量大很多的整行。只请求副本重判，不在两个线程各合并一次。
+      if (input.localFirst && !input.warm) {
+        const pending = db
+          .prepare(`SELECT sum(${packetLengthSql("payload")}) AS bytes, min(lamport) AS first
+          FROM replica_events WHERE id IN (
+            SELECT event_id FROM replica_inbox WHERE status='received' AND event_id IS NOT NULL
+            UNION SELECT event_id FROM replica_applications WHERE status='waiting'
+          )`)
+          .get() as { bytes: bigint | null; first: bigint | null };
+        if (
+          pending.bytes &&
+          pending.bytes > 512n * 1024n &&
+          pending.first !== null &&
+          !input.replayRequired &&
+          input.window &&
+          pending.bytes <= BigInt(input.window.maxBytes) &&
+          db
+            .prepare(`SELECT 1 FROM replica_events e WHERE e.lamport>=? AND EXISTS
+            (SELECT 1 FROM replica_applications a WHERE a.event_id=e.id AND a.status='applied') LIMIT 1`)
+            .get(pending.first)
+        )
+          isolated = { windowRevision: input.revision };
+        else if (pending.bytes && pending.bytes > 4n * 1024n * 1024n) isolated = "full";
+      }
+      // 只读线程正常返回即确认消费变化队列。已有镜像必须先接续，避免并发写使副本失效后漏掉这一段。
+      if (isolated && !this.#factMirror) return isolated === "full" ? undefined : isolated;
       const stamp = this.driver.stamp();
       if (!this.#factMirror) this.restoreVerifiedMirror(stamp);
       else {
@@ -6428,7 +6603,8 @@ export class ReplicaStore {
         }
         this.#verifiedFactsStamp = stamp;
       }
-      if (input.warm) return;
+      if (input.warm || isolated === "full") return;
+      if (isolated) return isolated;
       if (input.ledgerGeneration === undefined) this.#ledger = undefined;
       else if (this.#ledger?.generation === input.ledgerGeneration) this.#ledger.stamp = stamp;
       else this.#ledger = { stamp, generation: input.ledgerGeneration };
@@ -6500,7 +6676,7 @@ export class ReplicaStore {
       throw new Error("REPLICA_PLAN_STALE: 规划期间资料库发生变化，保留输入并重试");
     }
     if (!result) return false;
-    if ("appendRevision" in result) return { ...result, stamp };
+    if ("appendRevision" in result || "windowRevision" in result) return { ...result, stamp };
     const token = Object.freeze({ prepared: true } as const);
     this.#prepared.set(token, {
       ...result.prepared,
@@ -6776,8 +6952,14 @@ export class ReplicaStore {
     forceFull = false,
     beforeFull?: () => void,
     pendingRepairEvents?: ReadonlySet<string>,
-    prefix?: RollupReplayPrefix
+    prefix?: RollupReplayPrefix | LocalReplayPrefix,
+    build?: {
+      clock: bigint;
+      cache?: string;
+      capture?: (rows: readonly LogicalRow[], current: readonly LogicalRow[]) => void;
+    }
   ): PreparedReplicaPlan {
+    const local = prefix && "clock" in prefix ? prefix : undefined;
     const started = Date.now();
     if (
       this.driver.db.inTransaction &&
@@ -6834,6 +7016,7 @@ export class ReplicaStore {
           : undefined,
         forceFull ||
           state.profile_hash !== this.profile.hash ||
+          !!this.#unknownState?.materializable ||
           (hasPublications && this.#publicationReplayRequired),
         this.#verifiedFactsStamp === before
           ? (id, recheckDeferred) => {
@@ -6880,13 +7063,25 @@ export class ReplicaStore {
           ? {
               policy: this.#lateEventPolicy,
               byRow: verified && !this.#history.hasFutureSchema ? this.#replayByRow : undefined,
+              // 仅登记增材规则并不意味着已收到未知字段。存在任何保留原件时不推断独立性。
+              disjoint:
+                verified &&
+                (!this.#history.hasFutureSchema ||
+                  !this.driver.db.prepare("SELECT 1 FROM replica_unknown_state LIMIT 1").get())
+                  ? this.#replayDisjoint
+                  : undefined,
               tail: this.#eventWindow.tail,
               current: ref => this.rowStorage.current(ref),
               baseline: ref => this.rowStorage.baseline(ref),
-              event: id => {
+              event: (id, budget) => {
                 const payload = stored.get(id) as Buffer | undefined;
                 if (!payload) return;
-                const event = this.replayEvent(readPacket(this.driver.db, payload));
+                const bytes = readPacket(this.driver.db, payload);
+                const size = replicaLogicalBytes(this.driver.db, bytes);
+                budget.remaining -= size;
+                if (budget.remaining < 0 || !this.#eventWindow || size > this.#eventWindow.maxBytes)
+                  return;
+                const event = this.replayEvent(bytes);
                 return event.id === id ? event : undefined;
               },
             }
@@ -6894,19 +7089,27 @@ export class ReplicaStore {
         verified && this.#ledger?.stamp === before ? this.#ledger : undefined,
         !checkScopes,
         bytes => this.replayEvent(bytes),
-        !!this.#stageReplayFields
+        !!this.#stageReplayFields,
+        local?.clock,
+        this.archiveStart()?.covered,
+        this.#stageReplayEvent
       );
       if (pendingRepairEvents)
         inputs.decoded = inputs.decoded.filter(event => !pendingRepairEvents.has(event.id));
       inputsAt = Date.now();
       const publications =
-        inputs.incremental || inputs.window
+        inputs.incremental || inputs.window || local
           ? this.publicationsFor(inputs.decoded)
           : this.publications();
       const references = inputs.references;
       // 冻结升级副本在整个规划期间只读，可在安装核对时逐行取回当前值。
       const deferredCurrent =
-        this.#stageReplayFields && !inputs.incremental && !inputs.window && !prefix && !adoption
+        this.#stageReplayFields &&
+        !inputs.incremental &&
+        !inputs.window &&
+        !prefix &&
+        !build &&
+        !adoption
           ? new Set<string>()
           : undefined;
       const relevant = this.rowStorage.relevant(
@@ -6915,7 +7118,7 @@ export class ReplicaStore {
           : inputs.decoded,
         state.profile_hash !== this.profile.hash
           ? this.rowStorage.modifiedRows()
-          : inputs.window?.previousRows,
+          : (local?.rows.values() ?? inputs.window?.previousRows),
         this.#admissions,
         verified &&
           inputs.incremental &&
@@ -6935,15 +7138,24 @@ export class ReplicaStore {
         this.#stageReplayFields,
         deferredCurrent
       );
+      if (build)
+        inputs.decoded = inputs.decoded.filter(event => BigInt(event.clock) <= build.clock);
       if (prefix) {
-        // 保留全部历史的核对范围，只有合并起点和待执行的事件集合可以前移。
+        // 本机证明已绑定旧行与裁决。远端滚动材料仍核对全部历史。
         const rows = new Map(relevant.baseline.map(row => [referenceKey(row.ref), row]));
+        if (local)
+          for (const row of relevant.current) {
+            const key = referenceKey(row.ref);
+            if (local.current.has(key)) rows.set(key, row);
+          }
         for (const [key, row] of prefix.rows) rows.set(key, row);
         relevant.baseline = [...rows.values()].sort((a, b) =>
           compareText(referenceKey(a.ref), referenceKey(b.ref))
         );
-        inputs.decoded = inputs.decoded.filter(event => !prefix.applied.has(event.id));
-        inputs.knownApplied = new Set(prefix.applied);
+        if ("applied" in prefix) {
+          inputs.decoded = inputs.decoded.filter(event => !prefix.applied.has(event.id));
+          inputs.knownApplied = new Set(prefix.applied);
+        }
       }
       const current = new Map<string, LogicalRow>();
       if (checkScopes) for (const row of relevant.current) current.set(referenceKey(row.ref), row);
@@ -6993,9 +7205,11 @@ export class ReplicaStore {
         ...inputs,
         relevant,
         deferredCurrent,
-        publications: prefix
-          ? publications.filter(group => group.events.every(id => !prefix.applied.has(id)))
-          : publications,
+        publications: build
+          ? this.publicationsFor(inputs.decoded)
+          : prefix && "applied" in prefix
+            ? publications.filter(group => group.events.every(id => !prefix.applied.has(id)))
+            : publications,
         hasPublications,
         deferredEvents,
       };
@@ -7410,6 +7624,23 @@ export class ReplicaStore {
         outcomesChanged ||= changed;
         return changed || !pending || retainUnknown || pending.get(value.event);
       });
+      if (
+        build &&
+        !plan.reordered &&
+        !outcomesChanged &&
+        plan.outcomes.length === decoded.length &&
+        plan.outcomes.every(outcome => outcome.status === "applied")
+      )
+        if (build.capture) build.capture(plan.rows, current);
+        else
+          build.cache = encodeLocalReplay(
+            this,
+            build.clock,
+            plan.rows,
+            relevant.baseline,
+            current,
+            settlementVersion(!!this.#replayByRow)
+          );
       let unchangedAdmissions: PreparedData["unchangedAdmissions"];
       if (!rowsChanged && !outcomesChanged && !adoption && !this.#admissions.snapshot()) {
         unchangedAdmissions = planner.admissionSnapshot();
@@ -7475,6 +7706,7 @@ export class ReplicaStore {
         ancestors: noInstall ? undefined : relevant.ancestors,
         window: nextWindow,
         windowed: Boolean(window),
+        independentWindow: window?.previousEvents?.length === 0 && !window.waitingForMembers?.size,
         reordered: plan.reordered,
         adoption: cacheAdoption,
       });
@@ -8281,6 +8513,126 @@ export class ReplicaStore {
       if (!released) db.exec("ROLLBACK TO preview_repair; RELEASE preview_repair");
     }
   }
+  refreshArchiveBoundary() {
+    this.#archive = undefined;
+    this.#baselineIdentity = undefined;
+    this.#peerHorizon = undefined;
+    this.#replayCheckpoint = undefined;
+  }
+  resetArchivePlanning() {
+    this.refreshArchiveBoundary();
+    this.invalidatePlanning();
+  }
+  #archive?: ArchiveBoundary | null;
+  archiveStart() {
+    if (this.#archive === undefined)
+      this.#archive = archiveBoundary(this.state().checkpoint) ?? null;
+    return this.#archive ?? undefined;
+  }
+  async archiveReplayRows(candidate: Readonly<Record<string, string>>) {
+    this.requireLocalPlanning();
+    const stamp = this.driver.stamp();
+    const { candidate: fixed } = await inspectArchiveProgress(this, {
+      common: candidate,
+      waiting: [],
+    });
+    if (canonicalJson(candidate) !== canonicalJson(fixed)) return;
+    const clock = this.archiveClock(candidate);
+    if (!clock || this.driver.stamp() !== stamp || this.verifyReplay()) return;
+    let changes: Map<string, LogicalRow | null> | undefined;
+    const token = this.prepareOnce(false, undefined, true, undefined, undefined, undefined, {
+      clock,
+      capture(rows, current) {
+        const result = new Map(rows.map(row => [referenceKey(row.ref), row]));
+        changes = new Map();
+        for (const row of current) {
+          const key = referenceKey(row.ref),
+            at = result.get(key);
+          if (!at || !sameLogicalRow(at, row)) changes.set(key, at ?? null);
+          result.delete(key);
+        }
+        if (result.size) throw new Error("REPLICA_ARCHIVE_INVALID");
+      },
+    });
+    this.#prepared.delete(token);
+    if (changes && stamp === this.driver.stamp()) return { clock, changes };
+  }
+  private archiveClock(candidate: Readonly<Record<string, string>>) {
+    if (this.protocolEpoch >= 2 || !settledReplay(this) || this.#history.hasFutureSchema) return;
+    const previous = this.archiveStart();
+    if (previous && !replicaVectorCovers(candidate, previous.covered)) return;
+    let clock = 0n;
+    const read = this.driver.db
+      .prepare("SELECT lamport FROM replica_events WHERE actor=? AND sequence=?")
+      .safeIntegers()
+      .pluck();
+    for (const [actor, sequence] of Object.entries(candidate)) {
+      if (sequence === "0" || previous?.covered[actor] === sequence) continue;
+      const last = read.get(actor, BigInt(sequence)) as bigint | undefined;
+      if (!last) return;
+      if (last > clock) clock = last;
+    }
+    return clock;
+  }
+  /** 只在固定的本机副本上生成。完整历史、前段和尾段三份规划都不安装。 */
+  async buildLocalReplayBaseline(): Promise<string | undefined> {
+    this.requireLocalPlanning();
+    const stamp = this.driver.stamp();
+    if (this.protocolEpoch >= 2) return;
+    const progress = await inspectArchiveProgress(this);
+    if (stamp !== this.driver.stamp()) return;
+    const clock = this.archiveClock(progress.candidate);
+    if (!clock) return;
+    // 曾经排队重试的发布组可能被后到的首轮创建抢占唯一键。
+    const reordered = this.verifyReplay();
+    if (reordered) return;
+    const build: { clock: bigint; cache?: string } = { clock };
+    const token = this.prepareOnce(false, undefined, true, undefined, undefined, undefined, build);
+    this.#prepared.delete(token);
+    if (!build.cache || this.driver.stamp() !== stamp) return;
+    const proof = this.localReplayPlan(build.cache);
+    if (!proof) return;
+    this.#prepared.delete(proof);
+    if (this.driver.stamp() === stamp) return build.cache;
+  }
+  private localReplayPlan(cache: string) {
+    if (
+      this.protocolEpoch >= 2 ||
+      this.#history.hasFutureSchema ||
+      this.state().profile_hash !== this.profile.hash
+    )
+      return;
+    try {
+      const stamp = this.driver.stamp();
+      const prefix = readLocalReplay(this, cache, settlementVersion(!!this.#replayByRow));
+      if (!prefix || stamp !== this.driver.stamp()) return;
+      const token = this.prepareOnce(false, undefined, true, undefined, undefined, prefix);
+      const plan = this.#prepared.get(token);
+      if (
+        plan &&
+        !plan.rowsChanged &&
+        !plan.outcomesChanged &&
+        !plan.adoption &&
+        !plan.reordered &&
+        plan.stamp === stamp &&
+        stamp === this.driver.stamp()
+      )
+        return token;
+      this.#prepared.delete(token);
+    } catch {
+      // 可丢弃证明损坏或无法接续，仍须由原路径独立核验。
+    }
+  }
+  assertLocalReplay(cache?: string): boolean {
+    this.requireLocalPlanning();
+    const token = cache && this.localReplayPlan(cache);
+    if (!token) {
+      this.assertOriginalReplay();
+      return false;
+    }
+    this.#prepared.delete(token);
+    return true;
+  }
   assertOriginalReplay(prefix?: RollupReplayPrefix): void {
     this.requireLocalPlanning();
     this.verifyReplay(undefined, prefix);
@@ -8291,6 +8643,7 @@ export class ReplicaStore {
     this.#prepared.delete(token);
     if (!prepared || prepared.rowsChanged || prepared.outcomesChanged)
       throw new Error("REPLICA_ROLLUP_INVALID: 当前状态与原基线完整重放不符，原材料保留");
+    return !!prepared.reordered;
   }
   private refreshStoredProjections(mode: "day" | "all", previousDay?: string): readonly string[] {
     const projected =

@@ -1,4 +1,5 @@
 import { replayOnDisk } from "./disk-replay";
+import { prepareLayoutWindow, type LayoutWindow } from "@tau/database-replication/capture-layout";
 import { rewindUpgradeTail } from "@tau/database-replication/captured-source";
 import { auditCheckpoint, ReplayFields, tailSpool } from "./upgrade-storage";
 import {
@@ -14,6 +15,9 @@ import type { ReplicaChangesetSpool } from "@tau/database-replication/changeset"
 import { ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
 import {
   recoverMainReplicaProfile,
+  readCapturePolicies,
+  completeLegacyPolicies,
+  legacyMobileUpgradeRules,
   recoverMainReplicaProfilePath,
   rememberMainReplicaProfileStep,
 } from "@tau/database-replication/main/profile-material";
@@ -30,6 +34,7 @@ import { ReplicaStore, type ReplicaUpgradeFacts } from "@tau/database-replicatio
 import { bytesHash } from "@tau/database-replication/transport";
 import { requireMainReplicationPolicies } from "@tau/db-schema/main-replication";
 import {
+  classifyReplicaSchemaChange,
   compileReplicationProfile,
   REPLICA_METADATA,
   replicaMetadataPolicies,
@@ -51,12 +56,35 @@ import {
 } from "../replica-file-snapshot";
 import type { WorkerReplicaCalls } from "./protocol";
 
+function readSealedRules(
+  db: import("@tau/database-replication/driver").ReplicaDriver["db"],
+  hash: string,
+  revision: number
+) {
+  const value = db
+    .prepare(
+      "SELECT CASE WHEN length(CAST(value AS BLOB))<=4194304 THEN value END FROM schema_meta WHERE key=?"
+    )
+    .pluck()
+    .get("replica:capture-layout:rules:" + hash);
+  if (typeof value !== "string" || bytesHash(new TextEncoder().encode(value)) !== hash)
+    throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
+  const rules = JSON.parse(value) as {
+    revision: number;
+    profile: string;
+    policies: NonNullable<ReplicationProfile["definition"]>["policies"];
+  };
+  if (rules.revision !== revision || !rules.policies || !/^[0-9a-f]{64}$/.test(rules.profile))
+    throw new Error("REPLICA_PROFILE_CHANGED");
+  return rules;
+}
+
 export function originalCaptureOptions(
   previous: ReplicationProfile,
-  previousProfiles: readonly ReplicationProfile[]
+  previousProfiles: readonly ReplicationProfile[],
+  policies = previous.definition?.policies
 ) {
-  if (!previous.definition) throw new Error("REPLICA_PROFILE_MATERIAL_MISSING: 原复制定义缺失");
-  const policies = previous.definition.policies;
+  if (!policies) throw new Error("REPLICA_PROFILE_MATERIAL_MISSING: 原复制定义缺失");
   // 旧队列仍需保护待发正文，元数据整理和投影留给后续升级与开库。
   const {
     localScope,
@@ -124,11 +152,15 @@ export async function upgradeMobileReplica(
       throw error;
     }
   };
-  if (
+  const diskReplay =
     input.boundary &&
     input.catalog &&
     !input.policies &&
-    !input.boundary.through &&
+    anchor.profileHash === scope.configuration.profileHash &&
+    anchor.schemaRevision + 1 === SCHEMA_REVISION;
+  if (
+    diskReplay &&
+    (input.resumeHistory || (!input.boundary?.layout && !input.boundary?.through)) &&
     (await replayOnDisk(input, transport, diagnostics, waitForForeground, progress))
   )
     return;
@@ -170,7 +202,8 @@ export async function upgradeMobileReplica(
     }
   };
   const spools = await storage.spools();
-  let spool: ReplicaChangesetSpool | undefined;
+  let batchFile: Awaited<ReturnType<typeof storage.overlay>> | undefined;
+  let captureFile: Awaited<ReturnType<typeof storage.overlay>> | undefined;
   try {
     const { previous, history } = await step("read-original-profile", () =>
       readPages(async ({ driver: original }) => {
@@ -192,23 +225,41 @@ export async function upgradeMobileReplica(
           scope.configuration.generation !== anchor.generation ||
           scope.configuration.epoch !== anchor.epoch ||
           scope.configuration.actor !== anchor.actor ||
-          scope.configuration.profileHash !== previous.hash
+          (!input.boundary?.layout && scope.configuration.profileHash !== previous.hash)
         )
           throw new Error("REPLICA_IDENTITY_CHANGED: 旧队列与原登记不符，原材料保留");
         return { previous, history };
       })
     );
     const options = originalCaptureOptions(previous, history.previousProfiles);
+    batchFile = await storage.overlay("capture");
+    const batches = batchFile;
+    captureFile = await storage.overlay("capture");
+    const captureFields = new ReplayFields(captureFile, true);
     let useFile = !!input.boundary;
     const capture = await createMobileCapturePlanner(
       scope,
       {
         ...options,
+        resolveSnapshot(db) {
+          const revision = Number(
+            db
+              .prepare("SELECT value FROM schema_meta WHERE key='main_schema_version'")
+              .pluck()
+              .get()
+          );
+          const policies =
+            readCapturePolicies(db, previous.hash, revision) ??
+            completeLegacyPolicies(db, previous);
+          return originalCaptureOptions(previous, history.previousProfiles, policies);
+        },
+        createCaptureSpool: () => tailSpool(batches),
+        stageCaptureRow: row => captureFields.stageRow(row),
         storeOptions: { ...options.storeOptions, diagnostics, onBootstrapProgress: progress },
         onRewind: (checked, checkedTotal) =>
           progress?.({ stage: "preparing-local", checked, checkedTotal }),
       },
-      () => undefined,
+      () => captureFields.check(),
       transport,
       storage,
       {
@@ -252,7 +303,27 @@ export async function upgradeMobileReplica(
       });
     } finally {
       await capture.planner.close();
+      captureFile.close();
+      captureFile = undefined;
     }
+    // 旧队尾是冻结时的编号。原件确认完成后，磁盘回放会从新快照复核实际队首。
+    if (
+      diskReplay &&
+      !input.resumeHistory &&
+      previous.hash === anchor.profileHash &&
+      (input.boundary?.layout
+        ? await readPages(
+            async ({ driver }) =>
+              driver.db
+                .prepare(
+                  "SELECT json_extract(configuration,'$.writeLayout.id') FROM replica_capture_batches ORDER BY id LIMIT 1"
+                )
+                .pluck()
+                .get() === input.boundary?.layout
+          )
+        : input.boundary?.through)
+    )
+      return "resume-history" as const;
     if (!input.boundary && supportsNullableUpgrade(previous.hash)) {
       // 确认旧队列后重新固定水位。试算只写私有覆盖页，不进入文件快照和跨进程封存。
       const plan = await readPages(async ({ driver, stamp }) => {
@@ -284,14 +355,14 @@ export async function upgradeMobileReplica(
         waitForForeground
       )
     );
-    if (prepared.status !== "snapshot")
-      throw new Error("REPLICA_REPLY_INVALID: 升级文件预检未打开");
-    const driver = prepared.driver;
-    let store: ReplicaStore | undefined;
+    if (prepared.status === "ready") throw new Error("REPLICA_REPLY_INVALID: 升级文件预检未打开");
+    const { driver, stamp } = prepared;
     let scratch: Awaited<ReturnType<typeof storage.overlay>> | undefined;
     let checkpoint: Awaited<ReturnType<typeof auditCheckpoint>>;
     let replayCheckpoint: Awaited<ReturnType<typeof auditCheckpoint>>;
+    let captureCheckpoint: Awaited<ReturnType<typeof auditCheckpoint>>;
     let completed = false;
+    let committing = false;
     let proof: ReplicaUpgradeFacts | undefined;
     const summarizeRows = () => {
       const { payloads: count, witnesses: applied } = replicaMetadataPayloadCounts(driver.db);
@@ -306,14 +377,39 @@ export async function upgradeMobileReplica(
     try {
       scratch = await storage.overlay("capture");
       const file = scratch;
-      if (input.boundary) {
+      let window: LayoutWindow | undefined;
+      let admitted: { segment: string; through: string } | undefined;
+      if (input.boundary?.layout) {
+        const raw = driver.db
+          .prepare("SELECT value FROM schema_meta WHERE key='replica:mobile-pending-upgrade'")
+          .pluck()
+          .get();
+        if (typeof raw !== "string") throw new Error("REPLICA_UPGRADE_STALE");
+        const saved = JSON.parse(raw);
+        if (
+          saved.id !== input.boundary.id ||
+          saved.layout !== input.boundary.layout ||
+          (saved.replay?.profile ?? scope.configuration.profileHash) !== previous.hash
+        )
+          throw new Error("REPLICA_UPGRADE_STALE");
+        admitted = saved.replay;
+        // 当前写入代一经核准就交给原生 handoff，迟到的规划不得重复接管。
+        if (admitted?.segment === input.boundary.layout) throw new Error("REPLICA_UPGRADE_STALE");
+        window = prepareLayoutWindow(
+          driver,
+          input.boundary.layout,
+          scope.configuration,
+          () => tailSpool(batches),
+          () => undefined
+        );
+      } else if (input.boundary) {
         if (!Number.isSafeInteger(input.boundary.through) || input.boundary.through < 0)
           throw new Error("REPLICA_UPGRADE_STALE");
         rewindUpgradeTail(
           driver,
           scope.configuration,
           BigInt(input.boundary.through),
-          () => tailSpool(file),
+          () => tailSpool(batches),
           () => undefined
         );
         if (
@@ -325,9 +421,32 @@ export async function upgradeMobileReplica(
         )
           throw new Error("REPLICA_CAPTURE_CONFLICT: 升级前原件不完整");
       }
-      const fields = new ReplayFields(file);
+      const fields = new ReplayFields(file, true);
       const catalog = readReplicationCatalog(driver.db);
-      const policies = input.policies ?? requireMainReplicationPolicies(catalog);
+      const historical = window?.active === false ? window : undefined;
+      const sealed = historical?.rules
+        ? readSealedRules(driver.db, historical.rules, historical.revision)
+        : undefined;
+      const takeover = historical && !sealed && !historical.original && historical.segment === "";
+      const released = takeover
+        ? legacyMobileUpgradeRules(REPLICA_VERSION.protocolEpoch, historical.revision)
+        : undefined;
+      const policies = historical
+        ? (sealed?.policies ??
+          released?.policies ??
+          readCapturePolicies(driver.db, previous.hash, historical.revision) ??
+          (takeover ? previous.definition?.policies : completeLegacyPolicies(driver.db, previous)))
+        : (input.policies ?? requireMainReplicationPolicies(catalog));
+      if (
+        !policies ||
+        (historical &&
+          catalog.some(
+            table =>
+              !Object.hasOwn(policies, table.name) &&
+              !Object.hasOwn(replicaMetadataPolicies, table.name)
+          ))
+      )
+        throw new Error("REPLICA_PROFILE_MATERIAL_MISSING: 历史代规则不完整，保留原件");
       let witness = "";
       const profile = await compileReplicationProfile(
         catalog,
@@ -337,10 +456,15 @@ export async function upgradeMobileReplica(
           return bytesHash(bytes);
         }
       );
-      if (input.boundary) {
-        const { id } = input.boundary;
-        checkpoint = await auditCheckpoint(id, prepared.sha256, profile.hash, "facts");
-        replayCheckpoint = await auditCheckpoint(id, prepared.sha256, profile.hash, "replay");
+      if (historical) {
+        // 无游标的旧版标记可能已迁移业务表，但尚未将中间代指纹装入 replica_state。
+        const compatible = sealed
+          ? profile.hash === sealed.profile
+          : historical.segment === "" &&
+            (!released || profile.hash === released.profile) &&
+            (profile.hash === previous.hash ||
+              (released && classifyReplicaSchemaChange(previous, profile).kind === "additive"));
+        if (!compatible) throw new Error("REPLICA_PROFILE_CHANGED: 历史布局与封存规则不符");
       }
       const previousProfiles =
         profile.hash === previous.hash
@@ -349,104 +473,219 @@ export async function upgradeMobileReplica(
       const materializingUnknown = driver.db
         .prepare("SELECT 1 FROM replica_unknown_state LIMIT 1")
         .get();
-      // 捕获完整变化，确保意外业务写入仍由原生拒绝。
-      driver.startDelta([
-        ...profile.tables.map(table => table.name),
-        ...REPLICA_METADATA,
-        "schema_meta",
-      ]);
-      rememberMainReplicaProfileStep(driver.db, anchor, profile, SCHEMA_REVISION);
-      const expandUnknownForInstall = retainNativeUpgradeUnknownRows(driver.db);
-      const options = mainReplicaStoreOptions(policies, {
-        content: mobileContentReplicaProjection,
-      });
-      // 纯元数据升级不能夹带本机投影修复，留给正常开库刷新。
-      store = await step("logical-storage-and-profile", () =>
-        ReplicaStore.open(
-          driver,
-          { source: anchor.sourceId, epoch: anchor.epoch, actor: anchor.actor },
-          policies,
-          undefined,
-          undefined,
-          mobileReplicaCodecs,
-          {
-            initialization: "resume",
-            upgradeOnly: true,
-            eventWindow: false,
-            stageReplayFields: input => fields.stage(input),
-            upgradeCheckpoint: checkpoint,
-            replayCheckpoint,
-            onUpgradeVerified: value => {
-              if (input.boundary && !materializingUnknown) proof = value;
-            },
-            yieldUpgrade: () => yieldReplicaWorker(waitForForeground),
-            onUpgradeProgress: progress,
-            previousProfiles,
-            protocolEpoch: REPLICA_VERSION.protocolEpoch,
-            ...options,
-            projector: materializingUnknown ? options.projector : undefined,
-          }
-        )
-      );
-      fields.check();
-      summarizeRows();
-      await step("complete-storage", () =>
-        driver.db.transaction(() => completeReplicaMetadataStorage(driver.db)).immediate()
-      );
-      summarizeRows();
-      expandUnknownForInstall();
-      const output = await spools.create();
-      spool = output;
-      await step("export-upgrade-changes", () => {
-        let completed = 0;
-        driver.writeDelta(bytes => {
-          output.write(bytes);
-          completed += bytes.length;
-          progress?.({ stage: "building", completed });
-        });
-      });
-      const changes = output.seal();
-      const next = {
-        ...scope.configuration,
-        profileHash: profile.hash,
-        tables: [
-          ...new Set([...scope.configuration.tables, ...mainReplicaCaptureTables(policies)]),
-        ].sort(),
-      };
-      const token = await step("commit-upgrade-changes", () =>
-        transferMobileReplicaChanges(
-          scope,
-          {
-            expected: prepared.stamp,
-            changes,
-            target: {
-              kind: "upgrade",
-              proof,
-              plan: {
-                next,
-                profile,
-                witness,
+      if (input.boundary) {
+        const { id } = input.boundary;
+        const image = window
+          ? JSON.stringify([prepared.sha256, window.segment, window.revision, window.through])
+          : prepared.sha256;
+        checkpoint = await auditCheckpoint(id, image, profile.hash, "facts");
+        replayCheckpoint = await auditCheckpoint(id, image, profile.hash, "replay");
+        if (window?.pending)
+          captureCheckpoint = await auditCheckpoint(id + "-capture", image, profile.hash, "facts");
+      }
+      const installProfile = async () => {
+        let store: ReplicaStore | undefined;
+        let spool: ReplicaChangesetSpool | undefined;
+        try {
+          // 捕获完整变化，确保意外业务写入仍由原生拒绝。
+          driver.startDelta([
+            ...profile.tables.map(table => table.name),
+            ...REPLICA_METADATA,
+            "schema_meta",
+          ]);
+          rememberMainReplicaProfileStep(
+            driver.db,
+            anchor,
+            profile,
+            window?.revision ?? SCHEMA_REVISION
+          );
+          const expandUnknownForInstall = input.boundary
+            ? undefined
+            : retainNativeUpgradeUnknownRows(driver.db);
+          const options = mainReplicaStoreOptions(policies, {
+            content: mobileContentReplicaProjection,
+          });
+          // 纯元数据升级不能夹带本机投影修复，留给正常开库刷新。
+          store = await step("logical-storage-and-profile", () =>
+            ReplicaStore.open(
+              driver,
+              { source: anchor.sourceId, epoch: anchor.epoch, actor: anchor.actor },
+              policies,
+              undefined,
+              undefined,
+              mobileReplicaCodecs,
+              {
+                initialization: "resume",
+                upgradeOnly: input.boundary ? "metadata" : true,
+                eventWindow: false,
+                stageReplayFields: input => fields.stage(input),
+                upgradeCheckpoint: checkpoint,
+                replayCheckpoint,
+                onUpgradeVerified: value => {
+                  if (input.boundary && !window && !materializingUnknown) proof = value;
+                },
+                yieldUpgrade: () => yieldReplicaWorker(waitForForeground),
+                onUpgradeProgress: progress,
+                previousProfiles,
                 protocolEpoch: REPLICA_VERSION.protocolEpoch,
+                ...options,
+                projector: materializingUnknown ? options.projector : undefined,
+              }
+            )
+          );
+          fields.check();
+          summarizeRows();
+          await step("complete-storage", () =>
+            driver.db.transaction(() => completeReplicaMetadataStorage(driver.db)).immediate()
+          );
+          summarizeRows();
+          expandUnknownForInstall?.();
+          const output = await spools.create();
+          spool = output;
+          await step("export-upgrade-changes", () => {
+            let completed = 0;
+            driver.writeDelta(bytes => {
+              output.write(bytes);
+              completed += bytes.length;
+              progress?.({ stage: "building", completed });
+            });
+          });
+          const changes = output.seal();
+          const next = {
+            ...scope.configuration,
+            profileHash: profile.hash,
+            tables: [
+              ...new Set([...scope.configuration.tables, ...mainReplicaCaptureTables(policies)]),
+            ].sort(),
+          };
+          committing = true;
+          const token = await step("commit-upgrade-changes", () =>
+            transferMobileReplicaChanges(
+              scope,
+              {
+                expected: stamp,
+                changes,
+                target: {
+                  kind: "upgrade",
+                  proof,
+                  plan: {
+                    ...(window && input.boundary?.layout
+                      ? {
+                          layout: {
+                            writer: input.boundary.layout,
+                            segment: window.segment,
+                            through: window.through,
+                            revision: window.revision,
+                          },
+                        }
+                      : {}),
+                    next,
+                    profile,
+                    witness,
+                    protocolEpoch: REPLICA_VERSION.protocolEpoch,
+                  },
+                },
               },
+              transport,
+              (completed, total) => progress?.({ stage: "installing", completed, total })
+            )
+          );
+          if (typeof token !== "string" || !token)
+            throw new Error("REPLICA_REPLY_INVALID: 升级回执无效，原材料保留");
+          completed = true;
+          return token;
+        } finally {
+          spool?.close();
+          if (driver.db.open) driver.stopDelta();
+          store?.close({ keepDatabase: true });
+        }
+      };
+      if (window) {
+        if (window.original && profile.hash !== previous.hash)
+          throw new Error("REPLICA_PROFILE_CHANGED");
+        if (window.pending) {
+          const through = admitted?.segment === window.segment ? BigInt(admitted.through) : 0n;
+          const hasApprovedBatches = through > BigInt(window.prefix?.last ?? "0");
+          if (hasApprovedBatches) {
+            if (profile.hash !== previous.hash || through > BigInt(window.through))
+              throw new Error("REPLICA_PROFILE_CHANGED");
+            // 已封口的历史代仍以原核准位置为界。
+            if (through < BigInt(window.through))
+              rewindUpgradeTail(
+                driver,
+                window.configuration,
+                through,
+                () => tailSpool(batches),
+                () => undefined
+              );
+          }
+          const configuration = { ...window.configuration, profileHash: profile.hash };
+          driver.db
+            .prepare("UPDATE replica_capture_state SET configuration=? WHERE id='main'")
+            .run(JSON.stringify(configuration));
+          driver.db
+            .prepare("UPDATE replica_capture_batches SET configuration=?")
+            .run(JSON.stringify(configuration));
+          let opened = false;
+          const segmentOptions = originalCaptureOptions(profile, previousProfiles);
+          const segment = await createMobileCapturePlanner(
+            scope,
+            {
+              ...segmentOptions,
+              storeOptions: {
+                ...segmentOptions.storeOptions,
+                onBootstrapProgress: progress,
+                fileCapture: {
+                  yieldToHost: () => yieldReplicaWorker(waitForForeground),
+                  checkpoint: captureCheckpoint,
+                },
+              },
+              confirmUpgrade: hasApprovedBatches ? undefined : installProfile,
+              createCaptureSpool: () => tailSpool(batches),
+              stageCaptureRow: row => fields.stageRow(row),
+              maxBatches: 24,
+              onRewind: (checked, checkedTotal) =>
+                progress?.({ stage: "preparing-local", checked, checkedTotal }),
             },
-          },
-          transport,
-          (completed, total) => progress?.({ stage: "installing", completed, total })
-        )
-      );
-      if (typeof token !== "string" || !token)
-        throw new Error("REPLICA_REPLY_INVALID: 升级回执无效，原材料保留");
-      completed = true;
+            () => fields.check(),
+            transport,
+            storage,
+            {
+              original: configuration,
+              frozenStamp: stamp,
+              waitForForeground,
+              async openSnapshot() {
+                if (opened) throw new Error("REPLICA_UPGRADE_STALE");
+                opened = true;
+                return prepared;
+              },
+            }
+          );
+          try {
+            const status = await drainCapturedChanges(segment.planner, () => undefined);
+            if (status === "isolated") throw new Error("REPLICA_CAPTURE_PENDING");
+            completed = true;
+          } finally {
+            await segment.planner.close();
+          }
+          return;
+        }
+      }
+      await installProfile();
+    } catch (error) {
+      if (!committing && driver.pages?.failure?.()?.message === "REPLICA_PAGES_STALE")
+        throw new Error("REPLICA_UPGRADE_STALE", { cause: error });
+      throw error;
     } finally {
       scratch?.close();
+      await captureCheckpoint?.close(completed);
       await checkpoint?.close(completed);
       await replayCheckpoint?.close(completed);
-      if (driver.db.open) driver.stopDelta();
-      if (store) store.close();
-      else if (driver.db.open) driver.close();
+      if (driver.db.open) driver.close();
     }
   } finally {
-    spool?.close();
+    captureFile?.close();
+    batchFile?.close();
     await spools.close();
     await runtime.closePlanningFiles();
   }

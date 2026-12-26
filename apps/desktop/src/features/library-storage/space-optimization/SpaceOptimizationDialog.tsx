@@ -1,5 +1,5 @@
 import "./adapter";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { Lock } from "lucide-react";
 import { Button, Dialog, DialogBody, toast } from "@tau/ui";
@@ -8,11 +8,11 @@ import {
   cancelStopSpaceOptimization,
   collapseSpaceOptimizationDialog,
   confirmStopSpaceOptimization,
-  dismissSpaceOptimizationBanner,
   openSpaceOptimizationPrecheck,
   retrySpaceOptimizationSync,
   startSpaceOptimization,
   useSpaceOptimization,
+  watchSpaceRecovery,
 } from "@tau/shared/space-optimization";
 import useSettingStore from "@/stores/useSettingStore";
 import { libraryDisplayName } from "../move-state";
@@ -29,6 +29,7 @@ export function SpaceOptimizationDialog() {
   const { t, locale } = useDesktopSpaceOptimizationI18n();
   const active = useSettingStore(state => state.setting.database.active);
   const state = useSpaceOptimization(active);
+  useEffect(() => watchSpaceRecovery(active), [active]);
   const [retryingSync, setRetryingSync] = useState(false);
 
   if (!active || state.phase === "idle") return null;
@@ -169,21 +170,11 @@ export function SpaceOptimizationDialog() {
           {reason === "no-need" ? t("action.gotIt") : t("action.done")}
         </Button>
       );
-    } else if (
-      reason === "sync-busy" ||
-      reason === "disk-full" ||
-      reason === "unconfirmed" ||
-      reason === "interrupted"
-    ) {
+    } else if (reason === "sync-busy" || reason === "disk-full" || reason === "unconfirmed") {
       footer = (
         <>
-          <Button
-            onClick={() => {
-              if (reason === "interrupted") dismissSpaceOptimizationBanner(active);
-              else collapseSpaceOptimizationDialog(active);
-            }}
-          >
-            {reason === "interrupted" ? t("action.gotIt") : t("action.close")}
+          <Button onClick={() => collapseSpaceOptimizationDialog(active)}>
+            {t("action.close")}
           </Button>
           <Button variant="primary" onClick={() => void openSpaceOptimizationPrecheck(active)}>
             {t("action.recheck")}

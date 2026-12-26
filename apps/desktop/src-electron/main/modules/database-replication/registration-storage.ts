@@ -1,11 +1,13 @@
 import {
+  createReplicaDeviceCredential,
   ReplicaRegistrations,
   type ReplicaRegistrationPort,
 } from "@tau/database-replication/registration";
 import { ReplicaLibraryPairings } from "@tau/database-replication/main/library-pairing";
 import type { RollupProofStorage } from "@tau/database-replication/rollup-maintenance";
-import type { ReplicaConfiguration } from "@tau/database-replication/store";
+import { localReplayLimit, type ReplicaConfiguration } from "@tau/database-replication/store";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { open, rename, rm, writeFile } from "node:fs/promises";
 import { statSync } from "node:fs";
 import { localSecrets, localSecretsPath, type LocalSecrets } from "../../services/local-secrets";
 
@@ -25,6 +27,7 @@ export const desktopReplicaRegistrations = new ReplicaRegistrations(port, async 
   return (await settings.getSettingSnapshot()).sync?.largeFileThresholdMB;
 });
 export const desktopReplicaPairings = new ReplicaLibraryPairings(port);
+export const desktopReplicaDeviceCredential = createReplicaDeviceCredential(port);
 
 const proofKey = "rollup-proof-key";
 const digest = /^[a-f0-9]{64}$/;
@@ -109,6 +112,61 @@ export function desktopRollupProofs(
       if (!digest.test(id) || !digest.test(inputs)) throw new Error("REPLICA_ROLLUP_INVALID");
       const tag = authenticate(key(true), target, id, inputs, pages);
       secrets.set(workspace, owner, slot, JSON.stringify([id, inputs, pages, tag.toString("hex")]));
+    },
+  };
+}
+
+/** 只保留最近一次本机核验结果，密钥与资料库、设备及客户端构建绑定。 */
+export function desktopLocalReplayCache(
+  file: string,
+  generation: string | undefined,
+  configuration: ReplicaConfiguration,
+  build: string,
+  secrets: Pick<LocalSecrets, "get" | "compare"> = localSecrets
+) {
+  if (!generation || !build || build === "development") return;
+  const { source, epoch, actor } = configuration;
+  const limit = localReplayLimit;
+  const key = (create: boolean) => {
+    const material = createHmac("sha256", readRollupKey(secrets, proofKey, create))
+      .update(JSON.stringify(["local-replay", generation, source, epoch, actor, build]))
+      .digest();
+    return crypto.subtle.importKey("raw", material, "AES-GCM", false, ["encrypt", "decrypt"]);
+  };
+  return {
+    async read() {
+      try {
+        const handle = await open(file, "r");
+        try {
+          const { size } = await handle.stat();
+          if (size <= 28 || size > limit + 28) return;
+          const bytes = await handle.readFile();
+          const data = await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv: bytes.subarray(0, 12) },
+            await key(false),
+            bytes.subarray(12)
+          );
+          return Buffer.from(data).toString();
+        } finally {
+          await handle.close();
+        }
+      } catch {
+        return;
+      }
+    },
+    async save(cache: string) {
+      if (Buffer.byteLength(cache) > limit) return;
+      const iv = randomBytes(12);
+      const data = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv },
+        await key(true),
+        Buffer.from(cache)
+      );
+      const staging = file + ".pending";
+      // 同一进程只分配一份归档副本。中断残留不会覆盖已通过认证的文件。
+      await rm(staging, { force: true });
+      await writeFile(staging, Buffer.concat([iv, Buffer.from(data)]), { flag: "wx", mode: 0o600 });
+      await rename(staging, file);
     },
   };
 }

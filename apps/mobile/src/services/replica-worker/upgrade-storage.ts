@@ -1,6 +1,8 @@
 import { decodeUtf8, encodeUtf8 } from "@tau/database-replication/bytes";
+import type { CapturedRow } from "@tau/database-replication/driver";
 import type { ReplicaChangesetSpool } from "@tau/database-replication/changeset";
 import { createHash } from "@tau/database-replication/crypto";
+import { encodeStoredPayload, decodeStoredPayload } from "@tau/database-replication/stored-payload";
 import { nativeValue, sqlValue } from "@tau/db-schema/replication";
 import type { FieldValue, LogicalRow, ReplicaEvent } from "@tau/db-schema/replication";
 import type { OpenReplicaOverlay } from "../replica-file-snapshot";
@@ -40,35 +42,79 @@ export function tailSpool(file: File): ReplicaChangesetSpool {
 }
 
 export class ReplayFields {
-  private readonly offsets = new Map<string, number>();
+  private readonly offsets = new Map<string, { at: number; stored: number }>();
   private length = 0;
   private failed = false;
   private readonly recent = new Map<string, string>();
   private retained = 0;
-  constructor(private readonly file: File) {}
+  constructor(
+    private readonly file: File,
+    private readonly compress = false
+  ) {}
 
   private reader(value: string, blob: boolean) {
     const bytes = blob ? nativeValue({ kind: "blob", value }) : encodeUtf8(value);
     if (!(bytes instanceof Uint8Array)) throw damaged();
+    return this.store(bytes, blob);
+  }
+
+  stageRow({
+    table,
+    operation,
+    indirect,
+    primaryKey,
+    oldValues,
+    newValues,
+  }: CapturedRow): CapturedRow {
+    for (const values of [oldValues, newValues]) {
+      for (const [index, value] of values.entries()) {
+        if ((typeof value === "string" || value instanceof Uint8Array) && value.length >= 32768)
+          Object.defineProperty(values, index, {
+            enumerable: true,
+            configurable: true,
+            get:
+              typeof value === "string" ? this.reader(value, false) : this.store(value, "native"),
+          });
+      }
+    }
+    return { table, operation, indirect, primaryKey, oldValues, newValues };
+  }
+
+  private store(bytes: Uint8Array, blob: boolean | "native") {
     const key = digest(bytes);
-    let at = this.offsets.get(key);
-    if (at === undefined) {
-      at = this.length;
-      if (this.file.write(bytes, { at }) !== bytes.length) throw damaged();
-      this.length += bytes.length;
-      this.offsets.set(key, at);
+    let position = this.offsets.get(key);
+    if (!position) {
+      // 每次最多压缩一个有界字段。不可压缩的值直接存放原文。
+      const packed =
+        this.compress && bytes.length <= 1024 * 1024
+          ? encodeStoredPayload(bytes, bytes.length, undefined, 1)
+          : undefined;
+      const stored = packed && packed.length < bytes.length ? packed : bytes;
+      position = { at: this.length, stored: stored.length };
+      if (this.file.write(stored, { at: this.length }) !== stored.length) throw damaged();
+      this.length += stored.length;
+      this.offsets.set(key, position);
     }
     // 闭包只保留位置和摘要，不能保留原字段或解码缓冲区。
-    return this.getter(at, bytes.length, key, blob);
+    return this.getter(position.at, position.stored, bytes.length, key, blob);
   }
-  private getter(at: number, length: number, key: string, blob: boolean) {
+  private getter(
+    at: number,
+    stored: number,
+    length: number,
+    key: string,
+    blob: boolean | "native"
+  ) {
     return () => {
       try {
         const name = (blob ? "b" : "t") + key;
         const cached = this.recent.get(name);
-        if (cached !== undefined) return cached;
-        const bytes = read(this.file, at, length);
-        if (digest(bytes) !== key) throw damaged();
+        if (blob !== "native" && cached !== undefined) return cached;
+        const raw = read(this.file, at, stored);
+        const bytes =
+          stored === length ? raw : decodeStoredPayload(raw, () => undefined, length)?.bytes;
+        if (bytes?.length !== length || digest(bytes) !== key) throw damaged();
+        if (blob === "native") return bytes;
         const scalar = blob ? sqlValue(bytes) : undefined;
         const text = scalar?.kind === "blob" ? scalar.value : decodeUtf8(bytes);
         if (text.length <= 1024 * 1024) {

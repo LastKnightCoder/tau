@@ -41,9 +41,17 @@ vi.mock("@tau/collaboration", async importOriginal => ({
 vi.mock("../../mobile/src/services/tauri", () => ({
   collabListBindings: async () => [],
   collabReadCache: async (id: string) => harness.cache.get(id) ?? null,
+  collabCacheRecoveryRead: async ({ action }: { action: string }) => {
+    if (action !== "pending") throw new Error("正文同步夹具没有待恢复的缓存");
+    return false;
+  },
   collabRecovery: async (id: string, action = "read") => {
-    if (action !== "read") throw new Error("正文同步夹具不模拟关闭收尾");
-    return harness.cache.get(id)?.metadata ?? null;
+    const record = harness.cache.get(id)?.metadata;
+    if (action === "resolve-source") {
+      // 加入的文档没有本机来源绑定。
+      if (record) record.sourceVersion ??= crypto.randomUUID();
+    } else if (action !== "read") throw new Error("正文同步夹具不模拟关闭收尾");
+    return record ?? null;
   },
   collabResource: async (context: { serverUrl: string; documentId: string }, action: string) => {
     expect(context.serverUrl).toBe(harness.url);
@@ -358,6 +366,7 @@ describe("Cloudflare 原型与现有两端客户端", () => {
         "/v1/documents/" + id + "/invitation",
         "POST"
       );
+      expect(invitation.code).not.toMatch(/[01IO]/);
       const pending = await mobile.joinByCode(invitation.code);
       expect(pending.status).toBe("pending");
       const identity = required(harness.mobile, "移动端测试身份未初始化");
@@ -388,7 +397,10 @@ describe("Cloudflare 原型与现有两端客户端", () => {
         "编辑应确认已保存"
       );
 
-      required(guest.provider, "移动端未建立协作连接").configuration.websocketProvider.disconnect();
+      // 主动停用传输会先移除事件监听，模拟断网需由底层连接触发 close。
+      const transport = required(guest.provider, "移动端未建立协作连接").configuration
+        .websocketProvider;
+      required(transport.webSocket, "移动端未建立网络连接").close();
       await until(() => guest.info.connection === "offline", "移动端应进入离线状态");
       await guest.writeTail;
       harness.failCache = cacheFailure;

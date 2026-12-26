@@ -1,3 +1,9 @@
+import { collectReplicaArchive } from "@tau/database-replication/archive-collection";
+import { buildReplicaArchive } from "@tau/database-replication/archive-baseline";
+import { readReplicaArchiveState } from "@tau/database-replication/archive-coordinator";
+import { resumeReplicaArchive } from "@tau/database-replication/archive-resume";
+import { standaloneImage } from "@tau/database-replication/physical";
+import { compactLocalReplica } from "@tau/database-replication/local-compaction";
 import { PluginReplicaProvider } from "@tau/database-replication/plugin-provider";
 import { ReplicaProviderSession } from "@tau/database-replication/provider-session";
 import { importReplicaRollup } from "@tau/database-replication/rollup-import";
@@ -9,25 +15,232 @@ import {
 import { receiveReplicaRollup } from "@tau/database-replication/rollup-receive";
 import { prepareReplicaRollupSource } from "@tau/database-replication/rollup-state";
 import {
+  encodeReplicaRollupPage,
   publishReplicaRollup,
+  readReplicaRollupPage,
   replicaRollupObjectRoot,
   type ReplicaRollupManifest,
 } from "@tau/database-replication/rollup-transfer";
 import { ReplicaStore } from "@tau/database-replication/store";
 import {
   AutomaticReplicaSync,
+  ReplicaProviderSessionChanged,
   bytesHash,
   libraryObjectRoot,
 } from "@tau/database-replication/transport";
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
-import { canonicalJson, wrapReplicaPublicationFrame } from "@tau/db-schema/replication";
+import {
+  canonicalJson,
+  decodeReplicaPeerRecord,
+  encodeReplicaPeerRecord,
+  wrapReplicaPublicationFrame,
+} from "@tau/db-schema/replication";
 import replicaMetadataSql from "@tau/db-schema/schema/main/54_replication.sql?raw";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, it, vi } from "vitest";
+import {
+  RollupPages,
+  wireItem,
+} from "../../../../../packages/database-replication/src/rollup-pages";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
 import { openDesktopReplicaRollupSnapshot } from "../../main/modules/database-replication/rollup-snapshot";
+
+it("仅本机安装后才回收独占压缩包与字段，尾部共享分片、退役和旧分叉证据仍可读", async ({
+  onTestFinished,
+}) => {
+  const driver = new ReplicaDriver();
+  const { db } = driver;
+  db.exec(`CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT,body TEXT);
+           CREATE TABLE history(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+           INSERT INTO history VALUES('one','visible');
+           CREATE TABLE schema_meta(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);
+           CREATE TABLE content_document_intents(id INTEGER);
+           INSERT INTO entries(title,body) VALUES('initial','initial')`);
+  const configuration = { source: "local-archive", epoch: "one", actor: "desktop" };
+  const policies = {
+    entries: {},
+    history: {
+      identity: "natural" as const,
+      appendOnly: true,
+      rowSnapshot: "immutable-physical@1" as const,
+    },
+    schema_meta: { scope: "local" as const },
+    content_document_intents: { scope: "local" as const },
+  };
+  const options = { protocolEpoch: 1, compatibleReadEpochs: [], metadataStorage: 2 as const };
+  const store = await ReplicaStore.open(
+    driver,
+    configuration,
+    policies,
+    undefined,
+    undefined,
+    {},
+    options
+  );
+  onTestFinished(() => store.close());
+  const publish = (name: string, endpoint = store) => {
+    const bytes = endpoint.preparePeerWatermark({
+      deviceName: name,
+      schemaRevision: 1,
+      now: 1,
+      publishedSequence: endpoint.localSequence(),
+    });
+    endpoint.confirmPeer(bytesHash(bytes));
+    return bytes;
+  };
+  const write = (title: string, body: string) =>
+    store.write(db => db.prepare("UPDATE entries SET title=?,body=? WHERE id=1").run(title, body));
+  const inventory = () => ({
+    fields: db
+      .prepare("SELECT kind||':'||lower(hex(hash)) FROM replica_field_objects ORDER BY kind,hash")
+      .pluck()
+      .all() as string[],
+    packets: db
+      .prepare("SELECT hex(hash) FROM replica_payload_chunks ORDER BY hash")
+      .pluck()
+      .all() as string[],
+    peers: db
+      .prepare("SELECT digest FROM replica_peer_records ORDER BY digest")
+      .pluck()
+      .all() as string[],
+  });
+  const versions = () =>
+    db.prepare("SELECT event_id FROM replica_row_origins ORDER BY id").pluck().all();
+  const retained = versions();
+  expect(retained.length).toBeGreaterThan(0);
+  db.prepare(
+    "INSERT INTO replica_row_origins(profile_hash,event_id,actor,clock,sequence) VALUES(?,'removed#1','removed','1','1')"
+  ).run(store.profile.hash);
+  const shared = "x".repeat(1024 * 1024);
+  write(shared + "old", "a".repeat(8192));
+  const early = publish("early");
+  const record = decodeReplicaPeerRecord(early);
+  if (record.kind !== "watermark") throw new Error("缺少首次水位");
+  const first = inventory();
+  expect(first.fields.some(key => key.startsWith("roots:"))).toBe(true);
+  const tablet = encodeReplicaPeerRecord({
+    ...record,
+    actor: "tablet",
+    issuer: "tablet",
+    applied: {},
+  });
+  expect(store.receivePeer(tablet)).toBe("known");
+  const retirement = store.retirePeer("tablet");
+  store.confirmPeer(bytesHash(retirement));
+  write("baseline", "b".repeat(8192));
+  const previous = publish("second");
+  write(shared + "tail", "c".repeat(8192));
+  const latest = publish("latest");
+  expect(compactLocalReplica(db)).toBe("more");
+  const original = store.frames().map(bytesHash);
+  const before = inventory();
+  expect(before.packets.length).toBeGreaterThan(1);
+  const objects = new Map<string, Uint8Array>();
+  const provider = {
+    async get(name: string) {
+      return objects.get(name)?.slice();
+    },
+    async putImmutable(name: string, bytes: Uint8Array) {
+      objects.set(name, bytes.slice());
+    },
+  };
+  const id = store.publicationCheckpointHeader().id;
+  const task = {
+    source: configuration.source,
+    epoch: configuration.epoch,
+    owner: configuration.actor,
+    profile: store.profile.hash,
+    schemaRevision: 1,
+    protocolEpoch: 1,
+    checkpoint: id,
+    parent: id,
+    target: "a".repeat(64),
+    round: randomUUID(),
+    revision: 1,
+    members: [configuration.actor],
+    candidate: { desktop: "2" },
+    covered: {},
+  };
+  const check = () => undefined;
+  const root = await buildReplicaArchive({
+    store,
+    task,
+    provider,
+    schemaRevision: 1,
+    policies,
+    options,
+    check,
+  });
+  if (!root) throw new Error("未能封存本机前两条输入");
+  const state = readReplicaArchiveState(
+    { ...task, parent: root, covered: task.candidate, since: 1, committed: { root, task } },
+    task
+  );
+  const collect = () => collectReplicaArchive({ store, state, check });
+  expect(await collect()).toBe(false);
+  expect(inventory()).toEqual(before);
+  expect(await resumeReplicaArchive({ store, state, provider, check })).toBe(true);
+  const removed = readReplicaArchiveState({ ...state, revision: 2, members: ["other"] }, task);
+  expect(await collectReplicaArchive({ store, state: removed, check })).toBe(false);
+  expect(inventory()).toEqual(before);
+  db.exec(`CREATE TEMP TRIGGER interrupted_collect BEFORE DELETE ON replica_field_objects
+    BEGIN SELECT RAISE(ABORT,'collection interrupted'); END`);
+  await expect(collect()).rejects.toThrow("collection interrupted");
+  db.exec("DROP TRIGGER interrupted_collect");
+  expect(db.inTransaction).toBe(false);
+  expect(store.frames().map(bytesHash)).toEqual(original.slice(2));
+  store.assertOriginalReplay();
+  const interrupted = standaloneImage(db.serialize());
+  expect(await collect()).toBe(true);
+  const after = inventory();
+  expect(versions()).toEqual(retained);
+  expect(after.packets.length).toBeLessThan(before.packets.length);
+  expect(after.packets.length).toBeGreaterThan(0);
+  expect(
+    first.fields.filter(key => key.startsWith("roots:") && after.fields.includes(key))
+  ).toEqual([]);
+  expect(first.fields.some(key => key.startsWith("chunks:") && after.fields.includes(key))).toBe(
+    true
+  );
+  expect(after.peers).not.toContain(bytesHash(early));
+  expect(after.peers).not.toContain(bytesHash(previous));
+  expect(after.peers).toEqual(expect.arrayContaining([bytesHash(retirement), bytesHash(latest)]));
+  expect(store.peerView().devices.find(device => device.actor === "tablet")?.state).toBe("retired");
+  expect(store.frames().map(bytesHash)).toEqual(original.slice(2));
+  store.assertOriginalReplay();
+  expect(store.replayDiagnostics.events).toBe(1);
+  expect(db.prepare("SELECT title,body FROM entries").get()).toEqual({
+    title: shared + "tail",
+    body: "c".repeat(8192),
+  });
+  expect(await collect()).toBe(false);
+  // 清理中断后另一份旧水位出现分叉。即使已有后继水位也须保留双方。
+  const copy = await ReplicaStore.open(
+    new ReplicaDriver({}, interrupted),
+    configuration,
+    policies,
+    undefined,
+    undefined,
+    {},
+    { ...options, initialization: "resume" }
+  );
+  onTestFinished(() => copy.close());
+  const next = publish("renamed", copy);
+  const confirmed = decodeReplicaPeerRecord(latest);
+  if (confirmed.kind !== "watermark") throw new Error("缺少后继水位");
+  const fork = encodeReplicaPeerRecord({ ...confirmed, name: "different" });
+  expect(copy.receivePeer(fork)).toBe("known");
+  expect(copy.peerView().issue).toBe("fork");
+  expect(await collectReplicaArchive({ store: copy, state, check })).toBe(true);
+  expect(copy.driver.db.prepare("SELECT digest FROM replica_peer_records").pluck().all()).toEqual(
+    expect.arrayContaining([latest, fork, next, retirement].map(bytesHash))
+  );
+  expect(copy.peerView().issue).toBe("fork");
+  copy.assertOriginalReplay();
+  expect(db.pragma("foreign_key_check")).toEqual([]);
+});
 
 it("桌面自动滚动先验证完整恢复，慢移动端确认后才裁剪；丢删除回执重试不重发原件且保留新封套", async () => {
   const left = new ReplicaDriver(),
@@ -871,6 +1084,49 @@ it("滚动核验只重放严格追加段，失去本机证明或收到迟到事�
   }
 });
 
+it("没有旧分页索引时，头插、删除页首或同键改值后仍能复用未变的尾页并按序恢复", () => {
+  const entry = (id: number, value = "原") => {
+    const text = JSON.stringify([id, value]);
+    const item = wireItem(Buffer.from(text));
+    return { id, text, item: { ...item, boundary: bytesHash(Buffer.from(String(id))) } };
+  };
+  const archive = (rows: ReturnType<typeof entry>[]) => {
+    const pages = new RollupPages("current");
+    const planned = rows.flatMap(row => [...pages.add(row.item)]);
+    planned.push(...pages.finish());
+    const restored: string[] = [];
+    const parts = planned.map(page => {
+      const records = page.materialize();
+      const { raw, bytes } = encodeReplicaRollupPage(records);
+      const part = {
+        kind: "current" as const,
+        hash: bytesHash(bytes),
+        items: records.length,
+        rawBytes: raw.length,
+        bytes: bytes.length,
+      };
+      for (const record of readReplicaRollupPage(bytes, part))
+        restored.push(Buffer.from(record).toString());
+      return part;
+    });
+    expect(restored).toEqual(rows.map(row => row.text));
+    return parts;
+  };
+  const rows = Array.from({ length: 10_000 }, (_, index) => entry(index + 1));
+  const original = archive(rows);
+  const tail = original.at(-1);
+  if (!tail || original.length < 3) throw new Error("样本需要独立的中间页和尾页");
+  const first = rows[original[0].items];
+  for (const changed of [
+    [entry(0), ...rows],
+    rows.filter(row => row !== first),
+    rows.map(row => (row === first ? entry(row.id, "新") : row)),
+  ]) {
+    const updated = archive(changed);
+    expect(updated.at(-1)?.hash).toBe(tail.hash);
+  }
+});
+
 it("复用状态页只回读一次，坏页阻止封口，缺页和大字段补齐后可独立恢复", async () => {
   const configuration = { source: "rollup-pages", epoch: "epoch", actor: "writer" };
   const policies = { entries: {} },
@@ -1027,6 +1283,170 @@ it("文件滚动快照遇并发提交时保全原连接和新输入，释放所�
   }
 });
 
+it.each(["普通追加", "增量游标随追加前进", "旧事件新组", "迟到删除", "切换目标"] as const)(
+  "归档上传与核验期间发生%s，保全后写并且只接纳仍有效的固定版本",
+  async scenario => {
+    const source = new ReplicaDriver();
+    const other = new ReplicaDriver();
+    const schema = "CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT)";
+    source.db.exec(schema + ";INSERT INTO entries(title) VALUES('base')");
+    other.db.exec(schema);
+    const scope = { source: "archive-fixed", epoch: "one", actor: "desktop" };
+    const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
+    const policies = { entries: {} };
+    const writer = await ReplicaStore.open(
+      source,
+      scope,
+      policies,
+      undefined,
+      undefined,
+      {},
+      options
+    );
+    const phone = await ReplicaStore.open(
+      other,
+      { ...scope, actor: "phone" },
+      policies,
+      writer.checkpoint(),
+      undefined,
+      {},
+      options
+    );
+    const objects = new Map<string, Uint8Array>();
+    const manifests: string[] = [];
+    const snapshots: string[] = [];
+    const normal = scenario === "普通追加" || scenario === "增量游标随追加前进";
+    const edit = (title: string) =>
+      writer.write(db => db.prepare("UPDATE entries SET title=? WHERE id=1").run(title));
+    let uploaded = false;
+    let verifying = false;
+    let checked = false;
+    let interrupted = false;
+    const provider = {
+      targetIdentity: "initial",
+      async index(_scope: string, receipt?: { cursor: string }) {
+        if (scenario !== "增量游标随追加前进") return;
+        const names = [...objects.keys()];
+        return {
+          binding: "a".repeat(64),
+          cursor: String(names.length),
+          names: names.slice(Number(receipt?.cursor ?? "0")),
+          baseline: !receipt,
+        };
+      },
+      async list(prefix: string) {
+        return { names: [...objects.keys()].filter(key => key.startsWith(prefix)).sort() };
+      },
+      async get(name: string) {
+        if (verifying && !checked && name.includes("/rollups/parts/")) {
+          checked = true;
+          if (normal) {
+            edit("after-verify");
+            await sync.syncNow();
+          } else if (scenario === "迟到删除") {
+            phone.write(db => db.exec("DELETE FROM entries"));
+            await writer.receive(phone.frames()[0]);
+            writer.reconcile();
+          } else if (scenario === "旧事件新组") {
+            writer.registerPublication({ id: "late-group", events: ["desktop#1", "desktop#2"] });
+          } else provider.targetIdentity = "new";
+        }
+        return objects.get(name)?.slice();
+      },
+      async putImmutable(name: string, bytes: Uint8Array) {
+        if (name.includes("/rollups/manifests/")) manifests.push(name);
+        objects.set(name, bytes.slice());
+        if (!uploaded && name.includes("/rollups/parts/")) {
+          uploaded = true;
+          if (normal) {
+            edit("after-upload");
+            await otherSync.start();
+            phone.write(db => db.exec("INSERT INTO entries(title) VALUES('remote-tail')"));
+            await otherSync.syncNow();
+            await sync.syncNow();
+          }
+        }
+      },
+    };
+    const sync = new AutomaticReplicaSync(writer, provider, 1, 600000);
+    const otherSync = new AutomaticReplicaSync(phone, provider, 1, 600000);
+    try {
+      await otherSync.start();
+      await otherSync.stop();
+      edit("frozen");
+      await sync.start();
+      const previousCursor = writer.transferReceipt()?.cursor;
+      if (scenario === "增量游标随追加前进" && !previousCursor)
+        throw new Error("首次收发未建立游标");
+      const maintenance = new ReplicaRollupMaintenance(
+        writer,
+        provider,
+        1,
+        policies,
+        options,
+        async check => {
+          const copy = await openDesktopReplicaRollupSnapshot(writer, policies, options, check);
+          snapshots.push(copy.store.driver.db.name);
+          edit("after-copy");
+          if (normal) {
+            interrupted = true;
+            await sync.syncNow();
+          }
+          return copy;
+        },
+        { events: 1, bytes: 1024, intervalMs: 0 }
+      );
+      const run = sync.maintain(context =>
+        maintenance.run({
+          ...context,
+          shouldYield: () => interrupted,
+          yieldToSync: async () => {
+            context.check();
+          },
+          onProgress: progress => {
+            if (progress.stage === "verifying-rollup") verifying = true;
+          },
+        })
+      );
+      if (scenario === "切换目标")
+        await expect(run).rejects.toBeInstanceOf(ReplicaProviderSessionChanged);
+      else await run;
+      expect(snapshots).toHaveLength(1);
+      expect(snapshots.every(file => !existsSync(file))).toBe(true);
+      expect(uploaded && checked).toBe(true);
+      const visible = () =>
+        source.db.prepare("SELECT title FROM entries ORDER BY id").pluck().all();
+      if (normal) {
+        if (previousCursor)
+          expect(Number(writer.transferReceipt()?.cursor)).toBeGreaterThan(Number(previousCursor));
+        expect(manifests).toHaveLength(1);
+        const receipt = writer.rollupReceipt();
+        if (!receipt) throw new Error("普通追加不应撤销原快照");
+        expect(JSON.parse(receipt.manifest).covered).toEqual({ desktop: "1" });
+        expect(visible()).toEqual(["after-verify", "remote-tail"]);
+        expect(writer.localSequence()).toBe("4");
+        for (const frame of writer.frames())
+          expect(objects.get(sync.eventsRoot + bytesHash(frame) + ".bin")).toEqual(
+            Buffer.from(frame)
+          );
+        writer.assertOriginalReplay();
+      } else {
+        expect(manifests).toEqual([]);
+        expect(writer.rollupReceipt()).toBeUndefined();
+        expect(visible()).toEqual(scenario === "迟到删除" ? [] : ["after-copy"]);
+        expect(source.db.prepare("SELECT event_id FROM replica_outbox").pluck().all()).toContain(
+          "desktop#2"
+        );
+      }
+    } finally {
+      await sync.stop();
+      await otherSync.stop();
+      writer.close();
+      phone.close();
+    }
+  }
+);
+
 it("后台整理退出后从失败时刻退避，普通事件照常发送，之后能重建并接纳快照", async () => {
   const driver = new ReplicaDriver();
   driver.db.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT)");
@@ -1139,5 +1559,102 @@ it("后台整理退出后从失败时刻退避，普通事件照常发送，之�
     vi.useRealTimers();
     await sync.stop();
     source.close();
+  }
+});
+
+it("前代存在已裁决冲突时共同水位停滞不重复创建归档，慢端追平后仍能生成后继", async () => {
+  const left = new ReplicaDriver(),
+    right = new ReplicaDriver();
+  for (const driver of [left, right])
+    driver.db.exec("CREATE TABLE entries(id TEXT PRIMARY KEY NOT NULL,title TEXT NOT NULL UNIQUE)");
+  const scope = { source: "common-progress", epoch: "one", actor: "desktop" };
+  const policies = { entries: {} };
+  const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
+  const writer = await ReplicaStore.open(left, scope, policies, undefined, undefined, {}, options);
+  const phone = await ReplicaStore.open(
+    right,
+    { ...scope, actor: "phone" },
+    policies,
+    writer.checkpoint(),
+    undefined,
+    {},
+    options
+  );
+  const files = new Map<string, Uint8Array>();
+  const provider = {
+    async get(name: string) {
+      return files.get(name)?.slice();
+    },
+    async putImmutable(name: string, bytes: Uint8Array) {
+      if (files.has(name)) expect(files.get(name)).toEqual(bytes);
+      files.set(name, bytes.slice());
+    },
+    async list(prefix: string) {
+      return { names: [...files.keys()].filter(name => name.startsWith(prefix)).sort() };
+    },
+  };
+  const snapshots: string[] = [];
+  const maintenance = new ReplicaRollupMaintenance(
+    writer,
+    provider,
+    1,
+    policies,
+    options,
+    check => {
+      snapshots.push(writer.localSequence());
+      return openDesktopReplicaRollupSnapshot(writer, policies, options, check);
+    },
+    { events: 1, bytes: 1024 * 1024, intervalMs: 0 }
+  );
+  const desktopSync = new AutomaticReplicaSync(
+    writer,
+    provider,
+    1,
+    600000,
+    undefined,
+    undefined,
+    undefined,
+    context => maintenance.run(context)
+  );
+  const phoneSync = new AutomaticReplicaSync(phone, provider, 1, 600000);
+  const round = async (sync: AutomaticReplicaSync) => {
+    await sync.start();
+    await sync.stop();
+  };
+  try {
+    phone.write(db => db.exec("INSERT INTO entries VALUES('mobile-key','first')"));
+    writer.write(db => db.exec("INSERT INTO entries VALUES('desktop-key','first')"));
+    await round(phoneSync);
+    await round(desktopSync);
+    expect(writer.outcomes().some(outcome => outcome.status === "conflict")).toBe(true);
+    const first = writer.rollupReceipt();
+    if (!first) throw new Error("首份归档未生成");
+    await round(phoneSync);
+    await round(desktopSync);
+    expect(writer.peerView().devices.map(device => device.watermark?.rollup)).toEqual([
+      first.id,
+      first.id,
+    ]);
+    const before = [...snapshots];
+    writer.write(db => db.exec("INSERT INTO entries VALUES('second','later')"));
+    await round(desktopSync);
+    await round(desktopSync);
+    expect(snapshots).toEqual(before);
+    expect(writer.rollupReceipt()?.id).toBe(first.id);
+    await round(phoneSync);
+    expect(right.db.prepare("SELECT title FROM entries ORDER BY title").pluck().all()).toEqual([
+      "first",
+      "later",
+    ]);
+    await round(desktopSync);
+    const next = writer.rollupReceipt();
+    if (!next) throw new Error("共同水位推进后未生成后继");
+    expect(next.id).not.toBe(first.id);
+    expect(JSON.parse(next.manifest).covered.desktop).toBe("2");
+  } finally {
+    await desktopSync.stop();
+    await phoneSync.stop();
+    writer.close();
+    phone.close();
   }
 });

@@ -19,7 +19,7 @@ const GROUPS: { name: string; items: Shortcut[] }[] = [
   {
     name: "全局",
     items: [
-      { keys: "Mod+K", alt: "Mod+P", action: "搜索或跳转（命令面板）" },
+      { keys: "Mod+K", action: "搜索或跳转（命令面板）" },
       { keys: "Mod+Shift+/", alt: "?", action: "打开快捷键速查" },
       { keys: "Mod+,", action: "打开或关闭设置" },
       { keys: "Mod+J", action: "打开或收起 AI 对话栏" },

@@ -3,10 +3,11 @@ import path from "node:path";
 import { app, webContents } from "electron";
 import { readLocalPluginState } from "@tau/plugins/local-state";
 import type { JsonValue, SyncProvider } from "@tau/plugins/sync";
-import type {
-  SyncRendererRequest,
-  SyncRendererReply,
-  SyncRendererEvent,
+import {
+  syncReplyError,
+  type SyncRendererRequest,
+  type SyncRendererReply,
+  type SyncRendererEvent,
 } from "../../../shared/sync-renderer";
 import PathUtil from "../utils/PathUtil";
 import { PluginReplicaProvider } from "@tau/database-replication/plugin-provider";
@@ -31,7 +32,15 @@ export class PluginSyncSessions {
   constructor(
     private readonly validate: (id: string) => Promise<void>,
     private readonly send: Send,
-    private readonly assertRendererReady: (owner: number) => void = () => undefined
+    private readonly assertRendererReady: (owner: number) => void = () => undefined,
+    private readonly deviceCredential: (target: string, actor: string) => Promise<string> = async (
+      target,
+      actor
+    ) => {
+      const { desktopReplicaDeviceCredential } =
+        await import("../modules/database-replication/registration-storage");
+      return desktopReplicaDeviceCredential(target, actor);
+    }
   ) {}
   get busy() {
     return this.sessions.size > 0;
@@ -85,8 +94,9 @@ export class PluginSyncSessions {
           if (event.type === "change") changed();
           else state?.(event.state);
         }),
-      { pluginId, config }
-    );
+      { pluginId, config },
+      this.deviceCredential
+    ).negotiateArchive();
   }
   acceptEvent(owner: number, event: SyncRendererEvent): void {
     if (!event || typeof event.session !== "string" || typeof event.subscription !== "string")
@@ -277,11 +287,8 @@ export function acceptSyncRendererReply(owner: number, reply: SyncRendererReply)
   const request = pending.get(reply.requestId);
   if (!request || request.owner !== owner) return;
   pending.delete(reply.requestId);
-  if (reply.error !== undefined) {
-    const error = new Error(reply.error);
-    error.name = reply.errorName ?? "Error";
-    request.reject(error);
-  } else request.resolve(reply.result);
+  if (reply.error !== undefined) request.reject(syncReplyError(reply));
+  else request.resolve(reply.result);
 }
 export function acceptSyncRendererEvent(owner: number, event: SyncRendererEvent): void {
   pluginSyncSessions.acceptEvent(owner, event);

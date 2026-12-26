@@ -1,5 +1,4 @@
 import { canonicalJson, replicaVectorCovers } from "@tau/db-schema/replication";
-import { randomUUID } from "./crypto";
 import { replicaDeletionUnavailable } from "./object-deletion";
 import { bytesHash } from "./objects";
 import {
@@ -16,13 +15,22 @@ import {
   publishReplicaFactGcControl,
   publishReplicaFactGcPlan,
   replicaFactGcReplies,
+  replicaFactGcMarkMatchesProbe,
   verifyReplicaFactGcAuthorization,
   type ReplicaFactGcAuthorization,
   type ReplicaFactGcProbe,
   type ReplicaFactGcControl,
 } from "./fact-gc-control";
 import { replicaResourceGcNames, replicaResourceGcMembership } from "./resource-gc-control";
-import type { ReplicaGcMaterial } from "./gc-control";
+import {
+  matchesReplicaGcMembership,
+  missingReplicaGcReplies,
+  ReplicaGcCancellations,
+  ReplicaGcExclusions,
+  replicaGcMembersRetired,
+  replicaGcNonce,
+  type ReplicaGcMaterial,
+} from "./gc-control";
 import type { ReplicaPeerPosition } from "./peers";
 import type { ReplicaLocalResourceGcPlan } from "./resource-gc-fence";
 import type { ReplicaMaintenanceContext, ReplicaObjectProvider } from "./transport";
@@ -45,7 +53,10 @@ export interface ReplicaFactGcPorts {
   readonly handler: string;
   readonly actor: string;
   local(): Iterable<ReplicaLocalResourceGcPlan> | AsyncIterable<ReplicaLocalResourceGcPlan>;
-  propose?(ids?: readonly string[]): Promise<{
+  propose?(
+    ids?: readonly string[],
+    excluded?: ReadonlySet<string>
+  ): Promise<{
     readonly scope: Scope;
     readonly complete: boolean;
     readonly position: ReplicaPeerPosition;
@@ -74,7 +85,8 @@ export interface ReplicaFactGcPorts {
     readonly issuer: string;
   }): Promise<Uint8Array | undefined>;
   execute(
-    input: ReplicaFactGcAuthorization
+    input: ReplicaFactGcAuthorization,
+    check: () => void
   ): Promise<{ readonly frame: Uint8Array; readonly publication: unknown }>;
   publication(input: ReplicaFactGcAuthorization, frame: Uint8Array): unknown;
   accept(input: {
@@ -87,6 +99,7 @@ export interface ReplicaFactGcProgress {
   readonly mode: "dry-run" | "execute";
   readonly phase: "waiting" | "dry-run" | "quarantine" | "done" | "aborted";
   readonly entries: number;
+  readonly waitingActors?: readonly string[];
 }
 const header = { format: "tau-replica-fact-gc" as const, version: 1 as const };
 const invalid = (): never => {
@@ -104,6 +117,8 @@ export class ReplicaFactGcChannel {
   private held = false;
   private requests: Promise<unknown> = Promise.resolve();
   private readonly progress = new Map<string, ReplicaFactGcProgress>();
+  private readonly settled = new Map<string, "dry-run" | "done" | "aborted">();
+  private readonly cancellations = new ReplicaGcCancellations();
   private readonly acceptedReleasedSweeps = new Set<string>();
   constructor(
     private readonly provider: ReplicaObjectProvider,
@@ -118,18 +133,22 @@ export class ReplicaFactGcChannel {
   }
   private report(
     probe: { id: string; value: Pick<ReplicaFactGcProbe, "mode" | "entries"> },
-    phase: ReplicaFactGcProgress["phase"]
+    phase: ReplicaFactGcProgress["phase"],
+    waitingActors?: readonly string[]
   ) {
     if (
       phase === "waiting" &&
       ["done", "aborted", "dry-run"].includes(this.progress.get(probe.id)?.phase ?? "")
     )
       return;
+    if (phase === "done" || phase === "aborted" || phase === "dry-run")
+      this.settled.set(probe.id, phase);
     this.progress.set(probe.id, {
       id: probe.id,
       mode: probe.value.mode,
       phase,
       entries: probe.value.entries.length,
+      ...(waitingActors?.length ? { waitingActors } : {}),
     });
     const terminal = [...this.progress.values()].filter(
       item => !["waiting", "quarantine"].includes(item.phase)
@@ -142,18 +161,10 @@ export class ReplicaFactGcChannel {
   private publish(value: ReplicaFactGcControl, check: () => void) {
     return publishReplicaFactGcControl(this.provider, this.ports.scope, value, check);
   }
-  private async member(
-    context: ReplicaMaintenanceContext,
-    probe: Pick<ReplicaFactGcProbe, "scope" | "actors" | "horizon">
-  ) {
+  private async member(context: ReplicaMaintenanceContext, probe: ReplicaFactGcProbe) {
     const peers = await context.peers();
     context.check();
-    const membership = replicaResourceGcMembership(peers, probe.scope);
-    return Boolean(
-      membership &&
-      equal(membership.actors, probe.actors) &&
-      replicaVectorCovers(membership.horizon, probe.horizon)
-    );
+    return matchesReplicaGcMembership("fact", probe, peers);
   }
   private abort(
     subject: string,
@@ -166,27 +177,46 @@ export class ReplicaFactGcChannel {
     );
   }
   async cancel(id: string, check: () => void) {
-    const bytes = await this.provider.get(factGcProbeName(this.ports.scope, id));
     check();
-    if (!bytes) return invalid();
-    const probe = readReplicaFactGcProbe(bytes, this.ports.scope, id);
-    if (probe.value.handler !== this.ports.handler) return invalid();
-    await this.abort(id, "cancelled", check);
-    this.report(probe, "aborted");
-    this.next = 0;
+    await this.cancellations.request(id, async () => {
+      const bytes = await this.provider.get(factGcProbeName(this.ports.scope, id));
+      check();
+      if (!bytes) return invalid();
+      const probe = readReplicaFactGcProbe(bytes, this.ports.scope, id);
+      if (probe.value.handler !== this.ports.handler) return invalid();
+      await this.abort(id, "cancelled", check);
+      this.report(probe, "aborted");
+      this.next = 0;
+    });
   }
-  begin(context: ReplicaMaintenanceContext, mode: "dry-run" | "execute", ids?: readonly string[]) {
-    const next = this.requests.then(() => this.beginOnce(context, mode, ids));
+  begin(
+    context: ReplicaMaintenanceContext,
+    mode: "dry-run" | "execute" | "automatic",
+    ids?: readonly string[],
+    trial?: ReplicaFactGcProbe
+  ) {
+    const next = this.requests.then(() =>
+      this.beginOnce(
+        context,
+        mode === "automatic" ? "execute" : mode,
+        ids,
+        trial,
+        mode === "automatic"
+      )
+    );
     this.requests = next.catch(() => undefined);
     return next;
   }
   private async beginOnce(
     context: ReplicaMaintenanceContext,
     mode: "dry-run" | "execute",
-    ids?: readonly string[]
+    ids?: readonly string[],
+    trial?: ReplicaFactGcProbe,
+    automatic = false
   ) {
     if (!this.ports.propose) throw new Error("REPLICA_FACT_GC_UNAVAILABLE: 当前端口不发起事实整理");
     context.check();
+    const prior = automatic ? new ReplicaGcExclusions(await context.peers()) : undefined;
     if (mode === "execute") {
       const released = new Set<string>();
       for await (const plan of this.ports.local()) {
@@ -202,9 +232,20 @@ export class ReplicaFactGcChannel {
         const id = /^([a-f0-9]{64})\.json$/.exec(name.slice(prefix.length))?.[1];
         const bytes = await this.provider.get(name);
         context.check();
-        if (!bytes) continue;
-        if (!id || ++count > 4096 || (total += bytes.length) > 16 * 1024 * 1024) return invalid();
+        if (!bytes && !automatic) continue;
+        if (!bytes || !id || ++count > 4096 || (total += bytes.length) > 16 * 1024 * 1024)
+          return invalid();
         const previous = readReplicaFactGcProbe(bytes, this.ports.scope, id);
+        if (prior) {
+          if (!this.settled.has(id)) throw new Error("REPLICA_FACT_GC_WAITING: 上次探测尚未结清");
+          if (previous.value.mode !== "execute") continue;
+          const records = this.settled.get(id) === "aborted" ? await this.records(id, context) : [];
+          prior.record(
+            previous.value.entries.map(entry => entry.id),
+            previous.value.horizon,
+            records.flatMap(({ value }) => (value.kind === "abort" ? [value] : []))
+          );
+        }
         if (
           previous.value.mode !== "execute" ||
           previous.value.issuer !== this.ports.actor ||
@@ -214,8 +255,22 @@ export class ReplicaFactGcChannel {
         if (!aborted(await this.records(id, context)))
           throw new Error("REPLICA_FACT_GC_WAITING: 上一事实整理尚未终结");
       }
+      if (automatic) {
+        const plans = factGcControlRoot(this.ports.scope) + "plans/";
+        let planCount = 0;
+        for await (const name of replicaResourceGcNames(this.provider, plans, context.check)) {
+          const bytes = await this.provider.get(name);
+          context.check();
+          if (!bytes) return invalid();
+          total += bytes.length;
+          planCount++;
+        }
+        // 旧端合计读取探测和计划，两者各预留一份最大原件。
+        if (count >= 4095 || planCount >= 4095 || total > 14 * 1024 * 1024)
+          throw new Error("REPLICA_FACT_GC_WAITING: 保留旧端控制目录的读取空间");
+      }
     }
-    const proposal = await this.ports.propose(ids);
+    const proposal = await this.ports.propose(ids, prior?.excluded);
     context.check();
     const peers = await context.peers();
     context.check();
@@ -224,27 +279,27 @@ export class ReplicaFactGcChannel {
       !proposal.complete ||
       !proposal.entries.length ||
       !membership ||
+      (trial && !matchesReplicaGcMembership("fact", trial, peers)) ||
       !replicaVectorCovers(membership.horizon, proposal.position.applied) ||
       !equal(proposal.scope, this.ports.scope) ||
       (ids && proposal.entries.some(entry => !ids.includes(entry.id)))
     )
       throw new Error("REPLICA_FACT_GC_WAITING: 缺少候选或全设备见证，原件保留");
-    const probe = await publishReplicaFactGcProbe(
-      this.provider,
-      {
-        ...header,
-        kind: "probe",
-        handler: this.ports.handler,
-        scope: proposal.scope,
-        nonce: randomUUID(),
-        mode,
-        issuer: this.ports.actor,
-        horizon: membership.horizon,
-        actors: membership.actors,
-        entries: proposal.entries,
-      },
-      context.check
-    );
+    const proposalProbe: ReplicaFactGcProbe = {
+      ...header,
+      kind: "probe",
+      handler: this.ports.handler,
+      scope: proposal.scope,
+      nonce: replicaGcNonce("fact", proposal.scope, membership.actors, peers),
+      mode,
+      issuer: this.ports.actor,
+      horizon: membership.horizon,
+      actors: membership.actors,
+      entries: proposal.entries,
+    };
+    if (prior && proposal.entries.some(entry => prior.excluded.has(entry.id)))
+      throw new Error("REPLICA_FACT_GC_WAITING: 本批历史已探测");
+    const probe = await publishReplicaFactGcProbe(this.provider, proposalProbe, context.check);
     this.report(probe, "waiting");
     this.next = 0;
     return probe;
@@ -271,7 +326,8 @@ export class ReplicaFactGcChannel {
     return this.begin(
       context,
       "execute",
-      probe.value.entries.map(entry => entry.id)
+      probe.value.entries.map(entry => entry.id),
+      probe.value
     );
   }
   private async probe(context: ReplicaMaintenanceContext, probe: Probe, marked: boolean) {
@@ -332,6 +388,8 @@ export class ReplicaFactGcChannel {
       );
     }
     const replies = replicaFactGcReplies(records, "probe", value.actors, value.horizon);
+    if (!replies)
+      this.report(probe, "waiting", missingReplicaGcReplies(records, "probe", value.actors));
     if (!replies || value.issuer !== this.ports.actor) return;
     if (value.mode === "dry-run") {
       await this.publish(
@@ -391,16 +449,13 @@ export class ReplicaFactGcChannel {
     original: Probe | undefined
   ) {
     const { mark, id } = decodeReplicaFactGcMark(plan.bytes, { ...this.ports.scope, id: plan.id });
-    const { participants, ...marked } = mark;
+    const { participants } = mark;
     const actors = participants.map(member => member.actor);
     const initial = original ? await this.records(mark.nonce, context) : [];
     if (original) {
-      const { mode, issuer: _issuer, actors: members, ...content } = original.value;
       const replies = replicaFactGcReplies(initial, "probe", actors, mark.horizon);
       if (
-        mode !== "execute" ||
-        !equal(marked, { ...content, kind: "mark", nonce: original.id }) ||
-        !equal(actors, members) ||
+        !replicaFactGcMarkMatchesProbe(mark, original) ||
         !replies ||
         replies.some((reply, at) => reply.value.roots !== participants[at]!.roots)
       )
@@ -442,7 +497,7 @@ export class ReplicaFactGcChannel {
     let committed = await this.ports.committed({ plan: plan.bytes, issuer: value.issuer });
     context.check();
     if (!actors.includes(this.ports.actor) && !swept.length && !stopped.length && !committed) {
-      if (plan.phase === "held") {
+      if (plan.phase === "held" || replicaGcMembersRetired(await context.peers(), actors)) {
         await this.abort(id, "membership", context.check);
         await this.release(context, plan.bytes, true);
         this.report(probe, "aborted");
@@ -457,7 +512,12 @@ export class ReplicaFactGcChannel {
       await this.release(context, plan.bytes, true);
       return;
     }
-    if (!cancelled && !committed && !swept.length && !(await this.member(context, value))) {
+    if (
+      !cancelled &&
+      !committed &&
+      !swept.length &&
+      (!original || !(await this.member(context, original.value)))
+    ) {
       await this.abort(probe.id, "membership", context.check);
       cancelled = true;
     }
@@ -510,7 +570,10 @@ export class ReplicaFactGcChannel {
         );
     }
     const held = replicaFactGcReplies(records, "held", actors, mark.horizon);
-    if (!held) return;
+    if (!held) {
+      this.report(probe, "waiting", missingReplicaGcReplies(records, "held", actors));
+      return;
+    }
     if (held.some((reply, at) => reply.value.roots !== participants[at]!.roots)) return invalid();
     const expected = {
       ...header,
@@ -560,7 +623,10 @@ export class ReplicaFactGcChannel {
         )
       );
     const confirmations = replicaFactGcReplies(confirmed, "confirm", actors, mark.horizon);
-    if (!confirmations) return;
+    if (!confirmations) {
+      this.report(probe, "quarantine", missingReplicaGcReplies(confirmed, "confirm", actors));
+      return;
+    }
     const authorization = {
       plan: plan.bytes,
       quarantine: round.bytes,
@@ -571,29 +637,45 @@ export class ReplicaFactGcChannel {
     let result = swept[0];
     if (!result && (value.issuer === this.ports.actor || committed)) {
       if (!committed) {
-        if (
-          cancelled ||
-          aborted(await this.records(probe.id, context)) ||
-          aborted(await this.records(id, context))
-        )
-          return;
-        if (!(await this.member(context, value))) {
-          await this.abort(probe.id, "membership", context.check);
-          return;
-        }
-        const fresh = await this.records(round.id, context);
-        if (aborted(fresh) || !replicaFactGcReplies(fresh, "confirm", actors, mark.horizon)) return;
+        if (cancelled) return;
         const final = await this.ports.participate({ action: "inspect", plan: plan.bytes });
         context.check();
         if (!final.valid || final.inspection.phase !== "held" || !final.inspection.ready) {
           await this.abort(probe.id, "changed", context.check);
           return;
         }
+        const revoked = new Error("REPLICA_FACT_GC_CANCELLED");
+        const check = () => {
+          context.check();
+          if (this.cancellations.has(probe.id)) throw revoked;
+        };
         try {
-          committed = (await this.ports.execute(authorization)).frame;
+          if (!original || !(await this.member(context, original.value))) {
+            await this.abort(probe.id, "membership", context.check);
+            return;
+          }
+          const fresh = await this.records(round.id, context);
+          if (
+            aborted(fresh) ||
+            !replicaFactGcReplies(fresh, "confirm", actors, mark.horizon)?.every(
+              (reply, at) => reply.id === confirmations[at]?.id
+            )
+          )
+            return;
+          const terminal = await this.records(id, context);
+          if (
+            aborted(terminal) ||
+            terminal.some(({ value }) => value.kind === "swept" || value.kind === "stopped") ||
+            aborted(await this.records(probe.id, context))
+          )
+            return;
+          check();
+          committed = (await this.ports.execute({ ...authorization, probe: original.bytes }, check))
+            .frame;
           context.check();
         } catch (error) {
           context.check();
+          if (error === revoked) return;
           if (replicaDeletionUnavailable(error)) {
             // 丢失提交回执时仍须续传原事件，不能对已提交的计划发布 stopped。
             committed = await this.ports.committed({ plan: plan.bytes, issuer: value.issuer });
@@ -648,15 +730,19 @@ export class ReplicaFactGcChannel {
     context.check();
     if (this.running) return;
     if (this.generation !== context.generation) {
+      if (this.generation !== undefined) this.cancellations.clear();
       this.generation = context.generation;
       this.next = 0;
       this.progress.clear();
+      this.settled.clear();
       this.acceptedReleasedSweeps.clear();
     }
     if (!this.held && Date.now() < this.next) return;
     this.running = true;
     this.next = Date.now() + this.intervalMs;
     try {
+      for (const [id, { waitingActors, ...progress }] of this.progress)
+        if (waitingActors) this.progress.set(id, progress);
       const local = new Map<string, ReplicaLocalResourceGcPlan>();
       let bytesRead = 0;
       for await (const plan of this.ports.local()) {

@@ -193,7 +193,10 @@ async function run() {
         initialization: job.kind === "baseline" ? "create" : "resume",
         diagnostics: new ReplicaDiagnostics(job.configuration, diagnostic => send({ diagnostic })),
         diagnosticRole: "candidate",
+        localReplayBaseline:
+          job.kind === "plan" && job.localReplay ? () => job.localReplay : undefined,
         stageReplayFields: fields && (input => fields.stage(input)),
+        stageReplayEvent: fields && (event => fields.stageEvent(event)),
         stageInstall:
           fields && job.kind === "plan" && job.target && !job.maintenance
             ? driver => fields.install(driver, job.file)
@@ -253,7 +256,8 @@ async function run() {
           report(progress);
         },
         job.kind === "plan" ? job.maintenance : undefined,
-        job.kind === "plan" ? job.appendRevision : undefined
+        job.kind === "plan" ? job.appendRevision : undefined,
+        job.kind === "plan" ? job.windowRevision : undefined
       );
       check();
       fields?.check();
@@ -316,6 +320,7 @@ async function run() {
           baselineMirror,
           check,
           installation => confirm({ installation }),
+          installationNotice => send({ installationNotice }),
           store.diagnostics
         );
       } else send({ result });
