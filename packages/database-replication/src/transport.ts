@@ -1,3 +1,11 @@
+import {
+  runReplicaArchive,
+  type ReplicaArchiveCommand,
+  type ReplicaArchiveTask,
+  type ReplicaArchiveInspection,
+  type ReplicaArchiveScope,
+  type ReplicaArchiveState,
+} from "./archive-coordinator";
 import { createReplicaList } from "./object-listing";
 import { commonReplicaProgress, type ArchiveProgress } from "./archive-progress";
 import { frameLimit, receiveWindow } from "./receive-window";
@@ -167,6 +175,8 @@ function transientRollupRead(error: unknown): boolean {
 
 export type ReplicaWatchState = "connected" | "reconnecting" | "disconnected" | "unsupported";
 export interface ReplicaObjectProvider {
+  /** 仅显式支持成员撤权与父根条件提交的目标提供。 */
+  archive?(request: ReplicaArchiveCommand): Promise<unknown>;
   /** 目标重绑后，等传输任务撤销旧轮次并清空水位再放行请求。 */
   beginRound?(reset: () => Promise<void>): Promise<void>;
   isCurrent?(): boolean;
@@ -280,6 +290,19 @@ export interface ReplicaDataScope {
   readonly schemaRevision: number;
   readonly profile: string;
 }
+export interface ReplicaArchiveMaintenance {
+  readonly scope: ReplicaArchiveScope;
+  inspect(
+    state: ReplicaArchiveState,
+    context: ReplicaMaintenanceContext
+  ): Promise<ReplicaArchiveInspection | undefined>;
+  build(
+    task: ReplicaArchiveTask,
+    check: () => void,
+    context: ReplicaMaintenanceContext
+  ): Promise<string | undefined>;
+}
+
 export interface ReplicaMaintenanceContext {
   /** 空闲整理按页借用主库，普通收发优先于下一页。 */
   exclusive?<T>(operation: () => Promise<T>): Promise<T>;
@@ -541,7 +564,8 @@ export class AutomaticReplicaSync {
     configuration: ReplicaSyncConfiguration = defaultReplicaSyncConfiguration,
     private readonly encodeCheckpointPart?: CheckpointPartEncoder,
     private readonly resumePages?: ReplicaJoinPageCache & { clear(): Promise<void> },
-    private readonly maintenanceSchedule: "after-transfer" | "idle" = "after-transfer"
+    private readonly maintenanceSchedule: "after-transfer" | "idle" = "after-transfer",
+    private readonly archive?: ReplicaArchiveMaintenance
   ) {
     this.#configuration = readReplicaSyncConfiguration(configuration);
     if (
@@ -1004,8 +1028,47 @@ export class AutomaticReplicaSync {
     };
   }
   private startIdleMaintenance(): void {
-    if (this.#idleMaintenance || !this.maintenance) return;
-    const run = this.maintenance;
+    if (this.#idleMaintenance) return;
+    const archive = this.provider.archive && this.archive;
+    const legacy =
+      !this.#maintenancePending && this.maintenanceSchedule === "idle"
+        ? this.maintenance
+        : undefined;
+    const run = async (context: ReplicaMaintenanceContext) => {
+      try {
+        if (!archive) return;
+        const { source, epoch, actor } = this.endpoint.configuration;
+        const scope = archive.scope;
+        const peer = this.#peerView?.devices.find(d => d.current);
+        if (
+          !this.#peerView?.verified ||
+          this.#peerView.localPending ||
+          peer?.state !== "active" ||
+          !peer.watermark?.settled ||
+          peer.actor !== actor ||
+          source !== scope.source ||
+          epoch !== scope.epoch ||
+          this.endpoint.protocolEpoch !== scope.protocolEpoch ||
+          this.schemaRevision !== scope.schemaRevision ||
+          this.endpoint.profile.hash !== scope.profile ||
+          peer.watermark.checkpoint !== scope.checkpoint
+        )
+          return;
+        await runReplicaArchive({
+          provider: this.provider,
+          scope,
+          actor,
+          check: context.check,
+          inspect: state => archive.inspect(state, context),
+          build: (task, check) => archive.build(task, check, context),
+        });
+      } finally {
+        if (legacy) {
+          context.check();
+          await legacy(context);
+        }
+      }
+    };
     const context = this.maintenanceContext();
     const generation = this.#maintenanceGeneration;
     const interrupt = this.#maintenanceInterrupt;
@@ -3245,7 +3308,7 @@ export class AutomaticReplicaSync {
       !this.#rollupScan &&
       fieldsReady &&
       this.#backgroundUntil === undefined &&
-      this.maintenance
+      (this.maintenance || (this.archive && this.provider.archive))
     ) {
       // 桌面滚动快照会重放历史，留给无业务收发的自动轮次。回收屏障和收发核验仍在每轮执行。
       this.#maintenancePending =
@@ -3255,14 +3318,13 @@ export class AutomaticReplicaSync {
           this.#roundUploaded > 0 ||
           this.#roundDownloaded > 0 ||
           this.#roundAttachmentChunks > 0);
-      if (this.maintenanceSchedule === "idle") {
-        if (
-          !this.#maintenancePending &&
-          (this.#configuration.autoSyncEnabled || this.#activeTrigger === "manual")
-        )
-          this.startIdleMaintenance();
-        return publishedThrough;
-      }
+      if (
+        (this.#configuration.autoSyncEnabled || this.#activeTrigger === "manual") &&
+        ((this.archive && this.provider.archive) ||
+          (this.maintenanceSchedule === "idle" && !this.#maintenancePending))
+      )
+        this.startIdleMaintenance();
+      if (this.maintenanceSchedule === "idle" || !this.maintenance) return publishedThrough;
       await this.observe("maintenance", () =>
         this.maintenance?.({
           ...this.maintenanceContext(),

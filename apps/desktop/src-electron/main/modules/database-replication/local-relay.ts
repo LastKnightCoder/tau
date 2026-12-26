@@ -3,11 +3,17 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { WebSocket, WebSocketServer } from "ws";
 import Database from "better-sqlite3";
 import { transferableAbortController } from "node:util";
-import { HttpReplicaProvider } from "@tau/database-replication/http-provider";
+import {
+  HttpReplicaProvider,
+  type HttpReplicaArchive,
+} from "@tau/database-replication/http-provider";
 import { bytesHash, type ReplicaWatchState } from "@tau/database-replication/transport";
 import { replicaDeletionNames } from "@tau/database-replication/object-deletion";
 
+import { localReplicaArchive, type LocalArchiveOptions } from "./local-archive";
+
 export interface LocalRelayOptions {
+  readonly archive?: LocalArchiveOptions;
   readonly database: string;
   readonly token?: string;
   readonly maxObjectBytes?: number;
@@ -51,6 +57,13 @@ export async function startLocalReplicaRelay(options: LocalRelayOptions) {
     .prepare("SELECT value FROM relay_meta WHERE key='generation'")
     .pluck()
     .get() as string;
+  let archive: ReturnType<typeof localReplicaArchive>;
+  try {
+    archive = localReplicaArchive(db, generation, token, options.archive);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   const maxBytes = options.maxObjectBytes ?? 128 * 1024 * 1024;
   const authorized = (request: IncomingMessage) => {
     const given = Buffer.from(request.headers.authorization ?? "");
@@ -77,7 +90,10 @@ export async function startLocalReplicaRelay(options: LocalRelayOptions) {
       return;
     }
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
-    if (url.pathname === "/objects/delete" && request.method === "POST") {
+    if (
+      (url.pathname === "/objects/delete" || (archive && url.pathname === "/archive")) &&
+      request.method === "POST"
+    ) {
       const chunks: Buffer[] = [];
       let size = 0;
       for await (const value of request) {
@@ -87,10 +103,20 @@ export async function startLocalReplicaRelay(options: LocalRelayOptions) {
         chunks.push(chunk);
       }
       const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      if (archive && url.pathname === "/archive") {
+        const state = archive.run(request, value);
+        response.writeHead(200, {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+        });
+        response.end(JSON.stringify(state));
+        return;
+      }
       const names = replicaDeletionNames(
         value && typeof value === "object" ? Reflect.get(value, "names") : undefined
       );
       db.transaction(() => {
+        archive?.remove(request, names);
         const changes = db.prepare("DELETE FROM object_changes WHERE name=?"),
           objects = db.prepare("DELETE FROM objects WHERE name=?");
         for (const name of names) {
@@ -214,6 +240,7 @@ export async function startLocalReplicaRelay(options: LocalRelayOptions) {
       return;
     }
     db.transaction(() => {
+      archive?.publish(request, name, bytes);
       db.prepare("INSERT INTO objects VALUES(?,?,?)").run(name, hash, bytes);
       db.prepare("INSERT INTO object_changes(name)VALUES(?)").run(name);
     })();
@@ -266,7 +293,11 @@ export class LoopbackReplicaProvider extends HttpReplicaProvider {
   constructor(
     url: string,
     token: string,
-    options: { readonly timeoutMilliseconds?: number; readonly maxObjectBytes?: number } = {}
+    options: {
+      readonly archive?: HttpReplicaArchive;
+      readonly timeoutMilliseconds?: number;
+      readonly maxObjectBytes?: number;
+    } = {}
   ) {
     const address = new URL(url);
     if (

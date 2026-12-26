@@ -18,6 +18,7 @@ import {
   bytesHash,
   libraryObjectRoot,
 } from "@tau/database-replication/transport";
+import { runReplicaArchive } from "@tau/database-replication/archive-coordinator";
 import { replicaResourceGcNames } from "@tau/database-replication/resource-gc-control";
 import { createReplicaList } from "@tau/database-replication/object-listing";
 import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
@@ -888,6 +889,27 @@ it("官方 S3 插件经真实宿主会话和 HTTP 完成双端增量、离线恢
   const send = new AutomaticReplicaSync(left, first.provider, 1, 60_000);
   const receive = new AutomaticReplicaSync(right, second.provider, 1, 60_000);
   syncs.push(send, receive);
+  // 支持不可变条件写并不证明存储端能在同一笔提交里撤销旧设备的发布权限。
+  const candidate = await runReplicaArchive({
+    provider: first.provider,
+    scope: {
+      ...namespace,
+      checkpoint: left.checkpoint().id,
+      profile: left.profile.hash,
+      protocolEpoch: 1,
+      schemaRevision: 1,
+    },
+    actor: left.configuration.actor,
+    inspect: async () => {
+      throw new Error("旧提供方不应规划新版归档");
+    },
+    build: async () => {
+      throw new Error("旧提供方不应上传新版归档");
+    },
+    check: () => undefined,
+  });
+  expect(candidate).toBeUndefined();
+  expect([...state.objects.keys()].filter(name => name.startsWith("sync/" + root))).toEqual([]);
   const pending = left.frames().map(bytesHash),
     before = visible(left);
   state.dropNextPut = true;

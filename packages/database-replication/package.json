@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./archive-coordinator": "./src/archive-coordinator.ts",
     "./bootstrap": "./src/bootstrap.ts",
     "./bootstrap-driver": "./src/bootstrap-driver.ts",
     "./backlog": "./src/backlog.ts",

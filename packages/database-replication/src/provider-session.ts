@@ -193,6 +193,11 @@ export class ReplicaProviderSession implements ReplicaObjectProvider {
       provider.index?.(scope, receipt, prefixes, archivedDeletes)
     );
   }
+  get archive(): ReplicaObjectProvider["archive"] {
+    return this.provider?.archive
+      ? command => this.request(async provider => provider.archive?.(command))
+      : undefined;
+  }
   get pruneCursor(): ReplicaObjectProvider["pruneCursor"] {
     return this.provider?.pruneCursor
       ? (scope, receipt, names) =>

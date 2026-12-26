@@ -33,7 +33,12 @@ const responseJson = async (response: Response): Promise<unknown> =>
   JSON.parse(
     new TextDecoder("utf-8", { fatal: true }).decode(await responseBytes(response, 4 * 1024 * 1024))
   );
+export interface HttpReplicaArchive {
+  readonly actor: string;
+  readonly token: string;
+}
 export class HttpReplicaProvider implements ReplicaObjectProvider {
+  readonly archive?: ReplicaObjectProvider["archive"];
   protected readonly headers: Record<string, string>;
   readonly #timeout: number;
   readonly #maxBytes: number;
@@ -42,6 +47,7 @@ export class HttpReplicaProvider implements ReplicaObjectProvider {
     readonly url: string,
     token: string,
     options: {
+      readonly archive?: HttpReplicaArchive;
       readonly timeoutMilliseconds?: number;
       readonly maxObjectBytes?: number;
       readonly createAbortController?: () => AbortController;
@@ -51,7 +57,27 @@ export class HttpReplicaProvider implements ReplicaObjectProvider {
     if (!["http:", "https:"].includes(address.protocol) || address.username || address.password)
       throw new Error("同步提供方地址无效");
     this.#abortController = options.createAbortController ?? (() => new AbortController());
+    if (options.archive) {
+      this.archive = command =>
+        this.request(
+          "/archive",
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(command),
+          },
+          async response => {
+            if (response.status === 404) return undefined;
+            if (!response.ok) throw new Error(`REPLICA_HTTP_${response.status}: 归档协调失败`);
+            return responseJson(response);
+          }
+        );
+    }
     this.headers = { authorization: `Bearer ${token}` };
+    if (options.archive) {
+      this.headers["x-tau-archive-actor"] = encodeURIComponent(options.archive.actor);
+      this.headers["x-tau-archive-token"] = options.archive.token;
+    }
     this.#timeout = options.timeoutMilliseconds ?? 10000;
     this.#maxBytes = options.maxObjectBytes ?? 128 * 1024 * 1024;
     if (
@@ -74,6 +100,7 @@ export class HttpReplicaProvider implements ReplicaObjectProvider {
     try {
       const response = await fetch(new URL(path, this.url), {
         ...init,
+        ...(this.archive ? { redirect: "error" as const } : {}),
         headers: { ...this.headers, ...init.headers },
         signal: controller.signal,
       });
