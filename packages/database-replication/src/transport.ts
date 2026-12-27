@@ -3075,7 +3075,7 @@ export class AutomaticReplicaSync {
             this.receiveRollups(local || interrupted(), index?.cursor)
           );
         }
-        if (this.#rollupScan && this.#receivingCoverage) this.#dirty = true;
+        if (this.#rollupScan) this.#dirty = true;
       } catch (error) {
         // 快照内的正文可能依赖稍后抵达的普通事件。继续收件，保留未接纳的快照和水位。
         if (historyReplayBlocked(replicaDiagnosticError(error))) this.#rollupPending = true;
@@ -3183,13 +3183,16 @@ export class AutomaticReplicaSync {
     if (!indexedEvents && !this.provider.changes)
       for (const root of this.#readEventRoots) listedEvents.set(root, await this.listedNames(root));
     const knownRemoteEvents = indexedEvents ?? listedEvents.get(eventsRoot);
-    const outgoingReady = !this.#receivingCoverage;
+    const awaitingCoverage = this.#rollupScan && !this.#receivingCoverage;
+    const outgoingReady = !awaitingCoverage && !this.#receivingCoverage;
     let scannedFrames = 0;
     let pagesSinceYield = 0,
       bytesSinceYield = 0;
     let scanFrameCursor = this.#receivingCursor ?? this.#frameCursor;
     let page: ReplicaFramePage;
     do {
+      // 清单扫描让行时覆盖范围仍未知，先收件，下一轮从原游标发件。
+      if (awaitingCoverage) break;
       // 发件页会补捕获，后台新提交不能混入原手动轮次或越过未发游标。
       if (this.#deferredLocal) return;
       page = await this.observe("frame-page", () => this.endpoint.framesPage(scanFrameCursor));
@@ -3839,7 +3842,7 @@ export class AutomaticReplicaSync {
         }
         if (step.value === "events" || (beforeMerge && step.value === "verify")) break;
         if (beforeMerge) continue;
-        // 发现清单时被打断会误补传已裁剪的原包。先读完短清单，长目录和正文页仍须给新编辑让行。
+        // 优先读完短清单，长目录和正文页仍须给收件让行。
         if (!this.#receivingCoverage && cursor && operations < 4 && !this.#deferredLocal) continue;
         if (
           local ||

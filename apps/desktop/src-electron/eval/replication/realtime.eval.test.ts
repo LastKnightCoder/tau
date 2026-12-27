@@ -410,6 +410,52 @@ it.each([
   }
 );
 
+it("重建索引时推送打断快照清单扫描，只发布快照之后的新编辑", async () => {
+  const f = await setup();
+  let binding = "a".repeat(64);
+  f.provider.index = async (_, cursor) => {
+    const baseline = cursor?.binding !== binding;
+    return {
+      binding,
+      baseline,
+      cursor: "initial",
+      rebuild: baseline ? (cursor ? "binding" : "initial") : undefined,
+      names: baseline ? [...f.objects.keys()] : [],
+    };
+  };
+  await f.sync.syncNow();
+  // 多份清单跨越一次扫描让行，云端已裁剪被快照覆盖的原件。
+  for (let i = 0; i < 5; i++) {
+    f.target.write(db => db.prepare("INSERT INTO folders(title) VALUES(?)").run(String(i)));
+    await f.sync.syncNow();
+    await publishReplicaRollup(f.provider, await prepareReplicaRollupSource(f.target, 1));
+  }
+  const eventNames = () => [...f.objects.keys()].filter(name => name.startsWith(f.sync.eventsRoot));
+  const archived = new Set(eventNames());
+  expect(archived.size).toBeGreaterThan(0);
+  for (const name of archived) f.objects.delete(name);
+  binding = "b".repeat(64);
+  const get = f.provider.get.bind(f.provider);
+  let notified = false;
+  f.provider.get = async name => {
+    if (!notified && name.includes("/rollups/manifests/")) {
+      notified = true;
+      f.changed();
+    }
+    return get(name);
+  };
+  f.target.write(db => db.exec("INSERT INTO folders(title) VALUES('new')"));
+  await f.sync.syncNow();
+  expect(notified).toBe(true);
+  expect(eventNames().filter(name => archived.has(name))).toEqual([]);
+  const fresh = f.target
+    .frames()
+    .map(frame => f.sync.eventsRoot + bytesHash(frame) + ".bin")
+    .filter(name => !archived.has(name));
+  expect(fresh.length).toBeGreaterThan(0);
+  expect(new Set(eventNames())).toEqual(new Set(fresh));
+});
+
 it("滚动快照正文失败保留原件与未确认水位，手动重试可接纳同一份快照", async () => {
   let blocked = false;
   const f = await setup(true, () => {
