@@ -539,6 +539,7 @@ export class AutomaticReplicaSync {
   #configuration: ReplicaSyncConfiguration;
   #pollOverride: number | undefined;
   #failures = 0;
+  #slowPreparations = 0;
   #retryAt: number | undefined;
   #serverRetryAt: number | undefined;
   #failureError: string | undefined;
@@ -663,6 +664,7 @@ export class AutomaticReplicaSync {
   }
   retryState(): {
     readonly failures: number;
+    readonly slowPreparations?: number;
     readonly retryAt?: number;
     readonly httpStatus?: number;
     readonly serverRetryAt?: number;
@@ -671,6 +673,7 @@ export class AutomaticReplicaSync {
   } {
     return {
       failures: this.#failures,
+      slowPreparations: this.#slowPreparations || undefined,
       retryAt: this.#retryAt ?? this.#serverRetryAt,
       serverRetryAt: this.#serverRetryAt,
       httpStatus: replicaHttpFailure(this.#failureError)?.status,
@@ -683,6 +686,8 @@ export class AutomaticReplicaSync {
       this.#running ||
       !Number.isSafeInteger(value.failures) ||
       value.failures < 0 ||
+      (value.slowPreparations !== undefined &&
+        (!Number.isSafeInteger(value.slowPreparations) || value.slowPreparations < 0)) ||
       (value.retryAt !== undefined && !Number.isSafeInteger(value.retryAt)) ||
       (value.serverRetryAt !== undefined &&
         (!Number.isSafeInteger(value.serverRetryAt) ||
@@ -696,9 +701,14 @@ export class AutomaticReplicaSync {
     )
       throw new Error("REPLICA_SCHEDULE_INVALID");
     this.#failures = value.failures;
+    this.#slowPreparations = value.slowPreparations ?? 0;
     this.#retryAt = value.retryAt;
     this.#serverRetryAt = value.serverRetryAt;
-    this.#failureError = value.httpStatus ? `REPLICA_HTTP_${value.httpStatus}` : undefined;
+    this.#failureError = value.httpStatus
+      ? `REPLICA_HTTP_${value.httpStatus}`
+      : this.#slowPreparations
+        ? "REPLICA_FAILURE"
+        : undefined;
     if (value.waitingForRule === true) this.#blockedInput = new RejectedReplicaInput(false);
     this.#replayError = value.replayError === undefined ? undefined : new Error(value.replayError);
   }
@@ -1635,7 +1645,12 @@ export class AutomaticReplicaSync {
       }
       // 新输入能补齐缺片或规则，不能越过网络故障的退避。
       if (this.#serverRetryAt !== undefined && now < this.#serverRetryAt) return;
-      if (!this.#replayError && !this.#blockedInput) return;
+      if (
+        !this.#replayError &&
+        !this.#blockedInput &&
+        !(trigger === "local" && this.#slowPreparations)
+      )
+        return;
       if (trigger === "push" || trigger === "connected") {
         this.#pushQueuedAt ??= now;
         if (this.#task || this.#pushTimer) return;
@@ -1675,7 +1690,8 @@ export class AutomaticReplicaSync {
       if (change.origin === "local") this.localCommitted();
     });
     this.bindWatch();
-    await this.refreshPending();
+    const cooling = this.#slowPreparations && this.#retryAt && this.#retryAt > Date.now();
+    await this.refreshPending(cooling && !this.endpoint.localPending ? true : undefined);
     if (this.#status.phase === "stopped")
       this.statusChanged({ phase: this.#pendingLocal ? "waiting" : "idle" });
     this.armTimer();
@@ -1693,7 +1709,7 @@ export class AutomaticReplicaSync {
         backlog: this.#backlog,
         resources: this.#resources,
       });
-      if (foreground && !replicaHttpFailure(this.#failureError))
+      if (foreground && !cooling && !replicaHttpFailure(this.#failureError))
         throw new Error(this.#failureError);
       return;
     }
@@ -1747,12 +1763,14 @@ export class AutomaticReplicaSync {
   async syncNow(): Promise<void> {
     if (!this.#running) await this.start({ foreground: false });
     this.#failures = 0;
+    this.#slowPreparations = 0;
     this.#retryAt = undefined;
     await this.perform("manual");
   }
   async flush(): Promise<void> {
     if (!this.#running) return;
     this.#failures = 0;
+    this.#slowPreparations = 0;
     this.#retryAt = undefined;
     await this.perform("flush");
   }
@@ -1810,9 +1828,10 @@ export class AutomaticReplicaSync {
             // 空推送不延长原期限，否则持续唤醒会让同一批输入永远得不到重试。
             if (!this.#replayError || this.#retryAt === undefined) {
               // 未知规则在条件不变时无法靠快速重试恢复。
-              const delay =
-                (this.#blockedInput && !this.#recovery.more) ||
-                historyReplayBlocked(replicaDiagnosticError(this.#replayError))
+              const delay = this.#slowPreparations
+                ? Math.min(30_000 * 2 ** (this.#slowPreparations - 1), 300_000)
+                : (this.#blockedInput && !this.#recovery.more) ||
+                    historyReplayBlocked(replicaDiagnosticError(this.#replayError))
                   ? Math.min(this.pollMilliseconds, 300_000)
                   : replicaSyncRetryMilliseconds(
                       this.#failures,
@@ -1848,6 +1867,7 @@ export class AutomaticReplicaSync {
           }
         } while (this.#running && this.#dirty);
         this.#failures = 0;
+        this.#slowPreparations = 0;
         this.#retryAt = undefined;
         this.#serverRetryAt = undefined;
         this.#failureError = undefined;
@@ -2133,12 +2153,23 @@ export class AutomaticReplicaSync {
     } catch (error) {
       this.#dirty = false;
       this.#blockedInput = error instanceof RejectedReplicaInput ? error : undefined;
+      const failed = error instanceof Error ? this.#timing.failures.get(error) : undefined;
+      // 长时间的本机核验失败后，读取设备状态也可能再次触发同一轮重放。
+      this.#slowPreparations =
+        failed?.step === "capture-queue" &&
+        (failed.durationMs ?? 0) >= 5000 &&
+        !pendingCapture(error) &&
+        !replicaHttpFailure(error) &&
+        replicaDiagnosticError(error) !== "REPLICA_PLAN_STALE"
+          ? this.#slowPreparations + 1
+          : 0;
       // 读取设备状态也会准备本机队列，不能在退避前再次触发同一批核验。
       if (pendingCapture(error)) {
         this.#pendingLocal = true;
         if (this.#running && this.#configuration.autoSyncEnabled)
           this.#localQueuedAt ??= Date.now();
-      } else if (this.#peers) this.#peerView = await this.#peers.view().catch(() => undefined);
+      } else if (!this.#slowPreparations && this.#peers)
+        this.#peerView = await this.#peers.view().catch(() => undefined);
       if (this.#running)
         this.statusChanged({
           phase: "error",

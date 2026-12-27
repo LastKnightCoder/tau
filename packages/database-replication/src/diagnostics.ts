@@ -263,6 +263,8 @@ export interface ReplicaDiagnosticDetail {
   readonly admissionMs?: number;
   readonly publicationMs?: number;
   readonly threadId?: number;
+  readonly workerLine?: number;
+  readonly workerColumn?: number;
   readonly observedRows?: number;
   readonly decodedRows?: number;
   readonly decodedRowBytes?: number;
@@ -993,6 +995,8 @@ function detail(input: ReplicaDiagnosticDetail): ReplicaDiagnosticDetail {
     "admissionMs",
     "publicationMs",
     "threadId",
+    "workerLine",
+    "workerColumn",
     "observedRows",
     "decodedRows",
     "decodedRowBytes",

@@ -324,6 +324,23 @@ async function run() {
           store.diagnostics
         );
       } else send({ result });
+    } catch (error) {
+      if (job.kind === "plan") {
+        // 只传工作线程的行列号，错误正文和文件路径可能包含本机资料。
+        const site = activationFailure(error)[0]?.sites?.[0]?.split(":");
+        store.diagnostics.emit(
+          "plan",
+          "unconfirmed",
+          {
+            step: "plan-worker",
+            role: "candidate",
+            workerLine: Number(site?.[0]),
+            workerColumn: Number(site?.[1]),
+          },
+          error
+        );
+      }
+      throw error;
     } finally {
       store.close({ keepDatabase: true });
     }

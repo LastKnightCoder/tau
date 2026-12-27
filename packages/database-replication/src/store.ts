@@ -625,6 +625,7 @@ interface PreparedData {
   readonly streamed?: ReplicaStreamedInstall;
   readonly rowsChanged: boolean;
   readonly outcomesChanged: boolean;
+  readonly acknowledgements?: readonly string[];
   readonly ledger?: "extend" | "replace";
   readonly scope: ReadonlySet<string>;
   readonly ancestors?: ReadonlySet<string>;
@@ -7604,11 +7605,14 @@ export class ReplicaStore {
       const outcome = this.driver.db.prepare(
         "SELECT status,detail FROM replica_applications WHERE event_id=?"
       );
-      const pending =
-        compact &&
-        this.driver.db.prepare(
-          "SELECT 1 FROM replica_inbox WHERE event_id=? AND status='received' LIMIT 1"
-        );
+      const pending = this.driver.db
+        .prepare("SELECT 1 FROM replica_inbox WHERE status='received' LIMIT 1")
+        .get()
+        ? this.driver.db.prepare(
+            "SELECT 1 FROM replica_inbox WHERE event_id=? AND status='received' LIMIT 1"
+          )
+        : undefined;
+      const acknowledgements: string[] = [];
       const retainUnknown =
         compact &&
         this.#unknownState &&
@@ -7622,7 +7626,10 @@ export class ReplicaStore {
         const changed =
           !receipt || receipt.status !== value.status || receipt.detail !== canonicalJson(value);
         outcomesChanged ||= changed;
-        return changed || !pending || retainUnknown || pending.get(value.event);
+        if (changed || upgrading) return true;
+        const received = pending?.get(value.event);
+        if (received && !rowsChanged && !outcomesChanged) acknowledgements.push(value.event);
+        return !compact || retainUnknown || received;
       });
       if (
         build &&
@@ -7691,6 +7698,10 @@ export class ReplicaStore {
         stamp: before,
         revision: state.revision,
         plan: noInstall ? { rows: [], outcomes: [] } : { rows: install.rows, outcomes },
+        acknowledgements:
+          !rowsChanged && !outcomesChanged && acknowledgements.length
+            ? acknowledgements
+            : undefined,
         bindings: noInstall ? [] : install.bindings,
         changeset: noInstall ? Buffer.alloc(0) : changeset,
         streamed: noInstall ? undefined : streamed,
@@ -7893,6 +7904,13 @@ export class ReplicaStore {
           "REPLICA_PROFILE_UPGRADE_CONFLICT: 历史重放与升级后的用户事实不符，原资料与队列保留"
         );
       if (!prepared.rowsChanged && !prepared.outcomesChanged && !upgrading) {
+        // 重放裁决未变时仍须确认本轮覆盖的收件，未参与裁决的输入继续等待。
+        if (prepared.acknowledgements) {
+          const acknowledge = this.driver.db.prepare(
+            "UPDATE replica_inbox SET status='known' WHERE event_id=? AND status='received'"
+          );
+          for (const event of prepared.acknowledgements) acknowledge.run(event);
+        }
         if (this.#projections.pending) {
           stageStart = Date.now();
           projected = this.#projections.apply([]);

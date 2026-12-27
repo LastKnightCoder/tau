@@ -211,6 +211,39 @@ it("启动和前台唤醒共用十五秒冷却，关闭前台同步仍允许显�
   expect(f.lists.length).toBeGreaterThan(before);
 });
 
+it("本机长时间重放失败时延长自动等待，恢复后仍发布原来的本机编辑", async () => {
+  const f = await fixture(config({ pollIntervalMs: 60_000 }));
+  f.store.write(db => db.exec("INSERT INTO folders(title) VALUES('pending')"));
+  let attempts = 0;
+  f.store.prepareTransfer = async () => {
+    attempts++;
+    vi.setSystemTime(Date.now() + 40_000);
+    throw new Error("local replay failed");
+  };
+  await expect(f.sync.start()).rejects.toThrow("local replay failed");
+  for (let i = 0; i < 3; i++) {
+    const deadline = f.sync.status.retryAt!;
+    await vi.advanceTimersByTimeAsync(deadline - Date.now());
+  }
+  expect(attempts).toBe(4);
+  expect(f.sync.status.retryAt! - Date.now()).toBeGreaterThan(60_000);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(attempts).toBe(4);
+  expect(f.puts).toEqual([]);
+  const resumed = await fixture(config());
+  resumed.store.write(db => db.exec("INSERT INTO folders(title) VALUES('retained')"));
+  resumed.sync.restoreRetryState(f.sync.retryState());
+  await resumed.sync.start();
+  expect(resumed.sync.status).toMatchObject({ phase: "error", pendingLocal: true });
+  await resumed.sync.foreground();
+  expect(resumed.lists).toEqual([]);
+  expect(resumed.sync.status.retryAt).toEqual(f.sync.status.retryAt);
+  f.store.prepareTransfer = undefined;
+  await f.sync.syncNow();
+  expect(f.sync.status.retryAt).toBeUndefined();
+  expect(f.puts.some(name => name.includes("/events/"))).toBe(true);
+});
+
 it.each([429, 503, 502])("HTTP %d 自动重试遵守冷却，成功和立即同步均重置失败序列", async code => {
   const f = await fixture(config({ pollIntervalMs: 60_000 }));
   f.fail(`REPLICA_HTTP_${code}`);

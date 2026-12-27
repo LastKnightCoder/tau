@@ -534,6 +534,36 @@ async function seedInbox(file: string, history = 1) {
   return frame;
 }
 
+it("重放裁决未变化时只确认本轮核对过的待处理收件", async ({ onTestFinished }) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "redelivery.db");
+  await seedInbox(file);
+  const db = new Database(file);
+  db.exec("UPDATE replica_inbox SET status='received' WHERE event_id='phone#1'");
+  db.exec(
+    "INSERT INTO replica_inbox(encoding_id,payload,status) VALUES('unresolved',x'00','received')"
+  );
+  const before = db.prepare("SELECT * FROM replica_applications").all();
+  db.close();
+  const source = await receiptConnection(file, workers, () => ({
+    onReconcileNeeded: () => undefined,
+  }))();
+  try {
+    await source.store.prepareOpening(yieldTask);
+    const read = source.store.driver.db;
+    expect(
+      read.prepare("SELECT status FROM replica_inbox WHERE event_id='phone#1'").pluck().get()
+    ).toBe("known");
+    expect(
+      read.prepare("SELECT status FROM replica_inbox WHERE event_id IS NULL").pluck().get()
+    ).toBe("received");
+    expect(read.prepare("SELECT * FROM replica_applications").all()).toEqual(before);
+    expect(read.prepare("SELECT title FROM todo_group").pluck().get()).toBe("item1");
+  } finally {
+    await source.close();
+  }
+}, 30000);
+
 // 大批收件移交隔离连接时曾丢失增量判定，即使待收件回执命中也会重放已结算的发布组。
 it.for([0, 65536])(
   "待收件回执重开后，大批顺序追加只处理新事件且与原基线重放一致（末帧增加 %i 字节）",
