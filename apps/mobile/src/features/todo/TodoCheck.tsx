@@ -4,7 +4,7 @@ import { Check } from "lucide-react";
 
 type TodoCheckProps = {
   checked: boolean;
-  onToggle: (next: boolean) => void;
+  onToggle?: (next: boolean) => void;
   recurring?: boolean;
   overdue?: boolean;
   small?: boolean;
@@ -46,7 +46,7 @@ export function TodoCheck({
       aria-label={ariaLabel}
       onClick={event => {
         event.stopPropagation();
-        onToggle(!checked);
+        onToggle?.(!checked);
       }}
       className={`grid shrink-0 place-items-center rounded-full ${boxClass} ${borderClass} ${dashedClass} ${
         checked ? "text-ink-inverse" : "text-transparent"

@@ -1,6 +1,7 @@
 import { useTodoI18n } from "../i18n";
-import { CalendarDays, Clock, GripVertical, MoreHorizontal, RefreshCw } from "lucide-react";
+import { CalendarDays, Clock, CornerDownRight, MoreHorizontal, RefreshCw } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type {
   PointerEvent as ReactPointerEvent,
@@ -11,15 +12,28 @@ import type { MoveAndReorderTodoItemPayload, TodoItem, TodoRecurrenceDay } from 
 import { TodoCheck } from "../TodoCheck";
 import { isItemCompletedToday } from "../toggleComplete";
 import { PriorityBadge, TodoTagPill } from "./TodoPriorityBadge";
+import {
+  buildDragDisplayRows,
+  buildSlotOffsets,
+  buildTreeDropPayload,
+  buildTreeRows,
+  prepareTreeDragSession,
+  resolveAutoScrollSpeed,
+  resolveTreeInsertIndex,
+  resolveTreeTargetDepth,
+  type DragDisplayRow,
+  type TreeCompletionLookup,
+  type TreeDragSession,
+} from "./todoDragModel";
 
-const LONG_PRESS_MS = 320;
-const TAP_GUARD_MS = 120;
+const LONG_PRESS_MS = 250;
+const TAP_GUARD_MS = 140;
 const DRAG_START_DISTANCE_PX = 8;
-const DROP_EDGE_ZONE_PX = 10;
-const ROW_ESTIMATE_PX = 74;
+const ROW_ESTIMATE_PX = 68;
 const OVERSCAN_COUNT = 8;
-const AUTO_SCROLL_EDGE_PX = 56;
-const AUTO_SCROLL_STEP_PX = 18;
+const DEPTH_INDENT_PX = 18;
+const AUTO_SCROLL_EDGE_PX = 72;
+const AUTO_SCROLL_MAX_SPEED_PX = 15;
 
 type TodoItemTreeProps = {
   items: TodoItem[];
@@ -36,23 +50,53 @@ type TodoItemTreeProps = {
   selectedIds?: ReadonlySet<number>;
   selectionMode?: boolean;
   onToggleSelection?: (item: TodoItem) => void;
-  onLongPress?: (item: TodoItem) => void;
+};
+
+type DragRect = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+
+type DragViewState = {
+  session: TreeDragSession;
+  insertIndex: number;
+  targetDepth: number;
+  startRect: DragRect;
+  initialOffset: { x: number; y: number };
+};
+
+type ActiveDragRuntime = {
+  mode: "touch" | "pointer";
+  pointerId: number | null;
+  session: TreeDragSession;
+  remainingHeights: number[];
+  slotOffsets: number[];
+  initialTop: number;
+  startX: number;
+  startY: number;
+  lastX: number;
+  lastY: number;
+  startScrollTop: number;
+  startRect: DragRect;
+  insertIndex: number;
+  targetDepth: number;
+  autoScrollFrame: number | null;
+  autoScrollSpeed: number;
 };
 
 type TodoItemRowProps = {
   item: TodoItem;
   depth: number;
+  isLastRow: boolean;
   selectionMode?: boolean;
   selected?: boolean;
   onToggleSelection?: (item: TodoItem) => void;
-  showDragHandle?: boolean;
   isCompleted: boolean;
   isTodaySkipped: boolean;
   activeTags?: string[];
-  isDragging: boolean;
-  isDropBefore: boolean;
-  isDropAfter: boolean;
-  isDropChild: boolean;
+  dragAllowed: boolean;
   onOpenDetail: (item: TodoItem) => void;
   onToggleComplete: (item: TodoItem, isCompleted: boolean) => void;
   onOpenActions: (item: TodoItem) => void;
@@ -65,238 +109,56 @@ type TodoItemRowProps = {
   suppressTapRef: React.RefObject<boolean>;
 };
 
-type TreeRow = {
-  item: TodoItem;
-  depth: number;
-};
-
-type DropPlacement = "before" | "after" | "child-before" | "child-after";
-
-type DropHint = {
-  hoverId: number;
-  placement: DropPlacement;
-};
-
-function sortByOrder(a: TodoItem, b: TodoItem): number {
-  if (a.sortIndex !== b.sortIndex) {
-    return a.sortIndex - b.sortIndex;
+function hapticTick(durationMs: number): void {
+  try {
+    navigator.vibrate?.(durationMs);
+  } catch {
+    // 部分 WebView 不支持震动接口，忽略即可
   }
-  return a.createTime - b.createTime;
 }
 
-function TypeIcon({ type }: { type: TodoItem["type"] }) {
+function TypeIcon({ type, dimmed = false }: { type: TodoItem["type"]; dimmed?: boolean }) {
+  const dimClass = dimmed ? "opacity-45" : "";
   if (type === "deadline") {
-    return <Clock size={13} className="text-tag-4 shrink-0" />;
+    return <Clock size={13} className={`text-warn shrink-0 ${dimClass}`} />;
   }
   if (type === "planned") {
-    return <CalendarDays size={13} className="text-tag-2 shrink-0" />;
+    return <CalendarDays size={13} className={`text-info shrink-0 ${dimClass}`} />;
   }
   if (type === "recurring") {
-    return <RefreshCw size={13} className="text-tag-1 shrink-0" />;
+    return <RefreshCw size={13} className={`text-ok shrink-0 ${dimClass}`} />;
   }
   return null;
 }
 
-function buildTreeRows(items: TodoItem[]): TreeRow[] {
-  const childrenMap = new Map<number | null, TodoItem[]>();
-  items.forEach(item => {
-    const parentKey = item.parentId ?? null;
-    const list = childrenMap.get(parentKey);
-    if (list) {
-      list.push(item);
-    } else {
-      childrenMap.set(parentKey, [item]);
-    }
-  });
-  for (const [, list] of childrenMap) {
-    list.sort(sortByOrder);
-  }
-
-  const rows: TreeRow[] = [];
-  const visit = (parentId: number | null, depth: number) => {
-    const children = childrenMap.get(parentId) ?? [];
-    children.forEach(child => {
-      rows.push({ item: child, depth });
-      visit(child.id, depth + 1);
-    });
-  };
-  visit(null, 0);
-  return rows;
+function SubtaskGuideLines({ depth }: { depth: number }) {
+  if (depth <= 0) return null;
+  return (
+    <>
+      {Array.from({ length: depth }, (_, level) => (
+        <span
+          key={level}
+          aria-hidden="true"
+          style={{ left: `${16 + level * DEPTH_INDENT_PX + 7}px` }}
+          className="bg-line-1 pointer-events-none absolute inset-y-2.5 w-px rounded-full"
+        />
+      ))}
+    </>
+  );
 }
 
-function buildMovePayload(args: {
-  allItems: TodoItem[];
-  draggedId: number;
-  dropHint: DropHint;
-}): MoveAndReorderTodoItemPayload | null {
-  const { allItems, draggedId, dropHint } = args;
-  const itemById = new Map<number, TodoItem>();
-  allItems.forEach(item => {
-    itemById.set(item.id, item);
-  });
-
-  const draggedItem = itemById.get(draggedId);
-  const hoverItem = itemById.get(dropHint.hoverId);
-  if (!draggedItem || !hoverItem || draggedItem.id === hoverItem.id) {
-    return null;
-  }
-
-  const wouldCreateCycle = (parentId: number | null): boolean => {
-    let currentId = parentId;
-    while (currentId != null) {
-      if (currentId === draggedItem.id) {
-        return true;
-      }
-      currentId = itemById.get(currentId)?.parentId ?? null;
-    }
-    return false;
-  };
-
-  let toParentId: number | null = hoverItem.parentId ?? null;
-  let toGroupId = hoverItem.groupId;
-  let beforeId: number | undefined;
-  let afterId: number | undefined;
-
-  if (dropHint.placement === "child-before" || dropHint.placement === "child-after") {
-    toParentId = hoverItem.id;
-    if (wouldCreateCycle(toParentId)) {
-      return null;
-    }
-    toGroupId = hoverItem.groupId;
-    const children = allItems
-      .filter(
-        item =>
-          item.groupId === toGroupId &&
-          (item.parentId ?? null) === toParentId &&
-          item.id !== draggedItem.id
-      )
-      .sort(sortByOrder);
-
-    if (dropHint.placement === "child-before") {
-      beforeId = children[0]?.id;
-    } else {
-      afterId = children.length > 0 ? children[children.length - 1].id : undefined;
-    }
-  } else {
-    if (toParentId != null && wouldCreateCycle(toParentId)) {
-      return null;
-    }
-    toGroupId =
-      toParentId != null
-        ? (itemById.get(toParentId)?.groupId ?? hoverItem.groupId)
-        : hoverItem.groupId;
-    const siblings = allItems
-      .filter(
-        item =>
-          item.groupId === toGroupId &&
-          (item.parentId ?? null) === toParentId &&
-          item.id !== draggedItem.id
-      )
-      .sort(sortByOrder);
-    const hoverIndex = siblings.findIndex(item => item.id === hoverItem.id);
-    if (hoverIndex < 0) {
-      return null;
-    }
-
-    if (dropHint.placement === "before") {
-      beforeId = hoverItem.id;
-      afterId = hoverIndex > 0 ? siblings[hoverIndex - 1].id : undefined;
-    } else {
-      afterId = hoverItem.id;
-      beforeId =
-        hoverIndex >= 0 && hoverIndex < siblings.length - 1
-          ? siblings[hoverIndex + 1].id
-          : undefined;
-    }
-  }
-
-  return {
-    id: draggedItem.id,
-    toGroupId,
-    toParentId,
-    beforeId,
-    afterId,
-  };
-}
-
-function resolveDropHint(args: {
-  clientX: number;
-  clientY: number;
-  draggedId: number;
-}): DropHint | null {
-  const { clientX, clientY, draggedId } = args;
-  const element = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
-  if (!element) {
-    return null;
-  }
-  const rowElement = element.closest("[data-todo-row-id]") as HTMLElement | null;
-  if (!rowElement) {
-    return null;
-  }
-  const rowIdRaw = rowElement.dataset.todoRowId;
-  const hoverId = Number(rowIdRaw);
-  if (!Number.isFinite(hoverId) || hoverId <= 0 || hoverId === draggedId) {
-    return null;
-  }
-  const rect = rowElement.getBoundingClientRect();
-  const isUpperHalf = clientY < rect.top + rect.height / 2;
-  const edgeZone = Math.min(DROP_EDGE_ZONE_PX, Math.max(4, Math.floor(rect.height / 3)));
-
-  if (clientY <= rect.top + edgeZone) {
-    return {
-      hoverId,
-      placement: "before",
-    };
-  }
-  if (clientY >= rect.bottom - edgeZone) {
-    return {
-      hoverId,
-      placement: "after",
-    };
-  }
-
-  return {
-    hoverId,
-    placement: isUpperHalf ? "child-before" : "child-after",
-  };
-}
-
-function performAutoScroll(scrollElement: HTMLElement | null, clientY: number): void {
-  if (!scrollElement) {
-    return;
-  }
-  const rect = scrollElement.getBoundingClientRect();
-  const canScrollUp = scrollElement.scrollTop > 0;
-  const canScrollDown =
-    scrollElement.scrollTop < scrollElement.scrollHeight - scrollElement.clientHeight;
-
-  if (clientY < rect.top + AUTO_SCROLL_EDGE_PX && canScrollUp) {
-    scrollElement.scrollTop = Math.max(0, scrollElement.scrollTop - AUTO_SCROLL_STEP_PX);
-    return;
-  }
-
-  if (clientY > rect.bottom - AUTO_SCROLL_EDGE_PX && canScrollDown) {
-    const maxScrollTop = scrollElement.scrollHeight - scrollElement.clientHeight;
-    scrollElement.scrollTop = Math.min(maxScrollTop, scrollElement.scrollTop + AUTO_SCROLL_STEP_PX);
-  }
-}
-
-// 任务行：圆形勾选框 + 虚线分隔；memo 依赖的回调在 Tree 层已稳定化，
-// 拖拽期间只有被拖行与落点行的 memo 失效。
+// 任务行：圆形勾选框 + 层级引导线 + 虚线分隔；无常驻拖拽把手，长按未完成行直接起拖。
 const TodoItemRow = memo(function TodoItemRow({
   item,
   depth,
+  isLastRow,
   selectionMode,
   selected,
   onToggleSelection,
-  showDragHandle,
   isCompleted,
   isTodaySkipped,
   activeTags,
-  isDragging,
-  isDropBefore,
-  isDropAfter,
-  isDropChild,
+  dragAllowed,
   onOpenDetail,
   onToggleComplete,
   onOpenActions,
@@ -323,7 +185,12 @@ const TodoItemRow = memo(function TodoItemRow({
   return (
     <div
       data-todo-row-id={item.id}
-      style={{ marginLeft: `${depth * 14}px` }}
+      style={{ WebkitTouchCallout: "none" }}
+      onContextMenu={event => {
+        if (dragAllowed && !isCompleted) {
+          event.preventDefault();
+        }
+      }}
       onTouchStart={event => onRowTouchStart(item, event)}
       onTouchMove={onRowTouchMove}
       onTouchEnd={onRowTouchEnd}
@@ -332,18 +199,12 @@ const TodoItemRow = memo(function TodoItemRow({
       onPointerMove={onRowPointerMove}
       onPointerUp={onRowPointerUp}
       onPointerCancel={onRowPointerUp}
-      className={`border-line-1 relative border-b border-dashed select-none ${
-        isDragging ? "opacity-80" : ""
-      }`}
+      className={`relative select-none ${isLastRow ? "" : "border-line-1 border-b border-dashed"}`}
     >
-      {isDropBefore ? (
-        <div className="bg-accent/80 pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 rounded-full" />
-      ) : null}
-
+      <SubtaskGuideLines depth={depth} />
       <div
-        className={`flex items-start gap-3 px-4 py-3.5 transition-colors ${
-          isDragging ? "bg-accent-soft" : "active:bg-hover"
-        } ${isDropChild ? "ring-accent/60 ring-2 ring-inset" : ""}`}
+        style={{ paddingLeft: `${16 + depth * DEPTH_INDENT_PX}px` }}
+        className="active:bg-hover flex items-start gap-3 py-3.5 pr-3 transition-colors"
       >
         <div className="mt-0.5">
           <TodoCheck
@@ -376,14 +237,12 @@ const TodoItemRow = memo(function TodoItemRow({
           className="min-w-0 flex-1 text-left"
         >
           <div className="flex items-center gap-1.5">
-            <TypeIcon type={item.type} />
+            <TypeIcon type={item.type} dimmed={isCompleted} />
             <span
-              className={`line-clamp-1 text-[14px] font-semibold ${
+              className={`line-clamp-1 text-[14px] ${
                 isCompleted
-                  ? "text-ink-3 decoration-tag-5 line-through decoration-2"
-                  : isOverdue
-                    ? "text-tag-5"
-                    : "text-ink-1"
+                  ? "text-ink-3 decoration-ink-3/70 font-medium line-through"
+                  : "text-ink-1 font-semibold"
               }`}
             >
               {item.title}
@@ -391,11 +250,15 @@ const TodoItemRow = memo(function TodoItemRow({
             <PriorityBadge priority={item.priority} dimmed={isCompleted} />
           </div>
           {item.dueAt || isRecurring || visibleTags.length > 0 ? (
-            <div className="mt-1 flex flex-wrap items-center gap-1.5 pl-[19px]">
+            <div
+              className={`mt-1 flex flex-wrap items-center gap-1.5 ${
+                item.type !== "normal" ? "pl-[19px]" : ""
+              } ${isCompleted ? "opacity-75" : ""}`}
+            >
               {item.dueAt ? (
                 <span
                   className={`text-[10.5px] tabular-nums ${
-                    isOverdue ? "text-tag-5 font-semibold" : "text-ink-3"
+                    isOverdue ? "text-danger font-semibold" : "text-ink-3"
                   }`}
                 >
                   {new Date(item.dueAt).toLocaleString(locale)}
@@ -420,17 +283,7 @@ const TodoItemRow = memo(function TodoItemRow({
           ) : null}
         </button>
 
-        {showDragHandle && !selectionMode && (
-          <button
-            type="button"
-            data-drag-handle="true"
-            aria-label={translate("action.reorder")}
-            className="text-ink-3 rounded-full p-2"
-          >
-            <GripVertical size={16} />
-          </button>
-        )}
-        {!selectionMode && (
+        {!selectionMode ? (
           <button
             data-no-drag="true"
             type="button"
@@ -440,20 +293,116 @@ const TodoItemRow = memo(function TodoItemRow({
               }
               onOpenActions(item);
             }}
-            className="text-ink-3 active:bg-hover -mr-1 rounded-full p-2"
+            className="text-ink-3 active:bg-hover -mr-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
             aria-label={translate("action.taskActions")}
           >
             <MoreHorizontal size={16} aria-hidden="true" />
           </button>
-        )}
+        ) : null}
       </div>
-
-      {isDropAfter ? (
-        <div className="bg-accent/80 pointer-events-none absolute inset-x-0 bottom-0 z-10 h-0.5 rounded-full" />
-      ) : null}
     </div>
   );
 });
+
+function TodoDropPlaceholder({
+  height,
+  depth,
+  isLastRow,
+}: {
+  height: number;
+  depth: number;
+  isLastRow: boolean;
+}) {
+  return (
+    <div
+      data-todo-drop-placeholder="true"
+      data-drop-depth={depth}
+      style={{
+        height: `${height}px`,
+        paddingLeft: `${12 + depth * DEPTH_INDENT_PX}px`,
+      }}
+      className={`relative flex items-center gap-1.5 py-1.5 pr-3 transition-[padding-left] duration-150 ease-out ${
+        isLastRow ? "" : "border-line-1 border-b border-dashed"
+      }`}
+    >
+      <SubtaskGuideLines depth={depth} />
+      {depth > 0 ? (
+        <CornerDownRight size={13} className="text-accent shrink-0" aria-hidden="true" />
+      ) : null}
+      <div className="border-accent/55 bg-accent-soft/55 h-full min-h-[38px] flex-1 rounded-[13px] border-[1.5px] border-dashed transition-all duration-150" />
+    </div>
+  );
+}
+
+function TodoDragGhostCard({
+  dragView,
+  isCompleted,
+  ghostRef,
+}: {
+  dragView: DragViewState;
+  isCompleted: boolean;
+  ghostRef: RefObject<HTMLDivElement | null>;
+}) {
+  const { item } = dragView.session.draggedRow;
+  const { subtreeChildCount } = dragView.session;
+  const { targetDepth, startRect, initialOffset } = dragView;
+  const isRecurring = item.type === "recurring";
+  const isOverdue =
+    !isCompleted &&
+    !isRecurring &&
+    item.dueAt != null &&
+    Number.isFinite(item.dueAt) &&
+    item.dueAt < Date.now();
+
+  if (typeof document === "undefined") {
+    return null;
+  }
+
+  return createPortal(
+    <div
+      ref={ghostRef}
+      data-todo-drag-ghost="true"
+      style={{
+        position: "fixed",
+        left: `${startRect.left}px`,
+        top: `${startRect.top}px`,
+        width: `${startRect.width}px`,
+        transform: `translate3d(${initialOffset.x}px, ${initialOffset.y}px, 0) scale(1.018)`,
+        zIndex: 90,
+      }}
+      className="bg-surface shadow-float ring-accent/40 pointer-events-none rounded-[16px] ring-1 will-change-transform select-none"
+    >
+      <div
+        style={{ paddingLeft: `${14 + targetDepth * DEPTH_INDENT_PX}px` }}
+        className="flex items-center gap-2.5 py-3.5 pr-4 transition-[padding-left] duration-150 ease-out"
+      >
+        {targetDepth > 0 ? (
+          <CornerDownRight size={13} className="text-accent -mr-1 shrink-0" aria-hidden="true" />
+        ) : null}
+        <TodoCheck checked={isCompleted} recurring={isRecurring} overdue={isOverdue} />
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <TypeIcon type={item.type} dimmed={isCompleted} />
+          <span
+            className={`line-clamp-1 text-[14px] ${
+              isCompleted
+                ? "text-ink-3 decoration-ink-3/70 font-medium line-through"
+                : "text-ink-1 font-semibold"
+            }`}
+          >
+            {item.title}
+          </span>
+          <PriorityBadge priority={item.priority} dimmed={isCompleted} />
+          {subtreeChildCount > 0 ? (
+            <span className="bg-accent-soft text-accent-text shrink-0 rounded-full px-1.5 py-0.5 text-[10.5px] leading-none font-bold tabular-nums">
+              +{subtreeChildCount}
+            </span>
+          ) : null}
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
 
 export function TodoItemTree({
   items,
@@ -470,12 +419,9 @@ export function TodoItemTree({
   selectedIds,
   selectionMode,
   onToggleSelection,
-  onLongPress,
 }: TodoItemTreeProps) {
   const { t: translate } = useTodoI18n();
   const sourceItems = allItems ?? items;
-  const onLongPressRef = useRef(onLongPress);
-  onLongPressRef.current = onLongPress;
 
   // 上层常传内联回调：经 ref 转发为稳定引用，保证行级 memo 生效
   const onOpenDetailRef = useRef(onOpenDetail);
@@ -495,38 +441,75 @@ export function TodoItemTree({
     onOpenActionsRef.current(item);
   }, []);
 
-  const allRows = useMemo(() => buildTreeRows(sourceItems), [sourceItems]);
-  const visibleIdSet = useMemo(() => {
-    return new Set(items.map(item => item.id));
-  }, [items]);
-  const visibleRows = useMemo(() => {
-    return allRows.filter(row => visibleIdSet.has(row.item.id));
-  }, [allRows, visibleIdSet]);
-  const rowVirtualizer = useVirtualizer({
-    enabled: isVisible,
-    count: visibleRows.length,
-    getScrollElement: () => scrollContainerRef?.current ?? null,
-    estimateSize: () => ROW_ESTIMATE_PX,
-    overscan: OVERSCAN_COUNT,
-    getItemKey: index => visibleRows[index]?.item.id ?? index,
-  });
-  const virtualRows = rowVirtualizer.getVirtualItems();
+  const completionLookup = useMemo<TreeCompletionLookup>(
+    () => ({
+      isCompleted: item => isItemCompletedToday(item, todayCompletions),
+      completedAt: item =>
+        item.type === "recurring"
+          ? (todayCompletions?.[item.id]?.completedAt ?? null)
+          : item.completedAt,
+    }),
+    [todayCompletions]
+  );
+  const completionLookupRef = useRef(completionLookup);
+  completionLookupRef.current = completionLookup;
 
-  const [draggedId, setDraggedId] = useState<number | null>(null);
-  const [dropHint, setDropHint] = useState<DropHint | null>(null);
+  const allRows = useMemo(
+    () => buildTreeRows(sourceItems, completionLookup),
+    [completionLookup, sourceItems]
+  );
+  const visibleIdSet = useMemo(() => new Set(items.map(item => item.id)), [items]);
+  const baseVisibleRows = useMemo(
+    () => allRows.filter(row => visibleIdSet.has(row.item.id)),
+    [allRows, visibleIdSet]
+  );
+  const baseVisibleRowsRef = useRef(baseVisibleRows);
+  baseVisibleRowsRef.current = baseVisibleRows;
+
+  const [dragView, setDragView] = useState<DragViewState | null>(null);
   const [reordering, setReordering] = useState(false);
   const supportsPointerEvents = typeof window !== "undefined" && "PointerEvent" in window;
 
+  const displayRows = useMemo<DragDisplayRow[]>(
+    () =>
+      dragView
+        ? buildDragDisplayRows(dragView.session, dragView.insertIndex, dragView.targetDepth)
+        : baseVisibleRows,
+    [baseVisibleRows, dragView]
+  );
+
+  const draggedPlaceholderHeight = dragView?.startRect.height ?? ROW_ESTIMATE_PX;
+  const rowVirtualizer = useVirtualizer({
+    enabled: isVisible,
+    count: displayRows.length,
+    getScrollElement: () => scrollContainerRef?.current ?? null,
+    estimateSize: index =>
+      displayRows[index]?.isPlaceholder ? draggedPlaceholderHeight : ROW_ESTIMATE_PX,
+    overscan: OVERSCAN_COUNT,
+    getItemKey: index => displayRows[index]?.item.id ?? index,
+  });
+  const virtualRows = rowVirtualizer.getVirtualItems();
+
+  const treeContainerRef = useRef<HTMLDivElement | null>(null);
+  const ghostElRef = useRef<HTMLDivElement | null>(null);
+  const rowHeightByIdRef = useRef<Map<number, number>>(new Map());
+  const activeDragRef = useRef<ActiveDragRuntime | null>(null);
+
   const longPressTimerRef = useRef<number | null>(null);
   const pressStartRef = useRef<{ x: number; y: number } | null>(null);
+  const pressLatestRef = useRef<{ x: number; y: number } | null>(null);
   const pressItemIdRef = useRef<number | null>(null);
-  const activePointerIdRef = useRef<number | null>(null);
-  const dropHintRef = useRef<DropHint | null>(null);
-  const draggedIdRef = useRef<number | null>(null);
-  const dragEnabledRef = useRef(enableDragSort);
-  dragEnabledRef.current = enableDragSort && !reordering;
+  const pressPointerIdRef = useRef<number | null>(null);
+  const dragAllowed = enableDragSort && !reordering && !selectionMode;
+  const dragEnabledRef = useRef(dragAllowed);
+  dragEnabledRef.current = dragAllowed;
   const suppressTapRef = useRef(false);
   const suppressTapTimerRef = useRef<number | null>(null);
+
+  const onMoveAndReorderRef = useRef(onMoveAndReorder);
+  onMoveAndReorderRef.current = onMoveAndReorder;
+  const sourceItemsRef = useRef(sourceItems);
+  sourceItemsRef.current = sourceItems;
 
   useEffect(() => {
     if (!isVisible) {
@@ -542,28 +525,24 @@ export function TodoItemTree({
     return () => {
       window.cancelAnimationFrame(rafId);
     };
-  }, [isVisible, rowVirtualizer, scrollContainerRef, visibleRows.length]);
+  }, [isVisible, rowVirtualizer, scrollContainerRef, displayRows.length]);
 
+  // 预先在列表容器挂载非被动 touchmove 监听：触摸起手时浏览器即保留 JS 拦截权，
+  // 250ms 前不调 preventDefault 保证快速滑动正常滚动，250ms 长按触发后即可无缝接管手势不触发 touchcancel。
+  const hasVisibleRows = baseVisibleRows.length > 0;
   useEffect(() => {
-    dropHintRef.current = dropHint;
-  }, [dropHint]);
-
-  useEffect(() => {
-    draggedIdRef.current = draggedId;
-  }, [draggedId]);
-
-  useEffect(() => {
-    return () => {
-      if (longPressTimerRef.current != null) {
-        window.clearTimeout(longPressTimerRef.current);
-        longPressTimerRef.current = null;
+    const container = treeContainerRef.current;
+    if (!container || !hasVisibleRows) return;
+    const guardTouchScroll = (event: TouchEvent) => {
+      if (activeDragRef.current?.mode === "touch") {
+        event.preventDefault();
       }
-      if (suppressTapTimerRef.current != null) {
-        window.clearTimeout(suppressTapTimerRef.current);
-      }
-      activePointerIdRef.current = null;
     };
-  }, []);
+    container.addEventListener("touchmove", guardTouchScroll, { passive: false });
+    return () => {
+      container.removeEventListener("touchmove", guardTouchScroll);
+    };
+  }, [hasVisibleRows]);
 
   const clearLongPressTimer = useCallback(() => {
     if (longPressTimerRef.current != null) {
@@ -571,7 +550,9 @@ export function TodoItemTree({
       longPressTimerRef.current = null;
     }
     pressStartRef.current = null;
+    pressLatestRef.current = null;
     pressItemIdRef.current = null;
+    pressPointerIdRef.current = null;
   }, []);
 
   const armTapGuard = useCallback(() => {
@@ -585,173 +566,389 @@ export function TodoItemTree({
     }, TAP_GUARD_MS);
   }, []);
 
-  const updateDropHint = useCallback(
+  const stopAutoScroll = useCallback(() => {
+    const active = activeDragRef.current;
+    if (active && active.autoScrollFrame != null) {
+      window.cancelAnimationFrame(active.autoScrollFrame);
+      active.autoScrollFrame = null;
+      active.autoScrollSpeed = 0;
+    }
+  }, []);
+
+  const syncDragPosition = useCallback(
     (clientX: number, clientY: number) => {
-      const currentDraggedId = draggedIdRef.current;
-      if (!currentDraggedId) {
-        return;
+      const active = activeDragRef.current;
+      if (!active) return;
+
+      active.lastX = clientX;
+      active.lastY = clientY;
+      const rawDx = clientX - active.startX;
+      const rawDy = clientY - active.startY;
+      const dampedDx = Math.max(-18, Math.min(24, rawDx * 0.28));
+
+      if (ghostElRef.current) {
+        ghostElRef.current.style.transform = `translate3d(${dampedDx}px, ${rawDy}px, 0) scale(1.018)`;
       }
-      performAutoScroll(scrollContainerRef?.current ?? null, clientY);
-      const hint = resolveDropHint({
-        clientX,
-        clientY,
-        draggedId: currentDraggedId,
-      });
-      setDropHint(prev =>
-        prev?.hoverId === hint?.hoverId && prev?.placement === hint?.placement ? prev : hint
+
+      const currentScrollTop = scrollContainerRef?.current?.scrollTop ?? 0;
+      const scrollDelta = currentScrollTop - active.startScrollTop;
+      const draggedTop = active.initialTop + rawDy + scrollDelta;
+
+      const nextInsertIndex = resolveTreeInsertIndex(
+        active.remainingHeights,
+        active.slotOffsets,
+        draggedTop,
+        active.insertIndex,
+        active.session.maxInsertIndex
       );
+      const { targetDepth: nextTargetDepth } = resolveTreeTargetDepth({
+        remainingRows: active.session.remainingRows,
+        insertIndex: nextInsertIndex,
+        initialDepth: active.session.initialDepth,
+        deltaX: rawDx,
+        prevTargetDepth: active.targetDepth,
+        lookup: completionLookupRef.current,
+      });
+
+      if (nextInsertIndex !== active.insertIndex || nextTargetDepth !== active.targetDepth) {
+        active.insertIndex = nextInsertIndex;
+        active.targetDepth = nextTargetDepth;
+        hapticTick(6);
+        setDragView(prev =>
+          prev
+            ? {
+                ...prev,
+                insertIndex: nextInsertIndex,
+                targetDepth: nextTargetDepth,
+              }
+            : null
+        );
+      }
     },
     [scrollContainerRef]
   );
 
-  const onMoveAndReorderRef = useRef(onMoveAndReorder);
-  onMoveAndReorderRef.current = onMoveAndReorder;
-  const sourceItemsRef = useRef(sourceItems);
-  sourceItemsRef.current = sourceItems;
+  const runAutoScrollLoop = useCallback(() => {
+    const active = activeDragRef.current;
+    if (!active) return;
+    active.autoScrollFrame = null;
 
-  const commitDrop = useCallback(() => {
-    const dragged = draggedIdRef.current;
-    const hint = dropHintRef.current;
-    draggedIdRef.current = null;
-    dropHintRef.current = null;
-    setDraggedId(null);
-    setDropHint(null);
-    activePointerIdRef.current = null;
+    const scrollEl = scrollContainerRef?.current ?? null;
+    if (!scrollEl || active.autoScrollSpeed === 0) return;
 
-    if (!dragged || !hint || !onMoveAndReorderRef.current) {
-      armTapGuard();
-      return;
+    const maxScrollTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+    const before = scrollEl.scrollTop;
+    const next = Math.max(0, Math.min(maxScrollTop, before + active.autoScrollSpeed));
+    if (next !== before) {
+      scrollEl.scrollTop = next;
+      syncDragPosition(active.lastX, active.lastY);
     }
-    const payload = buildMovePayload({
-      allItems: sourceItemsRef.current,
-      draggedId: dragged,
-      dropHint: hint,
+    if (activeDragRef.current && activeDragRef.current.autoScrollSpeed !== 0) {
+      activeDragRef.current.autoScrollFrame = window.requestAnimationFrame(runAutoScrollLoop);
+    }
+  }, [scrollContainerRef, syncDragPosition]);
+
+  const updateAutoScroll = useCallback(
+    (clientY: number) => {
+      const active = activeDragRef.current;
+      const scrollEl = scrollContainerRef?.current ?? null;
+      if (!active || !scrollEl) return;
+
+      const viewport = scrollEl.getBoundingClientRect();
+      active.autoScrollSpeed = resolveAutoScrollSpeed(
+        clientY,
+        viewport,
+        AUTO_SCROLL_EDGE_PX,
+        AUTO_SCROLL_MAX_SPEED_PX
+      );
+      if (active.autoScrollSpeed !== 0 && active.autoScrollFrame == null) {
+        active.autoScrollFrame = window.requestAnimationFrame(runAutoScrollLoop);
+      }
+    },
+    [runAutoScrollLoop, scrollContainerRef]
+  );
+
+  const snapshotMeasuredHeights = useCallback(() => {
+    const container = treeContainerRef.current;
+    if (!container) return;
+    const nodes = container.querySelectorAll<HTMLElement>("[data-todo-row-id]");
+    nodes.forEach(node => {
+      const id = Number(node.dataset.todoRowId);
+      const height = node.offsetHeight || node.getBoundingClientRect().height;
+      if (Number.isFinite(id) && id > 0 && height > 0) {
+        rowHeightByIdRef.current.set(id, height);
+      }
     });
-    if (!payload) {
-      armTapGuard();
-      return;
-    }
+  }, []);
 
-    setReordering(true);
-    void onMoveAndReorderRef
-      .current(payload)
-      .catch(() => {
-        // 交给上层统一错误提示
-      })
-      .finally(() => {
-        setReordering(false);
-        armTapGuard();
+  const beginDragSession = useCallback(
+    (args: {
+      itemId: number;
+      clientX: number;
+      clientY: number;
+      mode: "touch" | "pointer";
+      pointerId: number | null;
+    }) => {
+      if (!dragEnabledRef.current || activeDragRef.current) {
+        return;
+      }
+      snapshotMeasuredHeights();
+      const rows = baseVisibleRowsRef.current;
+      const session = prepareTreeDragSession(rows, args.itemId, completionLookupRef.current);
+      if (!session) {
+        return;
+      }
+
+      const container = treeContainerRef.current;
+      const rowEl = container?.querySelector<HTMLElement>(`[data-todo-row-id="${args.itemId}"]`);
+      const containerRect = container?.getBoundingClientRect();
+      const rawRowRect = rowEl?.getBoundingClientRect();
+      const measuredHeight =
+        (rawRowRect && rawRowRect.height > 0 ? rawRowRect.height : undefined) ??
+        rowHeightByIdRef.current.get(args.itemId) ??
+        ROW_ESTIMATE_PX;
+      const startRect: DragRect = {
+        left: containerRect?.left ?? rawRowRect?.left ?? 16,
+        top: rawRowRect?.top ?? args.clientY - measuredHeight / 2,
+        width: containerRect?.width ?? rawRowRect?.width ?? 320,
+        height: measuredHeight,
+      };
+
+      const remainingHeights = session.remainingRows.map(
+        row => rowHeightByIdRef.current.get(row.item.id) ?? ROW_ESTIMATE_PX
+      );
+      const slotOffsets = buildSlotOffsets(remainingHeights);
+      const initialTop = slotOffsets[session.initialInsertIndex] ?? 0;
+      const startScrollTop = scrollContainerRef?.current?.scrollTop ?? 0;
+
+      activeDragRef.current = {
+        mode: args.mode,
+        pointerId: args.pointerId,
+        session,
+        remainingHeights,
+        slotOffsets,
+        initialTop,
+        startX: args.clientX,
+        startY: args.clientY,
+        lastX: args.clientX,
+        lastY: args.clientY,
+        startScrollTop,
+        startRect,
+        insertIndex: session.initialInsertIndex,
+        targetDepth: session.initialDepth,
+        autoScrollFrame: null,
+        autoScrollSpeed: 0,
+      };
+
+      armTapGuard();
+      hapticTick(10);
+      setDragView({
+        session,
+        insertIndex: session.initialInsertIndex,
+        targetDepth: session.initialDepth,
+        startRect,
+        initialOffset: { x: 0, y: 0 },
       });
-  }, [armTapGuard]);
+    },
+    [armTapGuard, scrollContainerRef, snapshotMeasuredHeights]
+  );
+
+  const finishDragSession = useCallback(
+    (commit: boolean) => {
+      const active = activeDragRef.current;
+      if (!active) return;
+
+      stopAutoScroll();
+      activeDragRef.current = null;
+      armTapGuard();
+
+      const payload =
+        commit && onMoveAndReorderRef.current
+          ? buildTreeDropPayload({
+              session: active.session,
+              insertIndex: active.insertIndex,
+              targetDepth: active.targetDepth,
+              allItems: sourceItemsRef.current,
+              lookup: completionLookupRef.current,
+            })
+          : null;
+
+      if (!payload || !onMoveAndReorderRef.current) {
+        setDragView(null);
+        return;
+      }
+
+      setReordering(true);
+      const promise = onMoveAndReorderRef.current(payload);
+      setDragView(null);
+      void promise
+        .catch(() => {
+          // 交给上层统一错误提示，store 内已完成缓存回滚
+        })
+        .finally(() => {
+          setReordering(false);
+          armTapGuard();
+        });
+    },
+    [armTapGuard, stopAutoScroll]
+  );
 
   useEffect(() => {
-    if (draggedId == null) {
+    if (!dragView) return;
+    const draggedId = dragView.session.draggedRow.item.id;
+    if (!baseVisibleRows.some(row => row.item.id === draggedId)) {
+      finishDragSession(false);
+    }
+  }, [baseVisibleRows, dragView, finishDragSession]);
+
+  useEffect(() => {
+    return () => {
+      clearLongPressTimer();
+      stopAutoScroll();
+      activeDragRef.current = null;
+      if (suppressTapTimerRef.current != null) {
+        window.clearTimeout(suppressTapTimerRef.current);
+      }
+    };
+  }, [clearLongPressTimer, stopAutoScroll]);
+
+  const isDragging = dragView !== null;
+
+  useEffect(() => {
+    if (!isDragging) {
       return;
     }
 
-    const handleMove = (event: TouchEvent) => {
-      if (event.touches.length === 0) {
+    const handleTouchMove = (event: TouchEvent) => {
+      const active = activeDragRef.current;
+      if (!active || active.mode !== "touch" || event.touches.length === 0) {
         return;
       }
       const touch = event.touches[0];
       event.preventDefault();
-      updateDropHint(touch.clientX, touch.clientY);
+      syncDragPosition(touch.clientX, touch.clientY);
+      updateAutoScroll(touch.clientY);
     };
 
-    const handleEnd = () => {
-      commitDrop();
+    const handleTouchEnd = () => {
+      if (activeDragRef.current?.mode === "touch") {
+        finishDragSession(true);
+      }
     };
 
-    window.addEventListener("touchmove", handleMove, { passive: false });
-    window.addEventListener("touchend", handleEnd);
-    window.addEventListener("touchcancel", handleEnd);
-
-    return () => {
-      window.removeEventListener("touchmove", handleMove);
-      window.removeEventListener("touchend", handleEnd);
-      window.removeEventListener("touchcancel", handleEnd);
+    const handleTouchCancel = () => {
+      if (activeDragRef.current?.mode === "touch") {
+        finishDragSession(false);
+      }
     };
-  }, [commitDrop, draggedId, updateDropHint]);
-
-  useEffect(() => {
-    if (draggedId == null || !supportsPointerEvents) {
-      return;
-    }
 
     const handlePointerMove = (event: PointerEvent) => {
-      if (activePointerIdRef.current == null || event.pointerId !== activePointerIdRef.current) {
+      const active = activeDragRef.current;
+      if (
+        !active ||
+        active.mode !== "pointer" ||
+        active.pointerId == null ||
+        event.pointerId !== active.pointerId
+      ) {
         return;
       }
       event.preventDefault();
-      updateDropHint(event.clientX, event.clientY);
+      syncDragPosition(event.clientX, event.clientY);
+      updateAutoScroll(event.clientY);
     };
 
-    const handlePointerEnd = (event: PointerEvent) => {
-      if (activePointerIdRef.current == null || event.pointerId !== activePointerIdRef.current) {
+    const handlePointerUp = (event: PointerEvent) => {
+      const active = activeDragRef.current;
+      if (
+        !active ||
+        active.mode !== "pointer" ||
+        active.pointerId == null ||
+        event.pointerId !== active.pointerId
+      ) {
         return;
       }
-      commitDrop();
+      finishDragSession(true);
     };
 
-    window.addEventListener("pointermove", handlePointerMove, {
-      passive: false,
-    });
-    window.addEventListener("pointerup", handlePointerEnd);
-    window.addEventListener("pointercancel", handlePointerEnd);
+    const handlePointerCancel = (event: PointerEvent) => {
+      const active = activeDragRef.current;
+      if (
+        !active ||
+        active.mode !== "pointer" ||
+        active.pointerId == null ||
+        event.pointerId !== active.pointerId
+      ) {
+        return;
+      }
+      finishDragSession(false);
+    };
+
+    const handleWindowBlur = () => {
+      finishDragSession(false);
+    };
+
+    window.addEventListener("touchmove", handleTouchMove, { passive: false });
+    window.addEventListener("touchend", handleTouchEnd);
+    window.addEventListener("touchcancel", handleTouchCancel);
+    if (supportsPointerEvents) {
+      window.addEventListener("pointermove", handlePointerMove, { passive: false });
+      window.addEventListener("pointerup", handlePointerUp);
+      window.addEventListener("pointercancel", handlePointerCancel);
+    }
+    window.addEventListener("blur", handleWindowBlur);
 
     return () => {
-      window.removeEventListener("pointermove", handlePointerMove);
-      window.removeEventListener("pointerup", handlePointerEnd);
-      window.removeEventListener("pointercancel", handlePointerEnd);
+      window.removeEventListener("touchmove", handleTouchMove);
+      window.removeEventListener("touchend", handleTouchEnd);
+      window.removeEventListener("touchcancel", handleTouchCancel);
+      if (supportsPointerEvents) {
+        window.removeEventListener("pointermove", handlePointerMove);
+        window.removeEventListener("pointerup", handlePointerUp);
+        window.removeEventListener("pointercancel", handlePointerCancel);
+      }
+      window.removeEventListener("blur", handleWindowBlur);
     };
-  }, [commitDrop, draggedId, supportsPointerEvents, updateDropHint]);
+  }, [finishDragSession, isDragging, supportsPointerEvents, syncDragPosition, updateAutoScroll]);
 
-  // 行级手势 handler 一律读 ref（draggedId/reordering/dragEnabled），
-  // 保证引用恒定——否则拖拽期间每次 setDropHint 都会重建全部可见行
+  // 行级手势 handler 一律读 ref，保证引用恒定——长按 250ms 未完成行直接起拖
   const handleRowTouchStart = useCallback(
     (item: TodoItem, event: ReactTouchEvent<HTMLDivElement>) => {
-      if (!dragEnabledRef.current && !onLongPressRef.current) {
+      if (activeDragRef.current || !dragEnabledRef.current || event.touches.length !== 1) {
         return;
       }
-      if (event.touches.length !== 1) {
+      if (completionLookupRef.current.isCompleted?.(item)) {
         return;
       }
       const target = event.target as HTMLElement;
       if (target.closest("[data-no-drag='true']")) {
         return;
       }
-      if (longPressTimerRef.current != null) {
-        window.clearTimeout(longPressTimerRef.current);
-        longPressTimerRef.current = null;
-      }
+      clearLongPressTimer();
       const touch = event.touches[0];
-      pressStartRef.current = {
-        x: touch.clientX,
-        y: touch.clientY,
-      };
+      const point = { x: touch.clientX, y: touch.clientY };
+      pressStartRef.current = point;
+      pressLatestRef.current = point;
       pressItemIdRef.current = item.id;
       longPressTimerRef.current = window.setTimeout(() => {
-        const nextDraggedId = pressItemIdRef.current;
-        if (nextDraggedId != null) {
-          if (onLongPressRef.current && !target.closest("[data-drag-handle='true']"))
-            onLongPressRef.current(item);
-          else if (dragEnabledRef.current) setDraggedId(nextDraggedId);
-          armTapGuard();
-        }
+        const latest = pressLatestRef.current;
+        const nextItemId = pressItemIdRef.current;
         clearLongPressTimer();
+        if (nextItemId == null || !latest || !dragEnabledRef.current) return;
+        beginDragSession({
+          itemId: nextItemId,
+          clientX: latest.x,
+          clientY: latest.y,
+          mode: "touch",
+          pointerId: null,
+        });
       }, LONG_PRESS_MS);
     },
-    [armTapGuard, clearLongPressTimer]
+    [beginDragSession, clearLongPressTimer]
   );
 
   const handleRowTouchMove = useCallback(
     (event: ReactTouchEvent<HTMLDivElement>) => {
-      if (draggedIdRef.current != null) {
-        if (event.touches.length === 1) {
-          const touch = event.touches[0];
-          event.preventDefault();
-          updateDropHint(touch.clientX, touch.clientY);
-        }
+      if (activeDragRef.current?.mode === "touch") {
         return;
       }
       if (longPressTimerRef.current == null || event.touches.length !== 1) {
@@ -762,64 +959,59 @@ export function TodoItemTree({
         return;
       }
       const touch = event.touches[0];
-      const deltaX = touch.clientX - start.x;
-      const deltaY = touch.clientY - start.y;
-      const distance = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
-      if (distance > DRAG_START_DISTANCE_PX) {
+      pressLatestRef.current = { x: touch.clientX, y: touch.clientY };
+      if (Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > DRAG_START_DISTANCE_PX) {
         clearLongPressTimer();
       }
     },
-    [clearLongPressTimer, updateDropHint]
+    [clearLongPressTimer]
   );
 
   const handleRowTouchEnd = useCallback(() => {
-    if (draggedIdRef.current != null) {
-      commitDrop();
+    if (activeDragRef.current?.mode === "touch") {
+      finishDragSession(true);
       return;
     }
     clearLongPressTimer();
-  }, [clearLongPressTimer, commitDrop]);
+  }, [clearLongPressTimer, finishDragSession]);
 
   const handleRowPointerDown = useCallback(
     (item: TodoItem, event: ReactPointerEvent<HTMLDivElement>) => {
-      if (!supportsPointerEvents) {
+      if (!supportsPointerEvents || event.pointerType === "touch" || activeDragRef.current) {
         return;
       }
-      if (event.pointerType === "touch") {
+      if (!dragEnabledRef.current || (event.pointerType === "mouse" && event.button !== 0)) {
         return;
       }
-      if (!dragEnabledRef.current && !onLongPressRef.current) {
-        return;
-      }
-      if (event.pointerType === "mouse" && event.button !== 0) {
+      if (completionLookupRef.current.isCompleted?.(item)) {
         return;
       }
       const target = event.target as HTMLElement;
       if (target.closest("[data-no-drag='true']")) {
         return;
       }
-      activePointerIdRef.current = event.pointerId;
-      if (longPressTimerRef.current != null) {
-        window.clearTimeout(longPressTimerRef.current);
-        longPressTimerRef.current = null;
-      }
-      pressStartRef.current = {
-        x: event.clientX,
-        y: event.clientY,
-      };
+      clearLongPressTimer();
+      pressPointerIdRef.current = event.pointerId;
+      const point = { x: event.clientX, y: event.clientY };
+      pressStartRef.current = point;
+      pressLatestRef.current = point;
       pressItemIdRef.current = item.id;
       longPressTimerRef.current = window.setTimeout(() => {
-        const nextDraggedId = pressItemIdRef.current;
-        if (nextDraggedId != null) {
-          if (onLongPressRef.current && !target.closest("[data-drag-handle='true']"))
-            onLongPressRef.current(item);
-          else if (dragEnabledRef.current) setDraggedId(nextDraggedId);
-          armTapGuard();
-        }
+        const latest = pressLatestRef.current;
+        const nextItemId = pressItemIdRef.current;
+        const pointerId = pressPointerIdRef.current;
         clearLongPressTimer();
+        if (nextItemId == null || !latest || !dragEnabledRef.current) return;
+        beginDragSession({
+          itemId: nextItemId,
+          clientX: latest.x,
+          clientY: latest.y,
+          mode: "pointer",
+          pointerId,
+        });
       }, LONG_PRESS_MS);
     },
-    [armTapGuard, clearLongPressTimer, supportsPointerEvents]
+    [beginDragSession, clearLongPressTimer, supportsPointerEvents]
   );
 
   const handleRowPointerMove = useCallback(
@@ -827,29 +1019,25 @@ export function TodoItemTree({
       if (!supportsPointerEvents) {
         return;
       }
-      if (activePointerIdRef.current == null || event.pointerId !== activePointerIdRef.current) {
+      if (
+        activeDragRef.current?.mode === "pointer" &&
+        activeDragRef.current.pointerId === event.pointerId
+      ) {
         return;
       }
-      if (draggedIdRef.current != null) {
-        event.preventDefault();
-        updateDropHint(event.clientX, event.clientY);
-        return;
-      }
-      if (longPressTimerRef.current == null) {
+      if (longPressTimerRef.current == null || pressPointerIdRef.current !== event.pointerId) {
         return;
       }
       const start = pressStartRef.current;
       if (!start) {
         return;
       }
-      const deltaX = event.clientX - start.x;
-      const deltaY = event.clientY - start.y;
-      const distance = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
-      if (distance > DRAG_START_DISTANCE_PX) {
+      pressLatestRef.current = { x: event.clientX, y: event.clientY };
+      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > DRAG_START_DISTANCE_PX) {
         clearLongPressTimer();
       }
     },
-    [clearLongPressTimer, supportsPointerEvents, updateDropHint]
+    [clearLongPressTimer, supportsPointerEvents]
   );
 
   const handleRowPointerUp = useCallback(
@@ -857,22 +1045,23 @@ export function TodoItemTree({
       if (!supportsPointerEvents) {
         return;
       }
-      if (activePointerIdRef.current == null || event.pointerId !== activePointerIdRef.current) {
+      if (
+        activeDragRef.current?.mode === "pointer" &&
+        activeDragRef.current.pointerId === event.pointerId
+      ) {
+        finishDragSession(true);
         return;
       }
-      activePointerIdRef.current = null;
-      if (draggedIdRef.current != null) {
-        commitDrop();
-        return;
+      if (pressPointerIdRef.current === event.pointerId) {
+        clearLongPressTimer();
       }
-      clearLongPressTimer();
     },
-    [clearLongPressTimer, commitDrop, supportsPointerEvents]
+    [clearLongPressTimer, finishDragSession, supportsPointerEvents]
   );
 
-  if (visibleRows.length === 0) {
+  if (baseVisibleRows.length === 0) {
     return (
-      <div className="list-group text-ink-3 px-4 py-8 text-center text-sm">
+      <div className="list-group text-ink-3 mx-4 px-4 py-8 text-center text-sm">
         {translate("tree.empty")}
       </div>
     );
@@ -880,19 +1069,26 @@ export function TodoItemTree({
 
   return (
     <div className="pb-6">
-      {!enableDragSort ? (
-        <div className="bg-page text-ink-3 mb-3 rounded-full px-4 py-2 text-center text-xs font-medium">
+      {!enableDragSort && !selectionMode ? (
+        <div className="border-line-1 bg-surface text-ink-3 mx-4 mb-2.5 rounded-full border px-4 py-2 text-center text-xs font-medium">
           {translate("tree.dragDisabled")}
         </div>
       ) : null}
-      <div className="list-group relative mx-4">
+      <div
+        ref={treeContainerRef}
+        data-no-edge-back={isDragging || undefined}
+        data-no-tab-swipe={isDragging || undefined}
+        data-pan-ignore-drag={isDragging || undefined}
+        className="list-group relative mx-4"
+      >
         <div className="relative w-full" style={{ height: `${rowVirtualizer.getTotalSize()}px` }}>
           {virtualRows.map(virtualRow => {
-            const row = visibleRows[virtualRow.index];
+            const row = displayRows[virtualRow.index];
             if (!row) {
               return null;
             }
-            const { item, depth } = row;
+            const { item, depth, isPlaceholder } = row;
+            const isLastRow = virtualRow.index === displayRows.length - 1;
             return (
               <div
                 key={virtualRow.key}
@@ -904,42 +1100,56 @@ export function TodoItemTree({
                   left: 0,
                   width: "100%",
                   transform: `translateY(${virtualRow.start}px)`,
+                  transition:
+                    isDragging && !isPlaceholder
+                      ? "transform 170ms cubic-bezier(0.22, 1, 0.36, 1)"
+                      : undefined,
                   boxSizing: "border-box",
                 }}
               >
-                <TodoItemRow
-                  item={item}
-                  depth={depth}
-                  isCompleted={isItemCompletedToday(item, todayCompletions)}
-                  isTodaySkipped={Boolean(todayCompletions?.[item.id]?.skipped)}
-                  activeTags={activeTags}
-                  isDragging={draggedId === item.id}
-                  isDropBefore={dropHint?.hoverId === item.id && dropHint.placement === "before"}
-                  isDropAfter={dropHint?.hoverId === item.id && dropHint.placement === "after"}
-                  isDropChild={
-                    dropHint?.hoverId === item.id &&
-                    (dropHint.placement === "child-before" || dropHint.placement === "child-after")
-                  }
-                  onOpenDetail={handleOpenDetail}
-                  onToggleComplete={handleToggleComplete}
-                  onOpenActions={handleOpenActions}
-                  selectionMode={selectionMode}
-                  selected={selectedIds?.has(row.item.id)}
-                  onToggleSelection={onToggleSelection}
-                  showDragHandle={!!onLongPress && enableDragSort}
-                  onRowTouchStart={handleRowTouchStart}
-                  onRowTouchMove={handleRowTouchMove}
-                  onRowTouchEnd={handleRowTouchEnd}
-                  onRowPointerDown={handleRowPointerDown}
-                  onRowPointerMove={handleRowPointerMove}
-                  onRowPointerUp={handleRowPointerUp}
-                  suppressTapRef={suppressTapRef}
-                />
+                {isPlaceholder ? (
+                  <TodoDropPlaceholder
+                    height={draggedPlaceholderHeight}
+                    depth={depth}
+                    isLastRow={isLastRow}
+                  />
+                ) : (
+                  <TodoItemRow
+                    item={item}
+                    depth={depth}
+                    isLastRow={isLastRow}
+                    isCompleted={isItemCompletedToday(item, todayCompletions)}
+                    isTodaySkipped={Boolean(todayCompletions?.[item.id]?.skipped)}
+                    activeTags={activeTags}
+                    dragAllowed={dragAllowed}
+                    onOpenDetail={handleOpenDetail}
+                    onToggleComplete={handleToggleComplete}
+                    onOpenActions={handleOpenActions}
+                    selectionMode={selectionMode}
+                    selected={selectedIds?.has(row.item.id)}
+                    onToggleSelection={onToggleSelection}
+                    onRowTouchStart={handleRowTouchStart}
+                    onRowTouchMove={handleRowTouchMove}
+                    onRowTouchEnd={handleRowTouchEnd}
+                    onRowPointerDown={handleRowPointerDown}
+                    onRowPointerMove={handleRowPointerMove}
+                    onRowPointerUp={handleRowPointerUp}
+                    suppressTapRef={suppressTapRef}
+                  />
+                )}
               </div>
             );
           })}
         </div>
       </div>
+
+      {dragView ? (
+        <TodoDragGhostCard
+          dragView={dragView}
+          isCompleted={isItemCompletedToday(dragView.session.draggedRow.item, todayCompletions)}
+          ghostRef={ghostElRef}
+        />
+      ) : null}
     </div>
   );
 }

@@ -606,7 +606,13 @@ function TodoSummaryRow({
         onClick={onOpen}
         className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
       >
-        <span className="text-ink-1 min-w-0 flex-1 truncate text-[14px] font-semibold">
+        <span
+          className={`min-w-0 flex-1 truncate text-[14px] ${
+            checked
+              ? "text-ink-3 decoration-ink-3/70 font-medium line-through"
+              : "text-ink-1 font-semibold"
+          }`}
+        >
           {item.title}
         </span>
         <PriorityBadge priority={item.priority} dimmed={checked} />

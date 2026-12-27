@@ -22,7 +22,7 @@ export const PRIORITY_TONE: Record<TodoPriority, { badge: string; text: string; 
   none: {
     badge: "bg-hover text-ink-3",
     text: "text-ink-3",
-    chip: "bg-page text-ink-3",
+    chip: "border-line-1 bg-surface text-ink-2 border",
   },
 };
 

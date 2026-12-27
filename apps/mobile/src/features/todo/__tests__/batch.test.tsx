@@ -76,6 +76,7 @@ beforeEach(async () => {
   client.clear();
   client.setDefaultOptions({ queries: { retry: false } });
   toastQueue.clearAll();
+  window.localStorage.clear();
   setActiveDatabase("A");
   boundary.invoke.mockImplementation(async (command: string) => {
     switch (command) {
@@ -107,7 +108,13 @@ beforeEach(async () => {
   });
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(400);
-  useTodoStore.setState({ activeGroupId: 7, filters: { type: "all" }, initializing: false });
+  useTodoStore.setState({
+    activeGroupId: 7,
+    docTasksView: false,
+    filters: { type: "all" },
+    initializing: false,
+    hydratedDatabaseKey: "A",
+  });
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -134,32 +141,24 @@ afterEach(async () => {
   client.clear();
   client.setDefaultOptions(originalOptions);
   toastQueue.clearAll();
+  window.localStorage.clear();
   setActiveDatabase("");
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
-it("长按进入多选，失败保留选择，重试成功后撤销恢复原快照", async () => {
+it("进入多选后批量操作失败保留选择，重试成功后撤销恢复原快照", async () => {
   await act(async () => {
     await vi.waitFor(() => expect(host.querySelector('[data-todo-row-id="17"]')).not.toBeNull());
   });
-  const row = host.querySelector('[data-todo-row-id="17"]');
-  if (!row) throw new Error("待办行未挂载");
-  vi.useFakeTimers();
-  await act(async () => {
-    row.dispatchEvent(
-      new TouchEvent("touchstart", {
-        bubbles: true,
-        touches: [{ clientX: 10, clientY: 10 } as Touch],
-      })
-    );
-    await vi.advanceTimersByTimeAsync(321);
-    row.dispatchEvent(new TouchEvent("touchend", { bubbles: true, touches: [] }));
-    await vi.advanceTimersByTimeAsync(121);
-  });
+  await click("batch.manage");
+  const rowButton = host.querySelector<HTMLButtonElement>(
+    '[data-todo-row-id="17"] button[aria-pressed]'
+  );
+  if (!rowButton) throw new Error("待办多选行未挂载");
+  await act(async () => rowButton.click());
   expect(host.querySelector('button[aria-pressed="true"]')).not.toBeNull();
   expect(openDetail).not.toHaveBeenCalled();
-  vi.useRealTimers();
   failBatch = true;
   await click("batch.priority");
   await click("priority.full.high");

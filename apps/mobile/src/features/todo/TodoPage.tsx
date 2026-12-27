@@ -233,13 +233,19 @@ export function TodoPage({
     () => applyFilters(activeItems, store.filters, todayCompletions),
     [activeItems, store.filters, todayCompletions]
   );
+  const filteredIdSet = useMemo(() => new Set(filteredItems.map(item => item.id)), [filteredItems]);
+  const hierarchyIntact = useMemo(
+    () => filteredItems.every(item => item.parentId == null || filteredIdSet.has(item.parentId)),
+    [filteredIdSet, filteredItems]
+  );
   const dragSortEnabled =
     !store.filters.keyword &&
-    store.filters.completed === undefined &&
+    (store.filters.completed === undefined || store.filters.completed === false) &&
     store.filters.overdue === undefined &&
     (store.filters.type ?? "all") === "all" &&
     !(store.filters.priorities && store.filters.priorities.length > 0) &&
-    !(store.filters.tags && store.filters.tags.length > 0);
+    !(store.filters.tags && store.filters.tags.length > 0) &&
+    hierarchyIntact;
 
   useEffect(() => {
     // 依赖必须是稳定的 action 引用（store.initialize）而非整个 store 对象——
@@ -282,7 +288,8 @@ export function TodoPage({
   };
 
   const queryClient = useQueryClient();
-  const [docTasksView, setDocTasksView] = useState(false);
+  const docTasksView = store.docTasksView;
+  const setDocTasksView = store.setDocTasksView;
   const docTasksQuery = useQuery({
     queryKey: ["todo", "docTasks", databaseName],
     queryFn: () => tauri.docTasksList(),
@@ -315,7 +322,15 @@ export function TodoPage({
       }
       group.items.push(item);
     }
-    return Array.from(map.values());
+    const groupsList = Array.from(map.values()).map(group => ({
+      ...group,
+      items: [...group.items].sort((a, b) => Number(a.checked) - Number(b.checked)),
+    }));
+    return groupsList.sort((a, b) => {
+      const aHasOpen = a.items.some(item => !item.checked);
+      const bHasOpen = b.items.some(item => !item.checked);
+      return Number(bHasOpen) - Number(aHasOpen);
+    });
   }, [docTasksQuery.data, translate]);
   const openDocTaskCount = useMemo(
     () => (docTasksQuery.data ?? []).filter(i => !i.checked).length,
@@ -581,6 +596,15 @@ export function TodoPage({
           },
         },
         {
+          label: translate("batch.manage"),
+          icon: <CheckSquare size={18} />,
+          tone: "lilac",
+          onClick: () => {
+            setSelectionMode(true);
+            setSelectedIds(new Set([actionItem.id]));
+          },
+        },
+        {
           label: translate("action.delete"),
           danger: true,
           icon: <Trash2 size={18} />,
@@ -823,7 +847,7 @@ export function TodoPage({
             setGroupPickerOpen(true);
           }}
           className={`border-line-1 shadow-card flex min-w-0 shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-2 transition-transform active:scale-[0.97] ${
-            !docTasksView ? "bg-surface text-ink-1" : "bg-page text-ink-2"
+            !docTasksView ? "bg-surface text-ink-1" : "bg-surface/75 text-ink-2"
           }`}
         >
           <span className="text-ink-1 max-w-[7em] truncate text-[13px] font-extrabold">
@@ -834,7 +858,7 @@ export function TodoPage({
               : translate("task")}
           </span>
           {activeGroupStats && activeGroupStats.uncompleted > 0 ? (
-            <span className="bg-page text-ink-3 rounded-full px-1.5 py-0.5 text-[10px] leading-none font-bold tabular-nums">
+            <span className="bg-hover text-ink-2 rounded-full px-1.5 py-0.5 text-[10px] leading-none font-bold tabular-nums">
               {activeGroupStats.uncompleted.toLocaleString(locale)}
             </span>
           ) : null}
@@ -1010,7 +1034,9 @@ export function TodoPage({
                                 })
                               }
                               className={`text-left text-[13.5px] font-medium ${
-                                item.checked ? "text-ink-3 line-through" : "text-ink-1"
+                                item.checked
+                                  ? "text-ink-3 decoration-ink-3/70 line-through"
+                                  : "text-ink-1"
                               }`}
                             >
                               {item.title}
@@ -1060,14 +1086,6 @@ export function TodoPage({
               selectionMode={selectionMode}
               selectedIds={selectedIds}
               onToggleSelection={toggleSelection}
-              onLongPress={
-                selectionMode || batchBusy
-                  ? undefined
-                  : item => {
-                      setSelectionMode(true);
-                      setSelectedIds(new Set([item.id]));
-                    }
-              }
             />
           )}
         </div>
@@ -1136,7 +1154,7 @@ export function TodoPage({
           onChange={event => setBatchTags(event.target.value)}
           aria-label={translate("batch.tags")}
           placeholder={translate("batch.tagsPlaceholder")}
-          className="bg-field text-ink-1 w-full rounded-xl px-3 py-3"
+          className="input-base border-line-1 bg-surface w-full border px-3.5 py-3"
         />
         <PageHeaderTextButton
           disabled={batchBusy || !batchTags.trim()}
@@ -1181,13 +1199,13 @@ export function TodoPage({
             if (e.key === "Enter") void handleCreateGroup();
           }}
           placeholder={translate("group.placeholder")}
-          className="input-base w-full px-4"
+          className="input-base border-line-1 bg-surface w-full border px-4"
         />
         <button
           type="button"
           onClick={() => void handleCreateGroup()}
           disabled={creatingGroup || !newGroupTitle.trim()}
-          className="shadow-lift text-ink-inverse mt-3 h-11 w-full rounded-full text-sm font-bold active:scale-[0.98] disabled:opacity-50"
+          className="bg-accent shadow-lift text-ink-inverse mt-3 h-11 w-full rounded-full text-sm font-bold active:scale-[0.98] disabled:opacity-50"
         >
           {translate("create")}
         </button>
@@ -1240,7 +1258,9 @@ export function TodoPage({
               type="button"
               onClick={opt.onClick}
               className={`rounded-full px-2 py-2 text-xs font-bold transition-all active:scale-95 ${
-                opt.active ? "bg-accent shadow-lift text-ink-inverse" : "bg-page text-ink-2"
+                opt.active
+                  ? "bg-accent shadow-lift text-ink-inverse"
+                  : "border-line-1 bg-surface text-ink-2 border"
               }`}
             >
               {opt.label}
@@ -1263,7 +1283,7 @@ export function TodoPage({
                 className={`inline-flex items-center justify-center gap-1 rounded-xl border px-2 py-2 text-xs font-bold transition-colors ${
                   active
                     ? "border-accent bg-accent-soft text-accent-text"
-                    : "border-line-1 bg-page text-ink-2"
+                    : "border-line-1 bg-surface text-ink-2"
                 }`}
               >
                 {priority !== "none" ? (
@@ -1292,7 +1312,7 @@ export function TodoPage({
                     className={`rounded-full border px-3 py-1.5 text-xs font-bold transition-colors ${
                       active
                         ? "border-accent bg-accent-soft text-accent-text"
-                        : "border-line-1 bg-page text-ink-2"
+                        : "border-line-1 bg-surface text-ink-2"
                     }`}
                   >
                     #{tag}
@@ -1334,13 +1354,13 @@ export function TodoPage({
             if (e.key === "Enter") void handleCreateRelative();
           }}
           placeholder={translate("task.placeholder")}
-          className="input-base w-full px-4"
+          className="input-base border-line-1 bg-surface w-full border px-4"
         />
         <button
           type="button"
           onClick={() => void handleCreateRelative()}
           disabled={!subSheetTitle.trim()}
-          className="shadow-lift text-ink-inverse mt-3 h-11 w-full rounded-full text-sm font-bold active:scale-[0.98] disabled:opacity-50"
+          className="bg-accent shadow-lift text-ink-inverse mt-3 h-11 w-full rounded-full text-sm font-bold active:scale-[0.98] disabled:opacity-50"
         >
           {translate("create")}
         </button>
@@ -1362,14 +1382,14 @@ export function TodoPage({
             if (e.key === "Enter") void handleCreateItem();
           }}
           placeholder={translate("task.placeholder")}
-          className="input-base w-full px-4"
+          className="input-base border-line-1 bg-surface w-full border px-4"
         />
         <div className="mt-3 flex flex-wrap gap-2">
           {customGroups.length > 0 ? (
             <button
               type="button"
               onClick={() => setCreateGroupSheetOpen(true)}
-              className="border-line-1 bg-page text-ink-1 inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold"
+              className="border-line-1 bg-surface text-ink-1 inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold"
             >
               <Folder size={13} className="text-ink-3" />
               {customGroups.find(g => g.id === newGroupId)?.title ?? customGroups[0].title}
@@ -1390,7 +1410,9 @@ export function TodoPage({
               type="button"
               onClick={() => setCreateDueSheetOpen(true)}
               className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold ${
-                newDueAt != null ? "bg-tag-1-soft text-tag-1" : "bg-page text-ink-3"
+                newDueAt != null
+                  ? "bg-ok-soft text-ok"
+                  : "border-line-1 bg-surface text-ink-2 border"
               }`}
             >
               <Clock size={12} />
@@ -1409,7 +1431,9 @@ export function TodoPage({
             type="button"
             onClick={() => setCreateTagsSheetOpen(true)}
             className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold ${
-              newTags.length > 0 ? "bg-accent-soft text-accent-text" : "bg-page text-ink-3"
+              newTags.length > 0
+                ? "bg-accent-soft text-accent-text"
+                : "border-line-1 bg-surface text-ink-2 border"
             }`}
           >
             <Hash size={12} />
@@ -1423,7 +1447,9 @@ export function TodoPage({
               )
             }
             className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold ${
-              newType === "recurring" ? "bg-tag-4-soft text-tag-4" : "bg-page text-ink-3"
+              newType === "recurring"
+                ? "bg-ok-soft text-ok"
+                : "border-line-1 bg-surface text-ink-2 border"
             }`}
           >
             {newType === "recurring" ? TYPE_LABELS.recurring : translate("repeat.toggle")}

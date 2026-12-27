@@ -636,7 +636,7 @@ export function TodoDetailPage({
                     if (ok) setRecurrenceSheetOpen(true);
                   });
                 }}
-                className={`${chipBaseClass} bg-page text-ink-3`}
+                className={`${chipBaseClass} border-line-1 bg-surface text-ink-2 border`}
               >
                 <RefreshCw size={12} />
                 {translate("repeat.toggle")}
@@ -655,7 +655,7 @@ export function TodoDetailPage({
                 : translate("priority.set")}
             </button>
             {current.type === "planned" && current.startAt ? (
-              <span className={`${chipBaseClass} bg-tag-2-soft text-tag-2`}>
+              <span className={`${chipBaseClass} bg-info-soft text-info`}>
                 <CalendarDays size={12} />
                 {formatShortDateTime(current.startAt, locale)}
               </span>
@@ -668,9 +668,9 @@ export function TodoDetailPage({
                   className={`${chipBaseClass} ${
                     current.dueAt
                       ? isOverdue
-                        ? "bg-tag-5-soft text-tag-5"
-                        : "bg-tag-1-soft text-tag-1"
-                      : "bg-page text-ink-3"
+                        ? "bg-danger-soft text-danger"
+                        : "bg-ok-soft text-ok"
+                      : "border-line-1 bg-surface text-ink-2 border"
                   }`}
                 >
                   <Clock size={12} />
@@ -688,7 +688,7 @@ export function TodoDetailPage({
                   className={`${chipBaseClass} ${
                     current.remindBefore != null
                       ? "bg-accent-soft text-accent-text"
-                      : "bg-page text-ink-3"
+                      : "border-line-1 bg-surface text-ink-2 border"
                   }`}
                 >
                   <Bell size={12} />
@@ -700,7 +700,7 @@ export function TodoDetailPage({
               <button
                 type="button"
                 onClick={() => setRecurrenceSheetOpen(true)}
-                className={`${chipBaseClass} bg-tag-1-soft text-tag-1`}
+                className={`${chipBaseClass} bg-ok-soft text-ok`}
               >
                 <RefreshCw size={12} />
                 {recurringStatus.recurrence
@@ -720,7 +720,7 @@ export function TodoDetailPage({
                 className={`${chipBaseClass} ${
                   reminderOffsets.length > 0
                     ? "bg-accent-soft text-accent-text"
-                    : "bg-page text-ink-3"
+                    : "border-line-1 bg-surface text-ink-2 border"
                 }`}
               >
                 <Bell size={12} />
@@ -787,7 +787,7 @@ export function TodoDetailPage({
                     className={`rounded-full px-3.5 py-2 text-xs font-bold transition-transform active:scale-95 ${
                       recurringStatus.isTodaySkipped
                         ? "bg-warn-soft text-warn"
-                        : "border-line-1 bg-page text-ink-2 border"
+                        : "border-line-1 bg-surface text-ink-2 border"
                     }`}
                   >
                     {recurringStatus.isTodaySkipped
@@ -801,7 +801,7 @@ export function TodoDetailPage({
                     }}
                     className={`rounded-full px-4 py-2 text-xs font-bold transition-transform active:scale-95 ${
                       recurringStatus.isTodayCompleted
-                        ? "bg-tag-1-soft text-tag-1"
+                        ? "bg-ok-soft text-ok"
                         : "bg-accent shadow-lift text-ink-inverse"
                     }`}
                   >
@@ -853,11 +853,11 @@ export function TodoDetailPage({
                         }}
                         className={`h-6 rounded-lg transition-transform active:scale-90 ${
                           cell.status === "completed"
-                            ? "bg-tag-1"
+                            ? "bg-ok"
                             : cell.status === "skipped"
-                              ? "bg-tag-4"
+                              ? "bg-warn"
                               : cell.status === "missed"
-                                ? "bg-tag-5"
+                                ? "bg-danger"
                                 : "bg-line-1"
                         }`}
                         title={new Date(cell.date).toLocaleDateString(locale)}
@@ -887,7 +887,7 @@ export function TodoDetailPage({
             仅在有状态要表达（保存中/失败）时出现一行轻提示 */}
           <section className="px-4">
             {descriptionSaveIssue ? (
-              <div className="text-tag-5 pb-1 text-xs font-bold">
+              <div className="text-danger pb-1 text-xs font-bold">
                 {translate("detail.saveRetry")}
               </div>
             ) : descriptionSaving ? (
@@ -953,7 +953,7 @@ export function TodoDetailPage({
           type="button"
           onClick={handleToggleMain}
           className={`h-11 flex-1 rounded-full text-sm font-bold transition-transform active:scale-[0.98] ${
-            mainDone ? "bg-tag-1-soft text-tag-1" : "shadow-lift text-ink-inverse bg-accent"
+            mainDone ? "bg-ok-soft text-ok" : "shadow-lift text-ink-inverse bg-accent"
           }`}
         >
           {mainLabel}

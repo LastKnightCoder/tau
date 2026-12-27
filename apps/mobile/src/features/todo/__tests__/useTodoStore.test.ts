@@ -28,11 +28,14 @@ vi.mock("../../../services/tauri", () => ({
 }));
 
 function resetTodoStore() {
+  window.localStorage.clear();
   useTodoStore.setState(
     {
       activeGroupId: null,
+      docTasksView: false,
       filters: { type: "all" },
       initializing: false,
+      hydratedDatabaseKey: null,
     },
     false
   );
@@ -89,6 +92,75 @@ describe("todo/useTodoStore（订阅化后）", () => {
     expect(useTodoStore.getState().filters).toEqual({
       type: "all",
       completed: false,
+    });
+  });
+
+  it("按资料库记住上次的分组与筛选设置，已保存分组被删除时自动回退默认分组", async () => {
+    const allGroup = {
+      id: 1,
+      title: "全部任务",
+      color: null,
+      sortIndex: 1,
+      isArchived: false,
+      isSystem: true,
+      systemType: "all" as const,
+      createTime: 1,
+      updateTime: 1,
+    };
+    const workGroup = {
+      id: 7,
+      title: "工作",
+      color: null,
+      sortIndex: 2,
+      isArchived: false,
+      isSystem: false,
+      systemType: null,
+      createTime: 1,
+      updateTime: 1,
+    };
+    vi.mocked(tauri.todoGetSystemGroups).mockResolvedValue([allGroup]);
+    vi.mocked(tauri.todoListGroups).mockResolvedValue([workGroup]);
+    vi.mocked(tauri.todoGetGroupStats).mockResolvedValue([]);
+    vi.mocked(tauri.todoGetSystemGroupStats).mockResolvedValue([]);
+
+    await useTodoStore.getState().initialize("lib-a.db");
+    useTodoStore.getState().setActiveGroup(7);
+    useTodoStore.getState().setFilters({
+      completed: false,
+      priorities: ["high"],
+      tags: ["专注"],
+      keyword: "临时搜索词不持久化",
+    });
+
+    // 模拟重启后重新初始化同一资料库：恢复分组与筛选条件，不携带临时搜索词
+    useTodoStore.setState({
+      activeGroupId: null,
+      docTasksView: false,
+      filters: { type: "all" },
+      hydratedDatabaseKey: null,
+    });
+    await useTodoStore.getState().initialize("lib-a.db");
+    expect(useTodoStore.getState().activeGroupId).toBe(7);
+    expect(useTodoStore.getState().filters).toEqual({
+      type: "all",
+      completed: false,
+      priorities: ["high"],
+      tags: ["专注"],
+    });
+
+    // 切换到另一资料库：互不串扰
+    await useTodoStore.getState().initialize("lib-b.db");
+    expect(useTodoStore.getState().activeGroupId).toBe(1);
+    expect(useTodoStore.getState().filters).toEqual({ type: "all" });
+
+    // 原资料库中已保存分组被删除后重新初始化：保留筛选条件，分组安全回退至默认系统组
+    vi.mocked(tauri.todoListGroups).mockResolvedValue([]);
+    await useTodoStore.getState().initialize("lib-a.db");
+    expect(useTodoStore.getState().activeGroupId).toBe(1);
+    expect(useTodoStore.getState().filters).toMatchObject({
+      completed: false,
+      priorities: ["high"],
+      tags: ["专注"],
     });
   });
 });

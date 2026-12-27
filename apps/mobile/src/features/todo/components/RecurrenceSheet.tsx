@@ -167,7 +167,7 @@ export function RecurrenceSheet({
                 className={`rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
                   active
                     ? "border-accent bg-accent-soft text-accent-text"
-                    : "border-line-1 bg-page text-ink-2"
+                    : "border-line-1 bg-surface text-ink-2"
                 }`}
               >
                 {t(`recurrence.${item}`)}
@@ -181,7 +181,7 @@ export function RecurrenceSheet({
           <span className="text-ink-3 text-[11.5px] font-extrabold">
             {t("recurrence.interval")}
           </span>
-          <div className="border-line-1 bg-page flex items-center gap-2 rounded-xl border px-1.5 py-1">
+          <div className="border-line-1 bg-hover flex items-center gap-2 rounded-xl border px-1.5 py-1">
             <button
               type="button"
               aria-label={t("recurrence.decrease", { field: t("recurrence.interval") })}
@@ -222,7 +222,7 @@ export function RecurrenceSheet({
                     className={`h-9 rounded-xl border text-xs font-bold transition-colors ${
                       active
                         ? "border-accent bg-accent text-ink-inverse"
-                        : "border-line-1 bg-page text-ink-2"
+                        : "border-line-1 bg-surface text-ink-2"
                     }`}
                   >
                     {weekdayLabel(day)}
@@ -239,7 +239,7 @@ export function RecurrenceSheet({
             <span className="text-ink-3 text-[11.5px] font-extrabold">
               {t("recurrence.monthDayLabel")}
             </span>
-            <div className="border-line-1 bg-page flex items-center gap-2 rounded-xl border px-1.5 py-1">
+            <div className="border-line-1 bg-hover flex items-center gap-2 rounded-xl border px-1.5 py-1">
               <button
                 type="button"
                 aria-label={t("recurrence.decrease", { field: t("recurrence.monthDayLabel") })}
@@ -305,7 +305,7 @@ export function RecurrenceSheet({
                 className={`flex-1 rounded-xl border px-2.5 py-2 text-xs font-bold transition-colors ${
                   endMode === mode
                     ? "border-accent bg-accent-soft text-accent-text"
-                    : "border-line-1 bg-page text-ink-2"
+                    : "border-line-1 bg-surface text-ink-2"
                 }`}
               >
                 {t(
@@ -323,7 +323,7 @@ export function RecurrenceSheet({
             <button
               type="button"
               onClick={() => setEndDatePickerOpen(true)}
-              className="border-line-1 bg-page text-accent-text mt-2.5 flex h-10 w-full items-center justify-between rounded-xl border px-3.5 text-xs font-bold"
+              className="border-line-1 bg-surface text-accent-text mt-2.5 flex h-10 w-full items-center justify-between rounded-xl border px-3.5 text-xs font-bold"
             >
               <span className="text-ink-2">{t("recurrence.endDate")}</span>
               <span>{endDateFormatted}</span>
@@ -333,7 +333,7 @@ export function RecurrenceSheet({
           {endMode === "count" ? (
             <div className="mt-2.5 flex items-center justify-between">
               <span className="text-ink-2 text-xs font-bold">{t("recurrence.endCount")}</span>
-              <div className="border-line-1 bg-page flex items-center gap-2 rounded-xl border px-1.5 py-1">
+              <div className="border-line-1 bg-hover flex items-center gap-2 rounded-xl border px-1.5 py-1">
                 <button
                   type="button"
                   aria-label={t("recurrence.decrease", { field: t("recurrence.endCount") })}

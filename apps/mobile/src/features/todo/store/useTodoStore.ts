@@ -23,7 +23,15 @@ import type {
   UpdateTodoItemPayload,
 } from "../../../types";
 import { resolveStatsMap } from "../queries";
+import { applyOptimisticMoveAndReorder } from "../components/todoDragModel";
 import { readReminderSettings } from "../../reminders/settings";
+import { activeDatabase } from "../../../services/database-runtime";
+import {
+  normalizeTodoDbKey,
+  patchTodoViewPrefs,
+  readTodoViewPrefs,
+  toPersistedTodoFilters,
+} from "./todoPreferences";
 
 const TODO_SYSTEM_TYPES: Exclude<TodoSystemGroupType, null>[] = [
   "all",
@@ -45,14 +53,17 @@ export type TodoFilterState = {
 
 type TodoState = {
   activeGroupId: number | null;
+  docTasksView: boolean;
   filters: TodoFilterState;
   initializing: boolean;
+  hydratedDatabaseKey: string | null;
   /** 全局 ＋ 入口请求弹出新建任务 Sheet 的单调计数（兼容 keepAlive 复用） */
   pendingCreateRequest: number;
 
   initialize: (databaseName?: string | null) => Promise<void>;
   reloadAfterDatabaseChange: (databaseName?: string | null) => Promise<void>;
   setActiveGroup: (groupId: number | null) => void;
+  setDocTasksView: (next: boolean | ((prev: boolean) => boolean)) => void;
   setFilters: (patch: Partial<TodoFilterState>) => void;
   clearFilters: () => void;
   requestOpenCreate: () => void;
@@ -179,122 +190,212 @@ export function getTodoItemsCacheKey(
   return resolveItemsCacheKey(activeGroupId, systemGroups);
 }
 
-export const useTodoStore = create<TodoState>()((set, get) => ({
-  activeGroupId: null,
-  filters: { type: "all" },
-  initializing: false,
-  pendingCreateRequest: 0,
+export const useTodoStore = create<TodoState>()((set, get) => {
+  const currentDbKey = () => get().hydratedDatabaseKey ?? normalizeTodoDbKey(activeDatabase());
+  const initialDbKey = normalizeTodoDbKey(activeDatabase());
+  const initialSaved = readTodoViewPrefs(initialDbKey);
 
-  initialize: async _databaseName => {
-    if (get().initializing) return;
-    set({ initializing: true });
-    try {
-      const { groups, systemGroups } = await fetchAllGroupData();
-      const previousGroupId = get().activeGroupId;
-      const nextActiveGroupId =
-        previousGroupId != null && groupExists(previousGroupId, groups, systemGroups)
-          ? previousGroupId
-          : resolveFallbackGroupId(groups, systemGroups);
-      if (nextActiveGroupId !== previousGroupId) {
-        set({ activeGroupId: nextActiveGroupId });
+  return {
+    activeGroupId: initialSaved?.activeGroupId ?? null,
+    docTasksView: initialSaved?.docTasksView ?? false,
+    filters: initialSaved?.filters ?? { type: "all" },
+    initializing: false,
+    hydratedDatabaseKey: initialSaved ? initialDbKey : null,
+    pendingCreateRequest: 0,
+
+    initialize: async databaseName => {
+      if (get().initializing) return;
+      const dbKey = normalizeTodoDbKey(databaseName ?? activeDatabase());
+      const prevDbKey = get().hydratedDatabaseKey;
+      const switchingDb = prevDbKey !== dbKey;
+      const switchingFromAnotherDb = switchingDb && prevDbKey !== null;
+      const saved = switchingDb ? readTodoViewPrefs(dbKey) : null;
+
+      if (switchingFromAnotherDb) {
+        invalidateTodoQueries();
       }
-    } finally {
-      set({ initializing: false });
-    }
-  },
 
-  reloadAfterDatabaseChange: async _databaseName => {
-    invalidateTodoQueries();
-    const { groups, systemGroups } = await fetchAllGroupData();
-    const previousGroupId = get().activeGroupId;
-    const nextActiveGroupId =
-      previousGroupId != null && groupExists(previousGroupId, groups, systemGroups)
-        ? previousGroupId
-        : resolveFallbackGroupId(groups, systemGroups);
-    set({ activeGroupId: nextActiveGroupId });
-  },
+      if (switchingDb) {
+        set(state => ({
+          initializing: true,
+          hydratedDatabaseKey: dbKey,
+          activeGroupId:
+            saved?.activeGroupId !== undefined
+              ? saved.activeGroupId
+              : switchingFromAnotherDb
+                ? null
+                : state.activeGroupId,
+          docTasksView:
+            saved?.docTasksView ?? (switchingFromAnotherDb ? false : state.docTasksView),
+          filters: saved?.filters
+            ? { ...saved.filters }
+            : switchingFromAnotherDb
+              ? { type: "all" }
+              : state.filters,
+        }));
+      } else {
+        set({ initializing: true });
+      }
 
-  // items 数据由 useTodoItems 按 key 订阅，切换分组即自动拉取
-  setActiveGroup: groupId => {
-    set({ activeGroupId: groupId });
-  },
-  setFilters: patch => {
-    set(state => ({ filters: { ...state.filters, ...patch } }));
-  },
-  clearFilters: () => {
-    set({ filters: { type: "all" } });
-  },
-  requestOpenCreate: () => {
-    set(state => ({ pendingCreateRequest: state.pendingCreateRequest + 1 }));
-  },
-  clearCreateRequest: () => {
-    set({ pendingCreateRequest: 0 });
-  },
+      try {
+        const { groups, systemGroups } = await fetchAllGroupData();
+        const candidateGroupId = get().activeGroupId;
+        const nextActiveGroupId =
+          candidateGroupId != null && groupExists(candidateGroupId, groups, systemGroups)
+            ? candidateGroupId
+            : resolveFallbackGroupId(groups, systemGroups);
+        if (nextActiveGroupId !== get().activeGroupId) {
+          set({ activeGroupId: nextActiveGroupId });
+        }
+        if (saved?.activeGroupId != null && nextActiveGroupId !== saved.activeGroupId) {
+          patchTodoViewPrefs(dbKey, { activeGroupId: nextActiveGroupId });
+        }
+      } finally {
+        set({ initializing: false });
+      }
+    },
 
-  createGroup: async payload => {
-    const group = await tauri.todoCreateGroup(payload);
-    invalidateTodoQueries();
-    return group;
-  },
-  updateGroup: async payload => {
-    const group = await tauri.todoUpdateGroup(payload);
-    invalidateTodoQueries();
-    return group;
-  },
-  archiveGroup: async payload => {
-    await tauri.todoArchiveGroup(payload);
-    await get().reloadAfterDatabaseChange(null);
-  },
-  reorderGroups: async payload => {
-    await tauri.todoReorderGroups(payload);
-    invalidateTodoQueries();
-  },
+    reloadAfterDatabaseChange: async databaseName => {
+      invalidateTodoQueries();
+      const dbKey = normalizeTodoDbKey(databaseName ?? activeDatabase());
+      const prevDbKey = get().hydratedDatabaseKey;
+      const switchingDb = prevDbKey !== dbKey;
+      const switchingFromAnotherDb = switchingDb && prevDbKey !== null;
+      const saved = readTodoViewPrefs(dbKey);
+      const { groups, systemGroups } = await fetchAllGroupData();
+      const candidateGroupId =
+        saved?.activeGroupId !== undefined
+          ? saved.activeGroupId
+          : switchingFromAnotherDb
+            ? null
+            : get().activeGroupId;
+      const nextActiveGroupId =
+        candidateGroupId != null && groupExists(candidateGroupId, groups, systemGroups)
+          ? candidateGroupId
+          : resolveFallbackGroupId(groups, systemGroups);
+      set(state => ({
+        hydratedDatabaseKey: dbKey,
+        activeGroupId: nextActiveGroupId,
+        docTasksView: saved?.docTasksView ?? (switchingFromAnotherDb ? false : state.docTasksView),
+        filters: saved?.filters
+          ? { ...saved.filters }
+          : switchingFromAnotherDb
+            ? { type: "all" }
+            : state.filters,
+      }));
+    },
 
-  createItem: async payload => {
-    const item = await applyDefaultReminders(await tauri.todoCreateItem(payload));
-    invalidateTodoQueries();
-    return item;
-  },
-  createItemRelative: async payload => {
-    const item = await applyDefaultReminders(await tauri.todoCreateItemRelative(payload));
-    invalidateTodoQueries();
-    return item;
-  },
-  updateItem: async payload => {
-    const before = cachedItem(payload.id);
-    const item = await applyDefaultReminders(await tauri.todoUpdateItem(payload), before);
-    invalidateTodoQueries();
-    return item;
-  },
-  patchItemDescriptionContent: (todoId, _groupId, descriptionContent) => {
-    // 乐观更新单条与全部 items 订阅缓存
-    getQueryClient().setQueryData<TodoItem | null>(["todo", "item", todoId], prev =>
-      prev ? { ...prev, descriptionContent } : prev
-    );
-    getQueryClient().setQueriesData<TodoItem[]>({ queryKey: ["todo", "items"] }, prev => {
-      if (!Array.isArray(prev)) return prev;
-      return prev.map(item => (item.id === todoId ? { ...item, descriptionContent } : item));
-    });
-  },
-  toggleCompleteCascade: async payload => {
-    await tauri.todoToggleCompleteCascade(payload);
-    invalidateTodoQueries();
-  },
-  moveAndReorder: async payload => {
-    const item = await tauri.todoMoveAndReorder(payload);
-    invalidateTodoQueries();
-    return item;
-  },
-  archiveItem: async (id, isArchived) => {
-    await tauri.todoArchiveItem(id, isArchived);
-    invalidateTodoQueries();
-  },
-  deleteItem: async id => {
-    await tauri.todoDeleteItem(id);
-    invalidateTodoQueries();
-  },
-  deleteItemCascade: async id => {
-    await tauri.todoDeleteItemCascade(id);
-    invalidateTodoQueries();
-  },
-}));
+    // items 数据由 useTodoItems 按 key 订阅，切换分组即自动拉取并持久化当前资料库分组偏好
+    setActiveGroup: groupId => {
+      set({ activeGroupId: groupId });
+      patchTodoViewPrefs(currentDbKey(), { activeGroupId: groupId });
+    },
+    setDocTasksView: next => {
+      const resolved = typeof next === "function" ? next(get().docTasksView) : next;
+      set({ docTasksView: resolved });
+      patchTodoViewPrefs(currentDbKey(), { docTasksView: resolved });
+    },
+    setFilters: patch => {
+      const nextFilters = { ...get().filters, ...patch };
+      set({ filters: nextFilters });
+      patchTodoViewPrefs(currentDbKey(), { filters: toPersistedTodoFilters(nextFilters) });
+    },
+    clearFilters: () => {
+      const reset: TodoFilterState = { type: "all" };
+      set({ filters: reset });
+      patchTodoViewPrefs(currentDbKey(), { filters: toPersistedTodoFilters(reset) });
+    },
+    requestOpenCreate: () => {
+      set(state => ({ pendingCreateRequest: state.pendingCreateRequest + 1 }));
+    },
+    clearCreateRequest: () => {
+      set({ pendingCreateRequest: 0 });
+    },
+
+    createGroup: async payload => {
+      const group = await tauri.todoCreateGroup(payload);
+      invalidateTodoQueries();
+      return group;
+    },
+    updateGroup: async payload => {
+      const group = await tauri.todoUpdateGroup(payload);
+      invalidateTodoQueries();
+      return group;
+    },
+    archiveGroup: async payload => {
+      await tauri.todoArchiveGroup(payload);
+      await get().reloadAfterDatabaseChange(null);
+    },
+    reorderGroups: async payload => {
+      await tauri.todoReorderGroups(payload);
+      invalidateTodoQueries();
+    },
+
+    createItem: async payload => {
+      const item = await applyDefaultReminders(await tauri.todoCreateItem(payload));
+      invalidateTodoQueries();
+      return item;
+    },
+    createItemRelative: async payload => {
+      const item = await applyDefaultReminders(await tauri.todoCreateItemRelative(payload));
+      invalidateTodoQueries();
+      return item;
+    },
+    updateItem: async payload => {
+      const before = cachedItem(payload.id);
+      const item = await applyDefaultReminders(await tauri.todoUpdateItem(payload), before);
+      invalidateTodoQueries();
+      return item;
+    },
+    patchItemDescriptionContent: (todoId, _groupId, descriptionContent) => {
+      // 乐观更新单条与全部 items 订阅缓存
+      getQueryClient().setQueryData<TodoItem | null>(["todo", "item", todoId], prev =>
+        prev ? { ...prev, descriptionContent } : prev
+      );
+      getQueryClient().setQueriesData<TodoItem[]>({ queryKey: ["todo", "items"] }, prev => {
+        if (!Array.isArray(prev)) return prev;
+        return prev.map(item => (item.id === todoId ? { ...item, descriptionContent } : item));
+      });
+    },
+    toggleCompleteCascade: async payload => {
+      await tauri.todoToggleCompleteCascade(payload);
+      invalidateTodoQueries();
+    },
+    moveAndReorder: async payload => {
+      const queryClient = getQueryClient();
+      const snapshots = queryClient.getQueriesData<TodoItem[]>({ queryKey: ["todo", "items"] });
+      for (const [queryKey, prev] of snapshots) {
+        if (!Array.isArray(prev)) continue;
+        const filterGroupId =
+          queryKey[2] === "group" && typeof queryKey[3] === "number" ? queryKey[3] : undefined;
+        queryClient.setQueryData<TodoItem[]>(
+          queryKey,
+          applyOptimisticMoveAndReorder(prev, payload, filterGroupId)
+        );
+      }
+      try {
+        const item = await tauri.todoMoveAndReorder(payload);
+        invalidateTodoQueries();
+        return item;
+      } catch (error) {
+        for (const [queryKey, prev] of snapshots) {
+          queryClient.setQueryData(queryKey, prev);
+        }
+        invalidateTodoQueries();
+        throw error;
+      }
+    },
+    archiveItem: async (id, isArchived) => {
+      await tauri.todoArchiveItem(id, isArchived);
+      invalidateTodoQueries();
+    },
+    deleteItem: async id => {
+      await tauri.todoDeleteItem(id);
+      invalidateTodoQueries();
+    },
+    deleteItemCascade: async id => {
+      await tauri.todoDeleteItemCascade(id);
+      invalidateTodoQueries();
+    },
+  };
+});

@@ -97,7 +97,7 @@ export function TagPickerSheet({
             }
           }}
           placeholder={t("tags.placeholder")}
-          className="input-base min-w-0 flex-1 px-3.5"
+          className="input-base border-line-1 bg-surface min-w-0 flex-1 border px-3.5"
         />
         <button
           type="button"
@@ -123,7 +123,7 @@ export function TagPickerSheet({
                 className={`rounded-full border px-3 py-1.5 text-xs font-bold transition-colors ${
                   active
                     ? "border-accent bg-accent-soft text-accent-text"
-                    : "border-line-1 bg-page text-ink-2"
+                    : "border-line-1 bg-surface text-ink-2"
                 }`}
               >
                 #{tag}
@@ -139,7 +139,7 @@ export function TagPickerSheet({
         type="button"
         onClick={() => void finish()}
         disabled={saving}
-        className="bg-page text-ink-1 mt-5 h-11 w-full rounded-full text-sm font-bold disabled:opacity-40"
+        className="border-line-1 bg-hover text-ink-1 mt-5 h-11 w-full rounded-full border text-sm font-bold disabled:opacity-40"
       >
         {t("tags.done")}
       </button>
