@@ -300,8 +300,6 @@
   "automatic.hideQr": "隱藏 QR 碼",
   "automatic.qrCaption": "手機掃碼加入",
   "automatic.copyDiagShort": "複製診斷",
-  "automatic.previewDiag": "預覽",
-  "automatic.hideDiag": "收起預覽",
   "automatic.statPending": "待同步改動",
   "automatic.pendingYes": "有待同步",
   "automatic.pendingNone": "本機已同步",
@@ -384,12 +382,12 @@
   "automatic.interrupted": "上次未完成增量同步準備，請重試。",
   "automatic.baselineChanged": "準備期間資料庫發生了變化，本機修改已保留。請等儲存完成後重試。",
   "automatic.backupFailed": "無法建立本機安全備份，未啟用增量同步。請檢查可用空間和寫入權限後重試。",
-  "automatic.feedback": "傳送錯誤回饋",
-  "automatic.feedbackFailed": "無法開啟回饋，請重試或複製診斷摘要。",
+  "automatic.feedback": "回報問題",
+  "automatic.feedbackFailed": "無法開啟回饋，請重試。",
   "automatic.feedbackIntro": "增量同步異常回饋\n請補充問題發生時的操作和現象。",
   "automatic.replaceDraft": "要用同步診斷取代尚未傳送的回饋草稿嗎？",
   "help.errorRecovery.title": "如何恢復同步？",
-  "help.errorRecovery.body": "先點「重試」或「立即同步」。若只有這台裝置持續異常，請先傳送錯誤回饋，保留未上傳的修改，再暫停同步。透過「連接其他裝置的資料庫」掃碼或貼上配對碼，下載新副本。確認無誤後，在正常裝置的「已同步裝置」中移除舊裝置，以免雲端整理一直等待。",
+  "help.errorRecovery.body": "先點「重試」或「立即同步」。若只有這台裝置持續異常，請先點「回報問題」，保留未上傳的修改，再暫停同步。透過「連接其他裝置的資料庫」掃碼或貼上配對碼，下載新副本。確認無誤後，在正常裝置的「已同步裝置」中移除舊裝置，以免雲端整理一直等待。",
   "activity.detail": "詳情",
   "activity.hideDetail": "收起",
   "activity.pipelineTitle": "本輪進度",
@@ -452,6 +450,5 @@
   "activity.stepStatus.skipped": "已略過",
   "activity.snapshotReused": "快照重用 {{amount}}",
   "activity.snapshotDownloaded": "快照下載 {{amount}}",
-  "activity.roundChunks": "附件分片 {{amount}} 個",
-  "automatic.diagnosticsGroup": "同步診斷"
+  "activity.roundChunks": "附件分片 {{amount}} 個"
 }

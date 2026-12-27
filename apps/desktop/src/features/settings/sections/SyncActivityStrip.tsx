@@ -9,10 +9,14 @@ import {
 import { formatSpaceBytes } from "@tau/shared/space-optimization";
 import { cn } from "@tau/ui";
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useSyncI18n } from "../sync/i18n";
 
-export function SyncActivityStrip(props: ReplicaActivityProps) {
+type SyncActivityStripProps = ReplicaActivityProps & {
+  feedbackAction?: ReactNode;
+};
+
+export function SyncActivityStrip({ feedbackAction, ...props }: SyncActivityStripProps) {
   const { t, locale } = useSyncI18n();
   const { view } = props;
   const formatBytes = (bytes: number) => formatSpaceBytes(bytes, locale);
@@ -117,7 +121,7 @@ export function SyncActivityStrip(props: ReplicaActivityProps) {
       {expanded && (
         <div className="border-line-2 bg-surface grid h-[min(260px,45vh)] grid-cols-1 gap-4 overflow-y-auto border-t p-3.5 sm:grid-cols-2">
           <div>
-            <div className="text-tau-micro text-ink-3 mb-2.5 flex items-center justify-between font-semibold">
+            <div className="text-tau-micro text-ink-3 mb-2.5 flex min-h-7 items-center justify-between gap-2 font-semibold">
               <span>
                 {t("activity.pipelineTitle")}
                 {triggerText ? ` · ${triggerText}` : ""}
@@ -164,9 +168,12 @@ export function SyncActivityStrip(props: ReplicaActivityProps) {
           </div>
 
           <div>
-            <div className="text-tau-micro text-ink-3 mb-2.5 flex items-center justify-between font-semibold">
-              <span>{t("activity.recentTitle")}</span>
-              <span>{t("activity.recentMemory")}</span>
+            <div className="text-tau-micro text-ink-3 mb-2.5 flex min-h-7 items-center justify-between gap-2 font-semibold">
+              <span className="flex flex-wrap gap-x-2">
+                <span>{t("activity.recentTitle")}</span>
+                <span className="font-normal">{t("activity.recentMemory")}</span>
+              </span>
+              {feedbackAction}
             </div>
             {view.recentRounds.length === 0 ? (
               <p className="text-tau-sm text-ink-3 py-1">{t("activity.recentEmpty")}</p>

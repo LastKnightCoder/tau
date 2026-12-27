@@ -300,8 +300,6 @@
   "automatic.hideQr": "隐藏二维码",
   "automatic.qrCaption": "手机扫码加入",
   "automatic.copyDiagShort": "复制诊断",
-  "automatic.previewDiag": "预览",
-  "automatic.hideDiag": "收起预览",
   "automatic.statPending": "待同步改动",
   "automatic.pendingYes": "有待同步",
   "automatic.pendingNone": "本机已同步",
@@ -384,12 +382,12 @@
   "automatic.interrupted": "上次未完成增量同步准备，请重试。",
   "automatic.baselineChanged": "准备期间资料库发生了变化，本机修改已保留。请等保存完成后重试。",
   "automatic.backupFailed": "无法创建本地安全备份，未启用增量同步。请检查可用空间和写入权限后重试。",
-  "automatic.feedback": "发送错误反馈",
-  "automatic.feedbackFailed": "无法打开反馈，请重试或复制诊断摘要。",
+  "automatic.feedback": "反馈问题",
+  "automatic.feedbackFailed": "无法打开反馈，请重试。",
   "automatic.feedbackIntro": "增量同步异常反馈\n请补充问题发生时的操作和现象。",
   "automatic.replaceDraft": "要用同步诊断替换未发送的反馈草稿吗？",
   "help.errorRecovery.title": "如何恢复同步？",
-  "help.errorRecovery.body": "先点「重试」或「立即同步」。若只有这台设备持续异常，请先发送错误反馈，保留未上传的修改，再暂停同步。通过「连接其他设备的资料库」扫码或粘贴配对码，下载一份新副本。核对无误后，在正常设备的「已同步设备」中移除旧设备，以免云端整理一直等待。",
+  "help.errorRecovery.body": "先点「重试」或「立即同步」。若只有这台设备持续异常，请先点「反馈问题」，保留未上传的修改，再暂停同步。通过「连接其他设备的资料库」扫码或粘贴配对码，下载一份新副本。核对无误后，在正常设备的「已同步设备」中移除旧设备，以免云端整理一直等待。",
   "activity.detail": "详情",
   "activity.hideDetail": "收起",
   "activity.pipelineTitle": "本轮进度",
@@ -452,6 +450,5 @@
   "activity.stepStatus.skipped": "已跳过",
   "activity.snapshotReused": "快照复用 {{amount}}",
   "activity.snapshotDownloaded": "快照下载 {{amount}}",
-  "activity.roundChunks": "附件分片 {{amount}} 个",
-  "automatic.diagnosticsGroup": "同步诊断"
+  "activity.roundChunks": "附件分片 {{amount}} 个"
 }

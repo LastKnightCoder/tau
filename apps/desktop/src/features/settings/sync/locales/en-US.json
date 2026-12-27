@@ -303,8 +303,6 @@
   "automatic.hideQr": "Hide QR code",
   "automatic.qrCaption": "Scan on mobile",
   "automatic.copyDiagShort": "Copy diagnostics",
-  "automatic.previewDiag": "Preview",
-  "automatic.hideDiag": "Hide preview",
   "automatic.statPending": "Pending edits",
   "automatic.pendingYes": "Unsynced edits",
   "automatic.pendingNone": "Local changes synced",
@@ -387,8 +385,8 @@
   "automatic.interrupted": "Incremental sync setup was interrupted. Retry to finish setup.",
   "automatic.baselineChanged": "The library changed during setup. Your local changes are safe. Wait for saving to finish, then retry.",
   "automatic.backupFailed": "Could not create a local backup. Incremental sync is still off. Check free space and write access, then retry.",
-  "automatic.feedback": "Report a sync issue",
-  "automatic.feedbackFailed": "Could not open feedback. Retry or copy diagnostics.",
+  "automatic.feedback": "Report an issue",
+  "automatic.feedbackFailed": "Could not open feedback. Try again.",
   "automatic.feedbackIntro": "Incremental sync issue\nPlease describe what you did and what happened.",
   "automatic.replaceDraft": "Replace your unsent feedback draft with sync diagnostics?",
   "help.errorRecovery.title": "How do I restore sync?",
@@ -455,6 +453,5 @@
   "activity.stepStatus.skipped": "Skipped",
   "activity.snapshotReused": "Snapshot reused {{amount}}",
   "activity.snapshotDownloaded": "Snapshot downloaded {{amount}}",
-  "activity.roundChunks": "Attachment chunks {{amount}}",
-  "automatic.diagnosticsGroup": "Sync diagnostics"
+  "activity.roundChunks": "Attachment chunks {{amount}}"
 }

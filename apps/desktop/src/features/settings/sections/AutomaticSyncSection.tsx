@@ -85,7 +85,6 @@ export function AutomaticSyncSection({
   onRetire,
   onRejoin,
   onCollection,
-  onOverwrite,
 }: {
   deviceName?: string;
   status?: MainReplicaControlStatus;
@@ -106,13 +105,10 @@ export function AutomaticSyncSection({
   removingActor?: string;
   onRetire?: (actor: string) => void;
   onRejoin?: (pairing: string) => Promise<unknown>;
-  onOverwrite?: () => void;
   onCollection?: (request: Extract<ReplicaCollectionRequest, { action: "cancel" }>) => void;
 }) {
   const { t, locale } = useSyncI18n();
-  const [copying, setCopying] = useState(false);
-  const [diagPreview, setDiagPreview] = useState<string | null>(null);
-  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
   const [retiring, setRetiring] = useState<string>();
   const [pairingOpen, setPairingOpen] = useState(false);
   const [pairingLoading, setPairingLoading] = useState(false);
@@ -218,7 +214,7 @@ export function AutomaticSyncSection({
 
   const reportIssue = async () => {
     if (!onDiagnostics) return;
-    setCopying(true);
+    setDiagnosticsBusy(true);
     try {
       const message = replicaFeedbackMessage(
         t("automatic.feedbackIntro"),
@@ -230,12 +226,12 @@ export function AutomaticSyncSection({
     } catch {
       toast.error(t("automatic.feedbackFailed"));
     } finally {
-      setCopying(false);
+      setDiagnosticsBusy(false);
     }
   };
   const handleCopyDiagnostics = async () => {
     if (!onDiagnostics) return;
-    setCopying(true);
+    setDiagnosticsBusy(true);
     try {
       const text = Promise.resolve()
         .then(() => onDiagnostics())
@@ -253,50 +249,22 @@ export function AutomaticSyncSection({
     } catch {
       toast.error(t("automatic.diagnosticsFailed"));
     } finally {
-      setCopying(false);
+      setDiagnosticsBusy(false);
     }
   };
 
-  const handleToggleDiagPreview = async () => {
-    if (diagPreview !== null) {
-      setDiagPreview(null);
-      return;
-    }
-    if (!onDiagnostics) return;
-    setDiagLoading(true);
-    try {
-      const summary = await onDiagnostics();
-      setDiagPreview(JSON.stringify(summary, null, 2));
-    } catch {
-      toast.error(t("automatic.diagnosticsFailed"));
-    } finally {
-      setDiagLoading(false);
-    }
-  };
-
-  const feedbackActions = (
-    <>
-      <Button size="sm" disabled={copying || loading || busy} onClick={() => void reportIssue()}>
-        {t("automatic.feedback")}
-      </Button>
-      <SyncHelpPopover topic="errorRecovery" />
-      <Button
-        size="sm"
-        variant="ghost"
-        icon={Copy}
-        disabled={copying || loading || busy}
-        onClick={() => void handleCopyDiagnostics()}
-      >
-        {t("automatic.diagnostics")}
-      </Button>
-      <SyncHelpPopover topic="diagnostics" />
-      {onOverwrite && (
-        <Button size="sm" disabled={loading || busy} onClick={onOverwrite}>
-          {t("mode.overwrite.title")}
-        </Button>
-      )}
-    </>
+  const feedbackButton = onDiagnostics && (
+    <Button
+      size="sm"
+      variant="ghost"
+      icon={MessageSquare}
+      disabled={diagnosticsBusy || loading || busy}
+      onClick={() => void reportIssue()}
+    >
+      {t("automatic.feedback")}
+    </Button>
   );
+
   if (
     registration?.enabled &&
     status?.runtime.error?.includes("REPLICA_DEVICE_RETIRED") &&
@@ -415,7 +383,18 @@ export function AutomaticSyncSection({
             <span className="text-tau-sm text-ink-3">{t("automatic.enableHint")}</span>
             {onDiagnostics && (
               <span className="ml-auto inline-flex flex-wrap items-center gap-1.5">
-                {feedbackActions}
+                {feedbackButton}
+                <SyncHelpPopover topic="errorRecovery" />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={Copy}
+                  disabled={diagnosticsBusy || loading || busy}
+                  onClick={() => void handleCopyDiagnostics()}
+                >
+                  {t("automatic.diagnostics")}
+                </Button>
+                <SyncHelpPopover topic="diagnostics" />
               </span>
             )}
           </div>
@@ -528,6 +507,7 @@ export function AutomaticSyncSection({
       ? t("automatic.lastChecked", { time: lastCheckedText })
       : undefined;
 
+  const showFailure = failure !== undefined || presentation.healthMode === "error";
   const statusMetaLine = [providerTitle, statusDisplay.desc, timeMeta].filter(Boolean).join(" · ");
 
   return (
@@ -558,26 +538,6 @@ export function AutomaticSyncSection({
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2">
-              {presentation.healthMode === "error" && registration.enabled && (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  className="w-[108px]"
-                  loading={syncingNow}
-                  disabled={
-                    busy ||
-                    loading ||
-                    !ready ||
-                    syncingNow ||
-                    (registration.phase === "active" && !onSyncNow)
-                  }
-                  onClick={() =>
-                    registration.phase === "active" ? void onSyncNow?.() : onSet(true)
-                  }
-                >
-                  {t("action.retry")}
-                </Button>
-              )}
               {presentation.healthMode !== "error" &&
                 registration.enabled &&
                 registration.phase === "active" &&
@@ -621,6 +581,7 @@ export function AutomaticSyncSection({
 
           <SyncActivityStrip
             view={presentation}
+            feedbackAction={!showFailure && feedbackButton}
             lastCheckedAt={status?.runtime.lastCheckedAt}
             lastSyncedAt={status?.runtime.lastSyncedAt}
             retryError={
@@ -631,10 +592,10 @@ export function AutomaticSyncSection({
             pendingLocal={status?.runtime.pendingLocal}
           />
 
-          {failure !== undefined && (
+          {showFailure && (
             <div className="bg-danger-soft text-ink-1 mt-3.5 space-y-2.5 rounded-[12px] px-3.5 py-3">
               <p role="alert" className="text-tau-meta leading-relaxed">
-                {failureText}
+                {failureText ?? t("automatic.error")}
                 {httpError && !isManualOff && presentation.retrySeconds && (
                   <span className="mt-1 block tabular-nums">
                     {t("activity.errorRetryIn", { seconds: presentation.retrySeconds })}
@@ -646,28 +607,28 @@ export function AutomaticSyncSection({
                   {t("help.errorRecovery.body")}
                 </p>
               )}
-              {onDiagnostics && (
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                {presentation.healthMode === "error" && registration.enabled && (
                   <Button
+                    variant="primary"
                     size="sm"
-                    variant="secondary"
-                    icon={MessageSquare}
-                    disabled={copying || loading || busy}
-                    onClick={() => void reportIssue()}
+                    loading={syncingNow}
+                    disabled={
+                      busy ||
+                      loading ||
+                      !ready ||
+                      syncingNow ||
+                      (registration.phase === "active" && !onSyncNow)
+                    }
+                    onClick={() =>
+                      registration.phase === "active" ? void onSyncNow?.() : onSet(true)
+                    }
                   >
-                    {t("automatic.feedback")}
+                    {t("action.retry")}
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon={Copy}
-                    disabled={copying || loading || busy}
-                    onClick={() => void handleCopyDiagnostics()}
-                  >
-                    {t("automatic.diagnostics")}
-                  </Button>
-                </div>
-              )}
+                )}
+                {feedbackButton}
+              </div>
             </div>
           )}
 
@@ -1007,30 +968,6 @@ export function AutomaticSyncSection({
           )}
         </SettingsGroup>
       ))}
-
-      {onDiagnostics && (
-        <SettingsGroup title={t("automatic.diagnosticsGroup")}>
-          <div className={`space-y-2.5 px-3 py-2.5 ${ROW_DIVIDER}`}>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {feedbackActions}
-              <Button
-                size="sm"
-                variant="ghost"
-                loading={diagLoading}
-                disabled={loading || busy}
-                onClick={() => void handleToggleDiagPreview()}
-              >
-                {diagPreview !== null ? t("automatic.hideDiag") : t("automatic.previewDiag")}
-              </Button>
-            </div>
-            {diagPreview !== null && (
-              <pre className="border-line-1 bg-surface text-ink-1 font-tau-mono text-tau-micro max-h-[220px] overflow-auto rounded-[10px] border p-3 leading-relaxed">
-                {diagPreview}
-              </pre>
-            )}
-          </div>
-        </SettingsGroup>
-      )}
 
       <ConfirmDialog
         open={Boolean(deviceToRemove)}

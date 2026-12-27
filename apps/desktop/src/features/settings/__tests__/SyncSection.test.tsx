@@ -159,6 +159,10 @@ const render = () =>
 const text = () => container.textContent ?? "";
 const button = (label: string) =>
   [...container.querySelectorAll("button")].find(b => b.textContent?.includes(label))!;
+const retryButton = () =>
+  [...container.querySelectorAll("button")].find(
+    b => b.textContent?.trim() === syncTranslator.t("action.retry")
+  )!;
 const controlElement = (selector: string) => {
   const element = container.querySelector<HTMLElement>(selector);
   if (!element) throw new Error(`Missing control: ${selector}`);
@@ -440,14 +444,14 @@ it("切库期间登记未返回或读取失败时不能误选覆盖同步，重�
   render();
   expect(mode("overwrite")).toBeNull();
   await act(async () => rejectRead(new Error("connection changed")));
-  await vi.waitFor(() => expect(button(syncTranslator.t("action.retry"))?.disabled).toBe(false));
+  await vi.waitFor(() => expect(retryButton()?.disabled).toBe(false));
   expect(mode("overwrite")).toBeNull();
   expect(getRemoteDatabaseVersion).not.toHaveBeenCalled();
   libraries.controlRead.mockResolvedValue({
     registration: { providerId: "test.sync", enabled: true, phase: "active", intentId: "paired" },
     runtime: { phase: "idle" },
   });
-  await act(async () => button(syncTranslator.t("action.retry")).click());
+  await act(async () => retryButton().click());
   await vi.waitFor(() => expect(mode("incremental")?.checked).toBe(true));
   expect(getRemoteDatabaseVersion).not.toHaveBeenCalled();
 });
@@ -1241,8 +1245,8 @@ it("手动模式下已登记设备重试失败的同步时执行一轮同步并�
     runtime: { phase: "idle", lastSyncedAt: 1 },
   });
   render();
-  await vi.waitFor(() => expect(button(syncTranslator.t("action.retry")).disabled).toBe(false));
-  await act(async () => button(syncTranslator.t("action.retry")).click());
+  await vi.waitFor(() => expect(retryButton().disabled).toBe(false));
+  await act(async () => retryButton().click());
   await vi.waitFor(() => expect(container.querySelector('[role="alert"]')).toBeNull());
   expect(libraries.syncNow).toHaveBeenCalledOnce();
   expect(libraries.controlSet).not.toHaveBeenCalled();
@@ -1305,8 +1309,8 @@ it("重启后未完成的登记可以直接重试，沿用原资料库和启用�
     runtime: { phase: "stopped" },
   });
   render();
-  await vi.waitFor(() => expect(button(syncTranslator.t("action.retry")).disabled).toBe(false));
-  await act(async () => button(syncTranslator.t("action.retry")).click());
+  await vi.waitFor(() => expect(retryButton().disabled).toBe(false));
+  await act(async () => retryButton().click());
   await vi.waitFor(() =>
     expect(libraries.controlSet).toHaveBeenCalledWith(
       expect.objectContaining({ enabled: true, providerId: "test.sync", intentId: "interrupted" }),

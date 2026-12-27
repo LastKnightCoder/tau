@@ -1006,7 +1006,6 @@ export function SyncSection() {
                       activeControl ? () => readReplicaDiagnostics(controlScope) : undefined
                     }
                     onDescribePairing={activeControl ? () => describeReplicaLibrary() : undefined}
-                    onOverwrite={requestOverwrite}
                     onSet={setAutomatic}
                     onRetire={actor => setAutomatic(true, undefined, actor)}
                     onRejoin={rejoinPairing => changeAutomatic(true, undefined, { rejoinPairing })}
