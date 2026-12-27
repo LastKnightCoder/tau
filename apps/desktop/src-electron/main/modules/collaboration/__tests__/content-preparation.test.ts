@@ -569,7 +569,19 @@ describe("旧正文资源迁移", () => {
       error: expect.stringContaining("REPLICA_CONTENT_HISTORY_HASH_MISMATCH"),
     });
     const event = info.mock.calls.filter(([tag]) => tag === "[replica:activation]").at(-1)?.[1];
-    expect(JSON.parse(event).blockers[0].detail.multipleHeads).toBe(true);
+    const diagnostic = JSON.parse(event);
+    expect(diagnostic.historyRecovery).toBeUndefined();
+    const detail = diagnostic.blockers[0].detail;
+    expect(detail).toMatchObject({
+      multipleHeads: true,
+      mergeHashMatches: false,
+      rebuiltMatches: true,
+    });
+    expect(detail.mergeVerified).toBe(detail.mergeHeads);
+    expect(event).not.toContain(document);
+    expect(event).not.toContain(edited.hash);
+    expect(event).not.toContain("legacy.png");
+    expect(event).not.toContain("旧正文");
   });
 
   it.each(["替换前", "替换后"])("资源%s即使正文完全相同也拒绝其他资料库的基线", async stage => {

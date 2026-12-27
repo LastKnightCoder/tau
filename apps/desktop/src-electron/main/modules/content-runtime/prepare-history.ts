@@ -1,7 +1,10 @@
 import { activationDiagnostics } from "../database-replication/activation-diagnostics";
 import * as Y from "yjs";
 import { setImmediate } from "node:timers/promises";
-import { preparedContentIdentityCheck } from "@tau/database-replication/main/content-publication";
+import {
+  preparedContentIdentityCheck,
+  type HistoryProofDiagnostics,
+} from "@tau/database-replication/main/content-publication";
 import type { ContentSessionRuntime, ContentDatabase } from ".";
 import type { ContentPreparationResult } from "./prepare";
 import { readDocumentIdentity, validateNodeDocument } from "@tau/collaboration";
@@ -142,7 +145,12 @@ export async function prepareContentHistory(
         Object.assign(detail, counts);
         trace.at("history-identity", detail);
       }
-      const verify = preparedContentIdentityCheck(db, id => resources.verifyIdentity(id, history));
+      const diagnostics: HistoryProofDiagnostics | undefined = trace ? { detail } : undefined;
+      const verify = preparedContentIdentityCheck(
+        db,
+        id => resources.verifyIdentity(id, history),
+        diagnostics
+      );
       let issue = verify(current, documentId, checkpoint.hash);
       if (
         issue === "REPLICA_CONTENT_HISTORY_HASH_MISMATCH" ||
@@ -157,8 +165,11 @@ export async function prepareContentHistory(
           current,
           cachePrefix,
           checkActivation,
-          detail
+          detail,
+          diagnostics?.mismatch
         );
+        if (!recovered && diagnostics?.replayError && detail.multipleHeads)
+          trace?.at("history-merge-replay", detail, diagnostics.replayError);
         if (recovered) {
           trace?.at("history-recovery-verify", detail);
           checkActivation();

@@ -22,7 +22,7 @@ import {
 } from "../diagnostics";
 import { LocalRows } from "../local-rows";
 import { mainReplicaCodecs } from "./codecs";
-import { mergedHistoryProof } from "./content-history-proof";
+import { mergedHistoryProof, type HistoryProofDiagnostics } from "./content-history-proof";
 import { ReplicaIdentities } from "../reference-storage";
 
 export function contentIdentityCheck(db: Database.Database, profile?: ReplicationProfile) {
@@ -35,11 +35,21 @@ export function contentIdentityCheck(db: Database.Database, profile?: Replicatio
   return identityCheck(hasHistory ? db : undefined);
 }
 
-export function preparedContentIdentityCheck(db: Database.Database, verify: (id: string) => void) {
-  return identityCheck(db, verify);
+export type { HistoryProofDiagnostics };
+
+export function preparedContentIdentityCheck(
+  db: Database.Database,
+  verify: (id: string) => void,
+  diagnostics?: HistoryProofDiagnostics
+) {
+  return identityCheck(db, verify, diagnostics);
 }
 
-function identityCheck(db?: Database.Database, verify?: (id: string) => void) {
+function identityCheck(
+  db?: Database.Database,
+  verify?: (id: string) => void,
+  diagnostics?: HistoryProofDiagnostics
+) {
   const archivedState =
     db?.prepare(`SELECT v.id,json_extract(r.data,'$.stateHash')=? AS matched FROM content_history_versions v JOIN content_history_resources r ON r.version_id=v.id
     WHERE v.document_id=? ORDER BY matched DESC LIMIT 1`);
@@ -59,7 +69,7 @@ function identityCheck(db?: Database.Database, verify?: (id: string) => void) {
       | undefined;
     if (!proof) return "REPLICA_CONTENT_LEGACY_PROOF_MISSING";
     if (!proof.matched) {
-      const heads = db && mergedHistoryProof(db, expected, doc, hash);
+      const heads = db && mergedHistoryProof(db, expected, doc, hash, diagnostics);
       if (!heads) return "REPLICA_CONTENT_HISTORY_HASH_MISMATCH";
       for (const id of heads) verify?.(id);
       return;

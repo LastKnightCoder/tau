@@ -16,12 +16,20 @@ import { bytesHash } from "../objects";
 const maxBranches = 32;
 const maxBytes = 64 * 1024 * 1024;
 
+export interface HistoryProofDiagnostics {
+  detail: Record<string, number | boolean>;
+  replayError?: Error;
+  // 完整状态仅供本机只读试算，不进入反馈明细。
+  mismatch?: { state: Uint8Array; hash: string };
+}
+
 // 只在旧身份没有单一匹配清单时核验。取全部已封口分支，禁止挑选子集拼出目标。
 export function mergedHistoryProof(
   db: Database.Database,
   document: string,
   candidate: Y.Doc,
-  hash: string
+  hash: string,
+  diagnostics?: HistoryProofDiagnostics
 ): string[] | undefined {
   const heads = db
     .prepare(`SELECT v.id FROM content_history_versions v
@@ -33,6 +41,8 @@ export function mergedHistoryProof(
     ORDER BY v.id LIMIT ?`)
     .pluck()
     .all(document, document, maxBranches + 1) as string[];
+  const detail = diagnostics?.detail;
+  if (detail) detail.mergeHeads = heads.length;
   if (heads.length < 2 || heads.length > maxBranches) return;
   const read = db
     .prepare(`SELECT id,document_id,version_key,previous_id,target_id,checkpoint,
@@ -47,19 +57,26 @@ export function mergedHistoryProof(
     const row = read.get(id, document) as
       | (HistoryResourceVersion & { payload_codec: string })
       | undefined;
-    if (!row?.state || row.retired) return;
+    if (!row?.state || row.retired) {
+      if (detail) detail.mergeMissingVersion = true;
+      return;
+    }
     const state = decodeReplicaHistoryPayload(row.payload_codec, row.state);
     bytes += state.byteLength;
     if (++versions > 8192 || bytes > maxBytes)
       throw new Error("CONTENT_HISTORY_CAPACITY: 正文分支回放超过预算，原件保留");
     const metadata = JSON.parse(row.metadata);
-    if (metadata.kind === "edit" && metadata.sealed !== true) return;
+    if (metadata.kind === "edit" && metadata.sealed !== true) {
+      if (detail) detail.mergeUnsealed = true;
+      return;
+    }
     return { ...row, state };
   };
   const identity = readDocumentIdentity(candidate);
   const merged = new Y.Doc({ gc: false });
   try {
-    for (const id of heads) {
+    for (const [index, id] of heads.entries()) {
+      if (detail) detail.mergeBranch = index + 1;
       const head = load(id);
       if (!head) return;
       const chain = historyResourceChain(head, load);
@@ -71,10 +88,20 @@ export function mergedHistoryProof(
           current.baselineId !== identity.baselineId ||
           current.epoch !== identity.epoch ||
           current.version !== identity.version
-        )
+        ) {
+          if (detail) {
+            detail.mergeDocumentMatches = current.documentId === identity.documentId;
+            detail.mergeBaselineMatches = current.baselineId === identity.baselineId;
+            detail.mergeEpochMatches = current.epoch === identity.epoch;
+            detail.mergeVersionMatches = current.version === identity.version;
+          }
           return;
+        }
         const raw = manifest.get(id);
-        if (typeof raw !== "string") return;
+        if (typeof raw !== "string") {
+          if (detail) detail.mergeMissingManifest = true;
+          return;
+        }
         const expected = readHistoryResourceSet(JSON.parse(raw));
         const update = Y.encodeStateAsUpdate(branch);
         bytes += update.length;
@@ -86,28 +113,51 @@ export function mergedHistoryProof(
           stateHash: bytesHash(update),
         };
         actual.unresolved.sort();
-        if (canonicalJson(actual) !== canonicalJson(expected)) return;
+        if (canonicalJson(actual) !== canonicalJson(expected)) {
+          if (detail) {
+            detail.mergeManifestMatches = false;
+            detail.mergePayloadMatches = actual.payloadHash === expected.payloadHash;
+            detail.mergeStateMatches = actual.stateHash === expected.stateHash;
+          }
+          return;
+        }
         Y.applyUpdate(merged, update);
+        if (detail) detail.mergeVerified = index + 1;
       } finally {
         branch.destroy();
       }
     }
-    if (merged.store.pendingDs || merged.store.pendingStructs) return;
+    if (merged.store.pendingDs || merged.store.pendingStructs) {
+      if (detail) {
+        detail.mergePendingDeletes = !!merged.store.pendingDs;
+        detail.mergePendingStructs = !!merged.store.pendingStructs;
+      }
+      return;
+    }
     const reconstructed = Y.encodeStateAsUpdate(merged);
-    if (bytesHash(reconstructed) !== hash) return;
+    const digest = bytesHash(reconstructed);
+    if (detail) detail.mergeHashMatches = digest === hash;
+    if (digest !== hash) {
+      if (diagnostics) diagnostics.mismatch = { state: reconstructed, hash: digest };
+      return;
+    }
     const target = Y.encodeStateAsUpdate(candidate);
     if (
       target.length !== reconstructed.length ||
       target.some((byte, i) => byte !== reconstructed[i])
-    )
+    ) {
+      if (detail) detail.mergeBytesMatch = false;
       return;
+    }
     return heads;
   } catch (error) {
     if (
       error instanceof HistoryBaselineRequired ||
       (error instanceof Error && "historyMismatch" in error)
-    )
+    ) {
+      if (diagnostics) diagnostics.replayError = error;
       return;
+    }
     throw error;
   } finally {
     merged.destroy();

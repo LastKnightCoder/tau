@@ -181,7 +181,8 @@ export async function recoverResourceHistory(
   current: Y.Doc,
   prefix: ReturnType<typeof historyCachePrefix>,
   check: () => void,
-  detail: Detail
+  detail: Detail,
+  mergedMismatch?: ContentDocumentState
 ) {
   const trace = activationDiagnostics();
   trace?.at("history-recovery-source", detail);
@@ -196,14 +197,17 @@ export async function recoverResourceHistory(
   const stamp = recoveryStamp(db),
     cacheStamp = recoveryStamp(cache);
   const original = migrationSource(db, document, runtime.store, prefix.history, detail);
-  if (!original) return false;
-  trace?.at("history-recovery-compare", detail);
-  const { doc } = original;
-  try {
+  const assertCurrent = () => {
+    check();
+    if (session.info.source !== source || runtime.sessions.get(prefix.session) !== session)
+      throw new Error("历史恢复期间正文会话已变化，原输入保留");
+  };
+  const rebuild = async (doc: Y.Doc, hash: string | null) => {
+    trace?.at("history-recovery-compare", detail);
     const before = ContentDocumentStateTable.capture(doc);
     detail.historyBytes = before.state.length;
     detail.currentBytes = checkpoint.state.length;
-    detail.sourceVerified = before.hash === original.hash;
+    detail.sourceVerified = before.hash === hash;
     if (!detail.sourceVerified) return false;
     const identity = readDocumentIdentity(doc),
       target = readDocumentIdentity(current);
@@ -232,11 +236,6 @@ export async function recoverResourceHistory(
       current.getMap("node-tree:contracts").toJSON()
     );
     if (added.length !== 1 || !detail.titleMatches || !detail.contractsMatch) return false;
-    const assertCurrent = () => {
-      check();
-      if (session.info.source !== source || runtime.sessions.get(prefix.session) !== session)
-        throw new Error("历史恢复期间正文会话已变化，原输入保留");
-    };
     // 只借用迁移事务的客户端编号，所有写入、删除及资源身份均从原历史独立推导。
     let update: Uint8Array | null;
     trace?.at("history-recovery-resource", detail);
@@ -275,80 +274,103 @@ export async function recoverResourceHistory(
       detail.rebuiltMatches =
         rebuilt.hash === checkpoint.hash && Buffer.from(rebuilt.state).equals(checkpoint.state);
       if (!detail.rebuiltMatches) return false;
-      // 恢复只接续已经核验的主库前驱。通用编辑日志在头部不一致时会另建基线。
-      const operationId = randomUUID(),
-        key = "op:" + operationId;
-      const version: HistoryResourceVersion = {
-        id: JSON.stringify([document, key]),
-        document_id: document,
-        version_key: key,
-        previous_id: original.predecessor,
-        target_id: null,
-        checkpoint: 1,
-        retired: 0,
-        state: rebuilt.state,
-        metadata: JSON.stringify({
-          kind: "edit",
-          operationId,
-          actorId: "local",
-          actorName: "本机",
-          source: "资源迁移",
-          time: Date.now(),
-          sealed: true,
-        }),
-      };
-      trace?.at("history-recovery-manifest", detail);
-      const resources = new HistoryResourceSets(db);
-      const entries = original.baseline ? [original.baseline, version] : [version];
-      const prepared = entries.map(entry => ({
-        entry,
-        manifest: resources.recoveryManifest(entry, original.baseline),
-      }));
-      detail.manifestMatches = prepared.at(-1)?.manifest.stateHash === checkpoint.hash;
-      if (!detail.manifestMatches) return false;
-      trace?.at("history-recovery-commit", detail);
-      const install = db.transaction(() => {
-        assertCurrent();
-        const changed = (field: string) => {
-          detail.sourceChanged = true;
-          detail[field] = true;
-          return false;
-        };
-        if (recoveryStamp(db) !== stamp) return changed("databaseChanged");
-        if (recoveryStamp(cache) !== cacheStamp) return changed("cacheChanged");
-        if (!historyCheckpointCurrent(db, source.contentId, document, checkpoint.hash))
-          return changed("checkpointChanged");
-        if (historyCachePrefix(cache, prefix.session, prefix.history).stamp !== prefix.stamp)
-          return changed("cachePrefixChanged");
-        if (!Buffer.from(Y.encodeStateAsUpdate(session.doc)).equals(checkpoint.state))
-          return changed("sessionChanged");
-        for (const { entry, manifest } of prepared) {
-          for (const resource of manifest.resources)
-            if (!db.prepare("SELECT 1 FROM resource_blobs WHERE id=?").get(resource))
-              throw new Error("历史资源缺少清单，原件保留");
-          db.prepare(`INSERT INTO content_history_versions(id,document_id,sequence,version_key,previous_id,checkpoint,metadata,state)
-            SELECT ?,?,coalesce(max(sequence),-1)+1,?,?,1,?,? FROM content_history_versions WHERE document_id=?`).run(
-            entry.id,
-            document,
-            entry.version_key,
-            entry.previous_id,
-            entry.metadata,
-            entry.state,
-            document
-          );
-          db.prepare("INSERT INTO content_history_resources(version_id,data) VALUES(?,?)").run(
-            entry.id,
-            canonicalJson(manifest)
-          );
-        }
-        return true;
-      });
-      // 缓存只读锁定，不把恢复结果写回本机编辑日志。
-      return cache.transaction(() => install.immediate()).immediate();
+      return rebuilt;
     } finally {
       candidate.destroy();
     }
+  };
+  if (!original) {
+    // 多分支只试算资源替换能否解释差异，不能据此选择归档前驱。
+    if (trace && detail.multipleHeads && mergedMismatch) {
+      try {
+        const merged = ContentDocumentStateTable.restore(mergedMismatch);
+        try {
+          await rebuild(merged, mergedMismatch.hash);
+        } finally {
+          merged.destroy();
+        }
+      } catch (error) {
+        detail.mergeComparisonFailed = true;
+        trace.at("history-merge-compare", detail, error);
+      }
+      check();
+    }
+    return false;
+  }
+  try {
+    const rebuilt = await rebuild(original.doc, original.hash);
+    if (!rebuilt) return false;
+    // 恢复只接续已经核验的主库前驱。通用编辑日志在头部不一致时会另建基线。
+    const operationId = randomUUID(),
+      key = "op:" + operationId;
+    const version: HistoryResourceVersion = {
+      id: JSON.stringify([document, key]),
+      document_id: document,
+      version_key: key,
+      previous_id: original.predecessor,
+      target_id: null,
+      checkpoint: 1,
+      retired: 0,
+      state: rebuilt.state,
+      metadata: JSON.stringify({
+        kind: "edit",
+        operationId,
+        actorId: "local",
+        actorName: "本机",
+        source: "资源迁移",
+        time: Date.now(),
+        sealed: true,
+      }),
+    };
+    trace?.at("history-recovery-manifest", detail);
+    const resources = new HistoryResourceSets(db);
+    const entries = original.baseline ? [original.baseline, version] : [version];
+    const prepared = entries.map(entry => ({
+      entry,
+      manifest: resources.recoveryManifest(entry, original.baseline),
+    }));
+    detail.manifestMatches = prepared.at(-1)?.manifest.stateHash === checkpoint.hash;
+    if (!detail.manifestMatches) return false;
+    trace?.at("history-recovery-commit", detail);
+    const install = db.transaction(() => {
+      assertCurrent();
+      const changed = (field: string) => {
+        detail.sourceChanged = true;
+        detail[field] = true;
+        return false;
+      };
+      if (recoveryStamp(db) !== stamp) return changed("databaseChanged");
+      if (recoveryStamp(cache) !== cacheStamp) return changed("cacheChanged");
+      if (!historyCheckpointCurrent(db, source.contentId, document, checkpoint.hash))
+        return changed("checkpointChanged");
+      if (historyCachePrefix(cache, prefix.session, prefix.history).stamp !== prefix.stamp)
+        return changed("cachePrefixChanged");
+      if (!Buffer.from(Y.encodeStateAsUpdate(session.doc)).equals(checkpoint.state))
+        return changed("sessionChanged");
+      for (const { entry, manifest } of prepared) {
+        for (const resource of manifest.resources)
+          if (!db.prepare("SELECT 1 FROM resource_blobs WHERE id=?").get(resource))
+            throw new Error("历史资源缺少清单，原件保留");
+        db.prepare(`INSERT INTO content_history_versions(id,document_id,sequence,version_key,previous_id,checkpoint,metadata,state)
+            SELECT ?,?,coalesce(max(sequence),-1)+1,?,?,1,?,? FROM content_history_versions WHERE document_id=?`).run(
+          entry.id,
+          document,
+          entry.version_key,
+          entry.previous_id,
+          entry.metadata,
+          entry.state,
+          document
+        );
+        db.prepare("INSERT INTO content_history_resources(version_id,data) VALUES(?,?)").run(
+          entry.id,
+          canonicalJson(manifest)
+        );
+      }
+      return true;
+    });
+    // 缓存只读锁定，不把恢复结果写回本机编辑日志。
+    return cache.transaction(() => install.immediate()).immediate();
   } finally {
-    doc.destroy();
+    original.doc.destroy();
   }
 }
