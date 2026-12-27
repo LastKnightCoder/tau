@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { isDeepStrictEqual } from "node:util";
 import type { WalkReason, WalkRef } from "@/types/random-walk";
 
 export interface StoredWalkEntry {
@@ -32,7 +33,10 @@ export function storedWalkEntry(value: unknown): StoredWalkEntry {
 }
 
 export function parseStoredWalkEntries(raw: string): StoredWalkEntry[] {
-  const items: unknown = JSON.parse(raw);
+  return storedWalkEntries(JSON.parse(raw));
+}
+
+function storedWalkEntries(items: unknown): StoredWalkEntry[] {
   if (!Array.isArray(items)) throw new Error("漫步牌堆不是数组");
   return items.map(storedWalkEntry);
 }
@@ -46,7 +50,9 @@ export function upgradeWalkDecks(db: Database.Database): void {
   }[];
   const write = db.prepare("UPDATE walk_daily_decks SET items=? WHERE date=?");
   for (const row of rows) {
-    const next = JSON.stringify(parseStoredWalkEntries(row.items));
-    if (next !== row.items) write.run(next, row.date);
+    const items: unknown = JSON.parse(row.items);
+    const next = storedWalkEntries(items);
+    // 键顺序和空白也属于复制核验的原字节，合规牌堆无需重写。
+    if (!isDeepStrictEqual(next, items)) write.run(JSON.stringify(next), row.date);
   }
 }
