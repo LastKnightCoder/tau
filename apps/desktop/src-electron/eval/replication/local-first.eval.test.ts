@@ -460,6 +460,71 @@ it.for(["仅回执", "外部提交", "触发器副作用"])(
   }
 );
 
+it.for([false, true])(
+  "上次增量提交后直接退出，重开抢先编辑仍校验写前页并保留两次修改（外部改写 %s）",
+  { timeout: 30000 },
+  async (tamper, { onTestFinished }) => {
+    const workers = await upgradeWorkers(onTestFinished);
+    const file = join(workers.directory, "early.db");
+    writeFileSync(file, await projectImage(4));
+    const connect = receiptConnection(file, workers, () => ({
+      onReconcileNeeded: () => undefined,
+    }));
+    const first = await connect();
+    try {
+      await first.store.prepareOpening(yieldTask);
+      await first.store.saveVerifiedImage();
+      first.store.write(db => db.exec("UPDATE project SET title='before' WHERE id=1"));
+    } finally {
+      await first.close(false);
+    }
+    if (tamper) {
+      const other = new Database(file);
+      other.exec("UPDATE project SET title='outside' WHERE id=1");
+      other.close();
+    }
+    const next = await connect();
+    const { store } = next;
+    try {
+      const { policies } = auditMainReplicationCatalog(readReplicationCatalog(store.driver.db));
+      const queue = workers.desktopLocalCapture(
+        store,
+        "generation",
+        policies,
+        next.activation.signal
+      );
+      const db = managedReplicaDatabase(store);
+      const sequence = BigInt(store.localSequence());
+      db.exec("UPDATE project SET title='after' WHERE id=1");
+      if (tamper) {
+        await expect(store.reconcileRemote()).rejects.toThrow(/REPLICA_UNTRACKED_WRITE/);
+        expect(queue.pending()).toBe(true);
+      } else {
+        await store.reconcileRemote();
+        expect(queue.pending()).toBe(false);
+        expect(BigInt(store.localSequence())).toBe(sequence + 1n);
+        expect(
+          store.diagnostics
+            .snapshot()
+            .recent.some(e => e.step === "fact-audit" || e.step === "plan-snapshot")
+        ).toBe(false);
+      }
+      expect(db.prepare("SELECT title FROM project WHERE id=1").pluck().get()).toBe("after");
+    } finally {
+      next.activation.abort();
+      await next.close(false);
+    }
+    if (!tamper) {
+      const replay = await open(new Database(file), { initialization: "resume" });
+      try {
+        replay.assertOriginalReplay();
+      } finally {
+        replay.close();
+      }
+    }
+  }
+);
+
 it("首次核验前修改同一行仍能识别上次退出后的外部改写，本机编辑保留且不误发", async ({
   onTestFinished,
 }) => {

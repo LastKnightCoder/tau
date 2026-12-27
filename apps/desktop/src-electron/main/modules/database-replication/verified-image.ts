@@ -323,6 +323,14 @@ export function prepareReplicaImage(
       .update(JSON.stringify([PAGED_VERSION, scope, zone, schema, pageSize]))
       .update(index)
       .digest("hex");
+  function resumeCommits(actual: Uint8Array, candidates: readonly ImageReceipt[]) {
+    const restored = rewindPages(db, file, actual);
+    if (!restored) return;
+    const base = candidates.find(
+      c => c.paged && c.digest === restored.base && c.digest === seal(root(restored.previous), c)
+    );
+    if (base) return { day: base.day, commits: restored.commits };
+  }
   let anchor: string | undefined;
   function save(value: ImageReceipt, digest: string) {
     const next: ImageReceipt = { ...value, legacy: false, paged: !!hashes };
@@ -339,9 +347,8 @@ export function prepareReplicaImage(
     matchesOpening(changes: OpeningPages) {
       if (
         operation !== "read" ||
-        !previous?.paged ||
         previousScope !== scope ||
-        previous.day !== context ||
+        legacy ||
         !hashes ||
         !matchesImageFile(db, identity) ||
         schema !== temporarySchema(db) ||
@@ -349,7 +356,20 @@ export function prepareReplicaImage(
       )
         return false;
       const before = changes.rewind(hashes, pageSize);
-      return !!before && previous.digest === seal(root(before), previous);
+      if (!before) return false;
+      // 先撤回开库后的受管小笔写入，再验证上次退出前已提交的页变化。
+      const digest = root(before);
+      const matches = (receipt: ImageReceipt) =>
+        receipt.paged && receipt.day === context && receipt.digest === seal(digest, receipt);
+      if (previous && matches(previous)) return true;
+      const candidates = previous ? [previous] : [];
+      for (const suffix of backups) {
+        const candidate = readReceipt(file + suffix);
+        if (!candidate?.paged) continue;
+        if (matches(candidate)) return true;
+        candidates.push(candidate);
+      }
+      return resumeCommits(before, candidates)?.day === context;
     },
     track(memoryOnly = false): ImageContinuation | undefined {
       if (
@@ -422,19 +442,11 @@ export function prepareReplicaImage(
             candidates.push(candidate);
           }
           if (!accepted && hashes) {
-            const restored = rewindPages(db, file, hashes);
+            const restored = resumeCommits(hashes, candidates);
             if (restored) {
-              const base = candidates.find(
-                c =>
-                  c.paged &&
-                  c.digest === restored.base &&
-                  c.digest === seal(root(restored.previous), c)
-              );
-              if (base) {
-                // 上一代的引用索引和迟到事件提示可能已失效，只接续核验结果与派生日期。
-                accepted = { day: base.day, digest: "" };
-                if (evidence) evidence.resumedCommits = restored.commits;
-              }
+              // 上一代的引用索引和迟到事件提示可能已失效，只接续核验结果与派生日期。
+              accepted = { day: restored.day, digest: "" };
+              if (evidence) evidence.resumedCommits = restored.commits;
             }
           }
         }
