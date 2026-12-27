@@ -26,6 +26,7 @@ import VideoElementComponent from "../components/VideoElement";
 
 export class VideoPlugin extends CommonPlugin implements IBoardPlugin {
   name = "video";
+  protected override lockAspectRatio = true;
 
   constructor(private readonly media: MediaCapabilities = browserMediaInfo) {
     super();

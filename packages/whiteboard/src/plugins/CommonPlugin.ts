@@ -73,6 +73,7 @@ export type CommonElement = BoardElement & {
 };
 
 interface ResizeConstraints {
+  aspectRatio?: number;
   minWidth?: number;
   maxWidth?: number;
   height?: number;
@@ -80,6 +81,7 @@ interface ResizeConstraints {
 
 export abstract class CommonPlugin implements IBoardPlugin {
   abstract name: string;
+  protected lockAspectRatio = false;
 
   originResizeElement: CommonElement | null = null;
 
@@ -298,7 +300,19 @@ export abstract class CommonPlugin implements IBoardPlugin {
     const center = boxCenter(origin);
     const start = rotatePoint(startPoint, center, -degrees);
     const end = rotatePoint(endPoint, center, -degrees);
-    const box = getResizedBBox(origin, position, start, end, isPreserveRatio);
+    const ratio = constraints?.aspectRatio;
+    const box = getResizedBBox(origin, position, start, end, !ratio && isPreserveRatio);
+    if (ratio) {
+      if (position === HandlerPosition.Top || position === HandlerPosition.Bottom) {
+        box.height = Math.max(1, box.height);
+      } else if (position === HandlerPosition.Left || position === HandlerPosition.Right) {
+        box.height = Math.max(1, box.width) / ratio;
+      } else {
+        // 将拖动后的对角线投影到固定比例方向，横拖和竖拖都能缩放。
+        box.height = Math.max(1, (box.width * ratio + box.height) / (ratio * ratio + 1));
+      }
+      box.width = box.height * ratio;
+    }
     box.width = Math.max(
       constraints?.minWidth ?? 0,
       Math.min(constraints?.maxWidth ?? Infinity, box.width)
@@ -361,7 +375,18 @@ export abstract class CommonPlugin implements IBoardPlugin {
     isPreserveRatio = false,
     isAdsorb = false
   ): void | CommonElement {
-    const newBBox = this.resizedBox(position, startPoint, endPoint, isPreserveRatio);
+    const origin = this.originResizeElement;
+    if (!origin) return;
+    let constraints: ResizeConstraints | undefined;
+    if (this.lockAspectRatio) {
+      const { naturalWidth, naturalHeight, width, height } = origin;
+      const ratio =
+        naturalWidth > 0 && naturalHeight > 0 ? naturalWidth / naturalHeight : width / height;
+      if (!Number.isFinite(ratio) || ratio <= 0) return;
+      constraints = { aspectRatio: ratio };
+      isPreserveRatio = true;
+    }
+    const newBBox = this.resizedBox(position, startPoint, endPoint, isPreserveRatio, constraints);
     if (!newBBox) return;
     // 吸附参考线按轴对齐计算，旋转时不适用
     return this.applyResizedBBox(
@@ -397,6 +422,14 @@ export abstract class CommonPlugin implements IBoardPlugin {
       enabled: isAdsorb,
       preserveRatio: isPreserveRatio,
     });
+
+    // 边中点吸附后，另一轴仍以对侧手柄为中心。
+    if (this.lockAspectRatio) {
+      if (position === HandlerPosition.Top || position === HandlerPosition.Bottom)
+        updateElement.x += (newBBox.width - updateElement.width) / 2;
+      if (position === HandlerPosition.Left || position === HandlerPosition.Right)
+        updateElement.y += (newBBox.height - updateElement.height) / 2;
+    }
 
     // 注意：容器类元素（Frame/Column 等）常带有 children。
     // 这里仅通过 set_node patch 更新 bbox 字段，避免把 children 一起写入操作历史。

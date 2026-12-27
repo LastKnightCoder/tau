@@ -109,6 +109,7 @@ const imageElementToPngBlob = async (imageElement: ImageElement): Promise<Blob> 
 
 export class ImagePlugin extends CommonPlugin implements IBoardPlugin {
   name = "image";
+  protected override lockAspectRatio = true;
   private previewStartPoint: { x: number; y: number } | null = null;
   private previewCandidateImage: ImageElement | null = null;
   private previewMoved = false;

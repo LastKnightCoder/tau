@@ -1,6 +1,8 @@
 import { afterEach, expect, it } from "vitest";
 import Board from "../Board";
 import { CommonPlugin, type CommonElement } from "../plugins/CommonPlugin";
+import { ImagePlugin } from "../plugins/ImagePlugin";
+import { VideoPlugin } from "../plugins/VideoPlugin";
 import { FramePlugin } from "../plugins/FramePlugin";
 import { ColumnPlugin } from "../plugins/ColumnPlugin";
 import { EHandlerPosition } from "../types/resize";
@@ -56,6 +58,57 @@ const make = (children: BoardElement[] = [box()]) => {
   boards.push(board);
   return board;
 };
+
+class Image extends ImagePlugin {
+  start = this.onResizeStart;
+  resize = this.onResize;
+}
+class Video extends VideoPlugin {
+  start = this.onResizeStart;
+  resize = this.onResize;
+}
+
+it.each([new Image(), new Video()])(
+  "$name 拖动边缘时按原始画面比例修正旧框，吸附保持对侧中点",
+  plugin => {
+    const initial = {
+      ...box(),
+      type: plugin.name,
+      src: "",
+      naturalWidth: 1600,
+      naturalHeight: 900,
+    };
+    const board = make([initial]);
+    board.addPlugin(plugin);
+    board.snap.setGridSize(10);
+    plugin.start(initial);
+    plugin.resize(
+      board,
+      initial,
+      EHandlerPosition.Top,
+      { x: 50, y: 0 },
+      { x: 50, y: -13 },
+      false,
+      true
+    );
+    expect(board.children[0]).toMatchObject({ x: -30, y: -10, width: 160, height: 90 });
+  }
+);
+
+it("缺少原始尺寸的旋转图片竖拖角点时沿用起始比例，固定对角", () => {
+  const plugin = new Image();
+  const initial = { ...box(), type: plugin.name, src: "", rotation: 90 };
+  const board = make([initial]);
+  board.addPlugin(plugin);
+  plugin.start(initial);
+  plugin.resize(board, initial, EHandlerPosition.BottomRight, { x: 10, y: 90 }, { x: -30, y: 90 });
+  const next = board.children[0] as CommonElement;
+  expect(next.height).toBeGreaterThan(80);
+  expect(next.width / next.height).toBeCloseTo(1.25);
+  const fixed = rotatePoint(next, boxCenter(next), 90);
+  expect(fixed.x).toBeCloseTo(90);
+  expect(fixed.y).toBeCloseTo(-10);
+});
 
 it.each([0, 12])("等比缩放插件元素的上角和越过对角时，原固定角点保持不动（%d°）", rotation => {
   const initial = { ...box(), height: 40, rotation };
