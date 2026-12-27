@@ -9,6 +9,7 @@ import {
   Database,
   Folder,
   Globe,
+  HardDrive,
   Highlighter,
   Image as ImageIcon,
   Languages,
@@ -75,6 +76,14 @@ export function IconFolder() {
   return (
     <IconTile className="bg-tag-4-soft text-tag-4">
       <Folder size={17} strokeWidth={1.9} aria-hidden="true" />
+    </IconTile>
+  );
+}
+
+export function IconHardDrive() {
+  return (
+    <IconTile className="bg-tag-3-soft text-tag-3">
+      <HardDrive size={17} strokeWidth={1.9} aria-hidden="true" />
     </IconTile>
   );
 }
