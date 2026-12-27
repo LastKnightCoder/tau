@@ -205,6 +205,11 @@ export class ReplicaProviderSession implements ReplicaObjectProvider {
   async prepareArchiveActor(actor: string) {
     await this.request(async provider => provider.prepareArchiveActor?.(actor));
   }
+  get checkRound(): ReplicaObjectProvider["checkRound"] {
+    return this.provider?.checkRound
+      ? input => this.request(async provider => provider.checkRound?.(input))
+      : undefined;
+  }
   get enrollArchive(): ReplicaObjectProvider["enrollArchive"] {
     return this.provider?.enrollArchive
       ? input =>

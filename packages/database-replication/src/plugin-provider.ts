@@ -1,4 +1,5 @@
 import { replicaDeviceRetired, replicaDeviceUnregistered } from "./progress";
+import { readReplicaArchiveState } from "./archive-coordinator";
 import { canonicalJson } from "@tau/db-schema/replication";
 import { createHash } from "./crypto";
 import type { ReplicaIndex, ReplicaIndexCursor } from "./transfer-receipt";
@@ -34,6 +35,7 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
   readonly #pluginId?: string;
   guardArchiveJoin?: ReplicaObjectProvider["guardArchiveJoin"];
   prepareArchiveActor?: ReplicaObjectProvider["prepareArchiveActor"];
+  checkRound?: ReplicaObjectProvider["checkRound"];
   enrollArchive?: ReplicaObjectProvider["enrollArchive"];
   archive?: ReplicaObjectProvider["archive"];
   acknowledgeArchive?: ReplicaObjectProvider["acknowledgeArchive"];
@@ -107,13 +109,11 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
         this.changes = (prefix, cursor) => this.changedObjects(prefix, cursor);
         const identity = this.targetIdentity;
         if (identity) {
-          const binding = (scope: string) =>
-            createHash("sha256").update(identity).update(scope).digest("hex");
           this.index = (scope, receipt, prefixes, archivedDeletes) =>
-            this.readIndex(binding(scope), receipt, prefixes, archivedDeletes);
+            this.readIndex(this.indexBinding(scope), receipt, prefixes, archivedDeletes);
           if (this.deleteObjects)
             this.pruneCursor = async (scope, receipt, names) => {
-              if (receipt.binding !== binding(scope)) return;
+              if (receipt.binding !== this.indexBinding(scope)) return;
               return this.matchPrune(receipt.cursor, names);
             };
         }
@@ -132,6 +132,10 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
           );
         };
     }
+  }
+  private indexBinding(scope: string) {
+    if (!this.targetIdentity) throw new Error("REPLICA_SCOPE_INVALID");
+    return createHash("sha256").update(this.targetIdentity).update(scope).digest("hex");
   }
   private async bindDevice(actor: string) {
     if (this.#actor === actor) return;
@@ -157,7 +161,28 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
       return this.request("archive", [input]);
     };
   }
-  private automaticArchive(target: unknown, deviceScope: unknown) {
+  private async deviceStatus(input: object) {
+    const state = await this.request("archive", [input]).catch(error => {
+      if (String(error).includes("REPLICA_ARCHIVE_DEVICE_UNREGISTERED"))
+        throw new Error(replicaDeviceUnregistered);
+      throw error;
+    });
+    if (!state || typeof state !== "object" || Array.isArray(state))
+      throw new Error("REPLICA_ARCHIVE_INVALID");
+    if (Reflect.get(state, "unsupported") === true && Object.keys(state).length === 1) return state;
+    const active = Reflect.get(state, "active");
+    const retired = Reflect.get(state, "retired");
+    if (
+      typeof active !== "boolean" ||
+      (retired !== undefined && typeof retired !== "boolean") ||
+      (retired && !active) ||
+      Reflect.has(state, "unsupported")
+    )
+      throw new Error("REPLICA_ARCHIVE_INVALID");
+    if (retired) throw new Error(replicaDeviceRetired);
+    return state;
+  }
+  private automaticArchive(target: unknown, deviceScope: unknown, roundCheck: boolean) {
     if (!this.#automatic || typeof target !== "string" || !/^[a-f0-9]{64}$/.test(target))
       throw new Error("REPLICA_ARCHIVE_INVALID");
     if (!this.#pluginId || typeof deviceScope !== "string" || !deviceScope)
@@ -181,19 +206,47 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
         if (this.archive) throw error;
         return;
       }
-      const state = await this.request("archive", [
-        { command: "status", root: this.root, target, actor },
-      ]).catch(error => {
-        if (String(error).includes("REPLICA_ARCHIVE_DEVICE_UNREGISTERED"))
-          throw new Error(replicaDeviceUnregistered);
-        throw error;
-      });
-      if (!state || typeof state !== "object" || typeof Reflect.get(state, "active") !== "boolean")
+      const state = await this.deviceStatus({ command: "status", root: this.root, target, actor });
+      if (typeof Reflect.get(state, "active") !== "boolean")
         throw new Error("REPLICA_ARCHIVE_INVALID");
-      if (Reflect.get(state, "retired") === true) throw new Error(replicaDeviceRetired);
       if (Reflect.get(state, "active")) this.enableArchive();
       else if (this.archive) throw new Error("REPLICA_ARCHIVE_INVALID");
     };
+    if (roundCheck && this.index && this.watch)
+      this.checkRound = async ({ actor, scope, indexScope, receipt }) => {
+        if (
+          !this.archive ||
+          actor !== this.#actor ||
+          receipt.binding !== this.indexBinding(indexScope)
+        )
+          return;
+        if (libraryObjectRoot(scope.source, scope.epoch) !== this.root)
+          throw new Error("REPLICA_SCOPE_INVALID");
+        const result = await this.deviceStatus({
+          command: "check",
+          actor,
+          target,
+          scope,
+          cursor: receipt.cursor,
+        });
+        if (Reflect.get(result, "unsupported") === true) {
+          this.checkRound = undefined;
+          return;
+        }
+        if (Reflect.get(result, "active") !== true) throw new Error("REPLICA_ARCHIVE_INVALID");
+        const head = readReplicaArchiveState(Reflect.get(result, "head"), scope);
+        if (head.target !== target || !head.members.includes(actor))
+          throw new Error("REPLICA_ARCHIVE_INVALID");
+        const batch = this.parseChangeBatch(Reflect.get(result, "batch"));
+        if (
+          batch.resetRequired ||
+          batch.hasMore ||
+          batch.entries.some(entry => entry.type === "delete")
+        )
+          return;
+        const index = await this.readIndex(receipt.binding, receipt, undefined, undefined, batch);
+        return { head, cursor: index.cursor, names: index.names };
+      };
     this.enrollArchive = async input => {
       if (libraryObjectRoot(input.scope.source, input.scope.epoch) !== this.root)
         throw new Error("REPLICA_SCOPE_INVALID");
@@ -220,12 +273,21 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
     if (!this.#supportsArchive || this.archive) return this;
     try {
       const reply = await this.request("archive", [
-        { command: "capability", root: this.root, ...(this.#automatic ? { auto: 1 } : {}) },
+        {
+          command: "capability",
+          root: this.root,
+          ...(this.#automatic ? { auto: 1 } : {}),
+          ...(this.#automatic && this.watch && this.index ? { roundCheck: 1 } : {}),
+        },
       ]);
       if (!reply || typeof reply !== "object") throw new Error("REPLICA_ARCHIVE_INVALID");
       const supported = Reflect.get(reply, "archive");
       if (Reflect.get(reply, "automatic") === true)
-        this.automaticArchive(Reflect.get(reply, "target"), Reflect.get(reply, "deviceScope"));
+        this.automaticArchive(
+          Reflect.get(reply, "target"),
+          Reflect.get(reply, "deviceScope"),
+          Reflect.get(reply, "roundCheck") === 1
+        );
       else if (supported === 0 && this.#automatic) {
         // 服务可以在客户端保持打开时升级，旧服务无需每轮探测。
         const retryAt = Date.now() + 5 * 60_000;
@@ -381,6 +443,9 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
   }
   private async changeBatch(cursor?: string) {
     const raw = await this.request("listChanges", [cursor]);
+    return this.parseChangeBatch(raw);
+  }
+  private parseChangeBatch(raw: unknown) {
     if (!raw || typeof raw !== "object") throw new Error("REPLICA_REPLY_INVALID: 同步变更回执无效");
     const changes: unknown = Reflect.get(raw, "changes"),
       next: unknown = Reflect.get(raw, "cursor");
@@ -439,7 +504,8 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
     binding: string,
     receipt?: ReplicaIndexCursor,
     prefixes?: readonly string[],
-    archivedDeletes?: (names: readonly string[]) => Promise<boolean>
+    archivedDeletes?: (names: readonly string[]) => Promise<boolean>,
+    firstPage?: ReturnType<PluginReplicaProvider["parseChangeBatch"]>
   ): Promise<ReplicaIndex> {
     const started = Date.now();
     let pages = 0;
@@ -450,7 +516,7 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
       const names = new Set<string>();
       const deleted = new Set<string>();
       for (;;) {
-        const page = await this.changeBatch(cursor);
+        const page = !pages && firstPage ? firstPage : await this.changeBatch(cursor);
         pages++;
         if (page.resetRequired) {
           rebuild = "expired";

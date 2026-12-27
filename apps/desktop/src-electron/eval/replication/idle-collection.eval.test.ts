@@ -309,3 +309,64 @@ it.each(["切换目标", "收到推送", "断开重连"])(
     expect(store.transferReceipt()?.cursor).not.toBe("stale");
   }
 );
+
+it.each(["切换目标", "收到推送", "断开重连"])(
+  "合并检查期间%s，迟到的空页不能越过新清理任务",
+  async change => {
+    const { store, sync, provider, requests, wake, reconnect, publishProbe, resources } =
+      await collectionSync();
+    const release = Promise.withResolvers<void>();
+    provider.archive = async () => undefined;
+    provider.prepareArchiveActor = async () => undefined;
+    provider.checkRound = async ({ scope, actor }) => {
+      requests.push("check");
+      await release.promise;
+      return {
+        cursor: "stale",
+        head: {
+          ...scope,
+          members: [actor],
+          target: "1".repeat(64),
+          parent: scope.checkpoint,
+          revision: 1,
+          since: 1,
+          covered: {},
+        },
+      };
+    };
+    requests.length = 0;
+    vi.setSystemTime(Date.now() + 60_000);
+    const result = sync.foreground();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toEqual(["check"]);
+    const delayed = await publishProbe();
+    if (change === "切换目标") Object.assign(provider, { targetIdentity: "changed" });
+    else if (change === "收到推送") wake();
+    else reconnect();
+    release.resolve();
+    await result;
+    expect(resources.status.find(item => item.id === delayed)?.phase).toBe("aborted");
+    expect(store.transferReceipt()?.cursor).not.toBe("stale");
+  }
+);
+
+it("合并检查无法确认设备身份时保留本机编辑并停止收发", async () => {
+  const { store, sync, provider, requests } = await collectionSync();
+  provider.archive = async () => undefined;
+  provider.prepareArchiveActor = async () => undefined;
+  provider.checkRound = async () => {
+    throw new Error("REPLICA_ARCHIVE_DEVICE_UNREGISTERED");
+  };
+  const before = store.transferReceipt();
+  requests.length = 0;
+  vi.setSystemTime(Date.now() + 60_000);
+  await expect(sync.foreground()).rejects.toThrow("REPLICA_ARCHIVE_DEVICE_UNREGISTERED");
+  expect(requests).toEqual([]);
+  expect(sync.status.phase).toBe("error");
+  expect(sync.status.retryAt).toBeUndefined();
+  expect(store.transferReceipt()).toEqual(before);
+  store.write(db => db.exec("INSERT INTO notes(title,body)VALUES('draft','local')"));
+  expect(store.driver.db.prepare("SELECT body FROM notes WHERE title='draft'").pluck().get()).toBe(
+    "local"
+  );
+});

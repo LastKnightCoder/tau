@@ -351,6 +351,7 @@ export async function startArchiveProvider(
     dropped: false,
     probedWithDevice: false,
     commands: [] as string[],
+    observe: undefined as ((operation: string) => void) | undefined,
     repairRequested: false,
     holdEnrollment: undefined as Promise<void> | undefined,
     writes: 0,
@@ -361,6 +362,7 @@ export async function startArchiveProvider(
       endpoint.pathname === "/v1/archive" && typeof init?.body === "string"
         ? JSON.parse(init.body)
         : undefined;
+    network.observe?.(control?.command ?? endpoint.pathname);
     if (control) {
       network.commands.push(control.command);
       if (control.command === "enroll" && network.holdEnrollment) {

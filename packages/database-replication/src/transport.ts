@@ -1,6 +1,7 @@
 import {
   readReplicaArchive,
   readReplicaArchiveState,
+  replicaArchiveDue,
   runReplicaArchive,
   replicaArchiveScope,
   type ReplicaArchiveCommand,
@@ -192,6 +193,13 @@ export interface ReplicaArchiveEnrollment {
 export interface ReplicaObjectProvider {
   guardArchiveJoin?(): Promise<void>;
   prepareArchiveActor?(actor: string): Promise<void>;
+  /** 同一时点核验设备、完整增量页和正式归档。无结论时按普通目录流程重查。 */
+  checkRound?(input: {
+    actor: string;
+    scope: ReplicaArchiveScope;
+    indexScope: string;
+    receipt: ReplicaIndexCursor;
+  }): Promise<{ head: ReplicaArchiveState; cursor: string; names?: readonly string[] } | undefined>;
   enrollArchive?(
     input: ReplicaArchiveEnrollment
   ): Promise<{ active: boolean; repair?: true; rollup?: string }>;
@@ -456,6 +464,11 @@ const pendingCapture = (error: unknown) =>
     error instanceof Error ? error.message : String(error)
   );
 
+interface CheckedRound {
+  readonly index: ReplicaIndex;
+  readonly head: ReplicaArchiveState;
+  current(): boolean;
+}
 interface RoundIndex extends ReplicaIndex {
   /** 已核验基线之后的变化。仍按完整目录收发，不能凭目录进度确认检查点。 */
   readonly changes?: readonly string[];
@@ -579,6 +592,7 @@ export class AutomaticReplicaSync {
   #pushTimer: ReturnType<typeof setTimeout> | undefined;
   #pushAvailable = false;
   #watchGeneration = 0;
+  #connectionRevision = 0;
   #watchState: ReplicaWatchState = "unsupported";
   #lastSyncedAt: number | undefined;
   #lastCheckedAt: number | undefined;
@@ -1228,10 +1242,12 @@ export class AutomaticReplicaSync {
     collect,
     enroll,
     maintain,
+    checked,
   }: {
     collect: boolean;
     enroll: boolean;
     maintain: boolean;
+    checked?: CheckedRound;
   }): void {
     if (this.#idleMaintenance || this.#enrolling) return;
     const archive = this.provider.archive && this.archive;
@@ -1257,6 +1273,27 @@ export class AutomaticReplicaSync {
         peer.watermark.checkpoint !== scope.checkpoint
       )
         return;
+      // 本轮空页只用来识别无需维护的情况。安装、回收和领取任务仍走独立核验。
+      if (checked?.current() && !checked.head.task) {
+        const state = checked.head;
+        const installed = await this.endpoint.archiveStart?.();
+        context.check();
+        if (
+          checked.current() &&
+          canonicalJson(replicaArchiveScope(state)) === canonicalJson(replicaArchiveScope(scope)) &&
+          ((!state.committed && !installed) ||
+            (installed?.root === state.parent && installed.cleaned && state.reclaimed === true))
+        ) {
+          if (state.blocked || replicaVectorCovers(state.covered, peer.watermark.applied)) return;
+          const inspection = await archive.inspect(structuredClone(state), context);
+          context.check();
+          if (
+            !inspection ||
+            !replicaArchiveDue(state, inspection.candidate, () => inspection.bytes)
+          )
+            return;
+        }
+      }
       let cleanup: ReplicaArchiveState | undefined;
       const resume = async () => {
         if (!archive.resume) return false;
@@ -1498,13 +1535,14 @@ export class AutomaticReplicaSync {
           this.diagnostics.emit("transport", "summary", { step: "maintenance", durationMs });
       });
   }
-  private async prepareArchiveActor() {
+  private async verifyArchiveActor<T>(operation: () => Promise<T>) {
     const { check } = this.maintenanceContext();
     check();
     const active = !!this.provider.archive;
     const target = this.provider.targetIdentity;
+    let result: T;
     try {
-      await this.provider.prepareArchiveActor?.(this.endpoint.configuration.actor);
+      result = await operation();
     } catch (error) {
       check();
       if (String(error).includes("REPLICA_DEVICE_RETIRED") && this.#peers) {
@@ -1516,6 +1554,12 @@ export class AutomaticReplicaSync {
     }
     check();
     if (!active && this.provider.archive) this.resetBinding();
+    return result;
+  }
+  private async prepareArchiveActor() {
+    await this.verifyArchiveActor(async () =>
+      this.provider.prepareArchiveActor?.(this.endpoint.configuration.actor)
+    );
   }
   private async verifyDeviceForMaintenance<T>(operation: () => Promise<T>): Promise<T> {
     try {
@@ -1726,6 +1770,7 @@ export class AutomaticReplicaSync {
           const previous = this.#watchState;
           this.#watchState = state;
           if (state !== previous) {
+            this.#connectionRevision++;
             this.diagnostics.emit("lifecycle", "state", { watchState: state });
             this.statusChanged(this.#status);
           }
@@ -2616,13 +2661,12 @@ export class AutomaticReplicaSync {
     this.#earlyIndex = { trigger, receipt, target, wake, started, task };
     await task;
   }
-  private async prepareRoundIndex() {
+  private async prepareRoundIndex(): Promise<CheckedRound | undefined> {
     const receipt = this.#receipt;
     const target = this.provider.targetIdentity;
     const trigger = this.#activeTrigger;
     if (
       !receipt ||
-      receipt.archive ||
       !target ||
       !this.provider.archive ||
       !this.provider.prepareArchiveActor ||
@@ -2636,9 +2680,57 @@ export class AutomaticReplicaSync {
       this.#pendingPrune ||
       this.#idleCollection?.binding !== receipt.binding ||
       this.#idleCollection.cursor !== receipt.cursor
-    )
-      return this.prepareArchiveActor();
+    ) {
+      await this.prepareArchiveActor();
+      return;
+    }
 
+    const combined = this.provider.checkRound;
+    if (combined) {
+      const wake = this.#remoteWake,
+        local = this.#localWake,
+        round = this.#round;
+      const connection = this.#connectionRevision,
+        watch = this.#watchGeneration;
+      const current = () =>
+        this.#running &&
+        this.#round === round &&
+        this.#watchGeneration === watch &&
+        this.#connectionRevision === connection &&
+        this.#remoteWake === wake &&
+        this.#localWake === local &&
+        this.#backgroundUntil === undefined &&
+        this.provider.targetIdentity === target &&
+        this.provider.isCurrent?.() !== false;
+      const result = await this.verifyArchiveActor(async () => {
+        const { header } = await this.endpoint.checkpointSource();
+        if (!current()) return;
+        return combined.call(this.provider, {
+          actor: this.endpoint.configuration.actor,
+          scope: this.archiveScope(header),
+          indexScope: this.indexScope(),
+          receipt: { binding: receipt.binding, cursor: receipt.cursor },
+        });
+      });
+      if (target !== this.provider.targetIdentity || this.provider.isCurrent?.() === false)
+        throw new ReplicaProviderSessionChanged("核验期间目标已改变");
+      if (result && current() && this.#receipt === receipt) {
+        const { cursor, head, names = [] } = result;
+        if (typeof cursor !== "string" || !cursor || cursor.length > 4096)
+          throw new Error("REPLICA_REPLY_INVALID: 同步变更游标无效");
+        return {
+          index: { binding: receipt.binding, cursor, names, baseline: false },
+          head,
+          current,
+        };
+      }
+    }
+
+    // 带旧归档见证的目录必须保留普通读取时的逐项删除核验。
+    if (receipt.archive) {
+      await this.prepareArchiveActor();
+      return;
+    }
     // 已登记的连接只预读目录。核验失败时不接纳目录，也不让预读错误遮盖退役结果。
     const verified = this.prepareArchiveActor();
     void this.prefetchIndex(trigger, receipt, target).catch(() => undefined);
@@ -2703,7 +2795,7 @@ export class AutomaticReplicaSync {
     });
     return true;
   }
-  private async remoteIndex(): Promise<RoundIndex | undefined> {
+  private async remoteIndex(checked?: CheckedRound): Promise<RoundIndex | undefined> {
     if (
       !this.provider.index ||
       !this.endpoint.transferReceipt ||
@@ -2788,7 +2880,7 @@ export class AutomaticReplicaSync {
       (await this.provider.pruneCursor?.(scope, cursor, batch.names))
     )
       return { binding: cursor.binding, cursor: cursor.cursor, names: [], baseline: false };
-    let index = await read(cursor);
+    let index = checked?.current() ? checked.index : await read(cursor);
     if (!index) {
       if (cursor) this.resetBinding();
       return;
@@ -3017,6 +3109,16 @@ export class AutomaticReplicaSync {
     if (units(index.names) + units(peers) <= 4 * 1024 * 1024)
       this.#discovery = { ...index, pendingPeers };
   }
+  private archiveScope(header: { source: string; epoch: string; id: string }): ReplicaArchiveScope {
+    return {
+      source: header.source,
+      epoch: header.epoch,
+      checkpoint: header.id,
+      schemaRevision: this.schemaRevision,
+      protocolEpoch: this.endpoint.protocolEpoch ?? 1,
+      profile: this.endpoint.profile.hash,
+    };
+  }
   private async once(local: boolean): Promise<string | undefined> {
     const watermarkDue =
       this.#pendingWatermark !== undefined &&
@@ -3027,11 +3129,13 @@ export class AutomaticReplicaSync {
     this.#activePhase = "transport";
     this.#listing = true;
     let index: RoundIndex | undefined;
+    let checked: CheckedRound | undefined;
     try {
       if (!this.#captureFailure) {
         this.progress({ stage: "checking-remote", detail: "list-remote" });
-        await this.prepareRoundIndex();
-        index = await this.observe("list", () => this.remoteIndex());
+        checked = await this.prepareRoundIndex();
+        index = await this.observe("list", () => this.remoteIndex(checked));
+        if (index !== checked?.index || index?.names.length) checked = undefined;
       }
     } finally {
       this.#listing = false;
@@ -3140,14 +3244,10 @@ export class AutomaticReplicaSync {
       const installed = await this.endpoint.archiveStart?.();
       if (installed || this.provider.archive) {
         const header = (await this.endpoint.checkpointSource()).header;
-        remoteArchive = await readReplicaArchive(this.provider, {
-          source: header.source,
-          epoch: header.epoch,
-          checkpoint: header.id,
-          schemaRevision: this.schemaRevision,
-          protocolEpoch: this.endpoint.protocolEpoch ?? 1,
-          profile: this.endpoint.profile.hash,
-        });
+        const scope = this.archiveScope(header);
+        remoteArchive = checked?.current()
+          ? readReplicaArchiveState(checked.head, scope)
+          : await readReplicaArchive(this.provider, scope);
         if (
           installed &&
           (!remoteArchive?.committed ||
@@ -3794,6 +3894,7 @@ export class AutomaticReplicaSync {
         (enroll || maintain)
       )
         this.startIdleMaintenance({
+          checked: !this.#roundUploaded && !this.#roundDownloaded ? checked : undefined,
           collect:
             this.#configuration.autoSyncEnabled &&
             this.#activeTrigger === "poll" &&
