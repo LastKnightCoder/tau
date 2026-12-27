@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { perfBuildId } from "../../../../shared/perf-build";
 import { replicaImageScope, type ReplicaImageEvidence } from "@tau/database-replication/driver";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -268,6 +269,50 @@ function localReceipt(db: Database.Database, scope: string, folder: string) {
   )
     return;
   return { original, receipt };
+}
+
+// 前缀只能恢复同一冻结副本上的逐行核验，不能作为完整回执使用。
+export function desktopAuditCheckpoint(
+  directory: string,
+  source: string,
+  scope: string,
+  image: string
+) {
+  const folder = join(directory, "replica-verification");
+  const file = join(folder, createHash("sha256").update(source).digest("hex") + ".audit");
+  const stamp = JSON.stringify([
+    "fact-audit-v1",
+    perfBuildId,
+    scope,
+    image,
+    Intl.DateTimeFormat().resolvedOptions().timeZone,
+    new Date().getTimezoneOffset(),
+    new Date().toDateString(),
+  ]);
+  const sealPrefix = (prefix: string) =>
+    createHash("sha256").update(stamp).update(prefix).digest("hex");
+  let prefix: string | undefined;
+  try {
+    if (statSync(file).size <= 128 * 1024) {
+      const [value, digest] = JSON.parse(readFileSync(file, "utf8"));
+      if (typeof value === "string" && sealPrefix(value) === digest) prefix = value;
+    }
+  } catch {
+    // 缺失或损坏时从头核验。
+  }
+  return {
+    prefix,
+    save(value: string) {
+      try {
+        const bytes = JSON.stringify([value, sealPrefix(value)]);
+        if (Buffer.byteLength(bytes) > 128 * 1024) return;
+        mkdirSync(folder, { recursive: true, mode: 0o700 });
+        replaceFile(folder, file, bytes);
+      } catch {
+        // 空间不足时继续使用本轮核验结果。
+      }
+    },
+  };
 }
 
 // 摘要只留在本机应用目录，不能由外来的资料库自行提供核验依据。

@@ -1,6 +1,6 @@
 // @vitest-environment node
 import Database from "better-sqlite3";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it } from "vitest";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
@@ -98,6 +98,72 @@ async function fixture(onTestFinished: Parameters<typeof upgradeWorkers>[0]) {
   }
   return { start, inject, attempts, installEventSchema: workers.installEventSchema };
 }
+
+it.for(["原库", "损坏", "改写"])(
+  "普通开库中断后仅沿用同一映像的完整核验前缀（%s）",
+  { timeout: 30000 },
+  async (scenario, { onTestFinished }) => {
+    const workers = await upgradeWorkers(onTestFinished);
+    const file = join(workers.directory, "resume.db");
+    writeFileSync(file, await projectImage(20));
+    const connect = receiptConnection(file, workers, () => ({
+      onReconcileNeeded: () => undefined,
+    }));
+    const first = await connect();
+    let checked = 0;
+    try {
+      await expect(
+        first.store.prepareOpening(
+          async () => {
+            throw new Error("before-install");
+          },
+          progress => {
+            if (progress.stage === "verifying-facts" && !progress.table)
+              checked = Math.max(checked, progress.completed ?? 0);
+          }
+        )
+      ).rejects.toThrow("before-install");
+    } finally {
+      await first.close(false);
+    }
+    if (scenario === "损坏") {
+      const folder = join(workers.directory, "replica-verification");
+      const prefix = readdirSync(folder).find(name => name.endsWith(".audit"));
+      if (!prefix) throw new Error("缺少中断核验前缀");
+      const path = join(folder, prefix);
+      const [value, digest] = JSON.parse(readFileSync(path, "utf8"));
+      // 即使内容仍可解析，损坏的前缀也不能跳过核验。
+      writeFileSync(path, JSON.stringify([value + " ", digest]));
+    } else if (scenario === "改写") {
+      const db = new Database(file);
+      db.exec("UPDATE project SET title='outside' WHERE id=1");
+      db.close();
+    }
+    const next = await connect();
+    try {
+      let resumed = 0;
+      const prepare = next.store.prepareOpening(
+        async () => undefined,
+        progress => {
+          if (progress.stage === "verifying-facts" && !progress.table && !resumed)
+            resumed = progress.completed ?? 0;
+        }
+      );
+      if (scenario === "改写") {
+        await expect(prepare).rejects.toThrow(/REPLICA_UNTRACKED_WRITE/);
+        return;
+      }
+      await prepare;
+      expect(checked).toBeGreaterThan(0);
+      if (scenario === "原库") expect(resumed).toBe(checked);
+      else expect(resumed).toBeLessThan(checked);
+      expect(next.store.driver.db.pragma("foreign_key_check")).toEqual([]);
+      expect(next.store.backlog().waiting).toBe(false);
+    } finally {
+      await next.close(false);
+    }
+  }
+);
 
 // 离线编辑补齐后，完整重放曾因没有单个超宽字段而被限制在普通追加的堆预算。
 it("无宽字段的完整重放直接使用较高预算，普通追加耗尽后可用新副本恢复", async ({

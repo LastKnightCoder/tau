@@ -643,7 +643,8 @@ export class DesktopReplicaHost {
                     diagnostics.changed("plan", "state", { step: "write-verification" }, error);
                   }
                 },
-                localReplay
+                localReplay,
+                app
               ),
               onReconcileNeeded: scheduleReconcile,
             }

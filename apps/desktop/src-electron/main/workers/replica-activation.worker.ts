@@ -32,8 +32,15 @@ import {
 import { ReplicaStore, type ReplicaStoreOptions } from "@tau/database-replication/store";
 import { throttleReplicaProgress } from "@tau/database-replication/progress";
 import { desktopReplicaCodecs } from "../modules/database-replication/codecs";
-import { matchesImageFile } from "../modules/database-replication/verified-image";
-import { readReplicaImageDigest, ReplicaDriver } from "../modules/database-replication/driver";
+import {
+  desktopAuditCheckpoint,
+  matchesImageFile,
+} from "../modules/database-replication/verified-image";
+import {
+  readReplicaImageDigest,
+  ReplicaDriver,
+  upgradeImageDigest,
+} from "../modules/database-replication/driver";
 import { desktopMainReplicaStoreOptions } from "../modules/database-replication/main-storage";
 import type {
   ActivationJob,
@@ -243,6 +250,15 @@ async function run() {
         return;
       }
       let baselineMirror: NonNullable<ReplicaStoreOptions["preparedBaseline"]>["mirror"];
+      const checkpoint =
+        job.kind === "plan" && !job.verified && job.verificationDirectory
+          ? desktopAuditCheckpoint(
+              job.verificationDirectory,
+              job.configuration.source,
+              JSON.stringify([job.configuration, job.profileHash, store.protocolEpoch]),
+              upgradeImageDigest(db, check)
+            )
+          : undefined;
       const result = await store.planSnapshot(
         job.kind === "plan" && job.verified,
         check,
@@ -257,7 +273,8 @@ async function run() {
         },
         job.kind === "plan" ? job.maintenance : undefined,
         job.kind === "plan" ? job.appendRevision : undefined,
-        job.kind === "plan" ? job.windowRevision : undefined
+        job.kind === "plan" ? job.windowRevision : undefined,
+        checkpoint
       );
       check();
       fields?.check();

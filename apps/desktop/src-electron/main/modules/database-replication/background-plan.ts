@@ -223,7 +223,8 @@ export function desktopBackgroundPlan(
   reportVerification?: (
     value: import("@tau/database-replication/progress").ReplicaSyncProgress | undefined
   ) => void,
-  localReplay?: { read(): Promise<string | undefined> }
+  localReplay?: { read(): Promise<string | undefined> },
+  verificationHost?: VerificationHost
 ): NonNullable<ReplicaStoreOptions["backgroundPlan"]> {
   return async function plan(source, verified, progress, request, retryStamp?: string) {
     const started = Date.now();
@@ -295,6 +296,10 @@ export function desktopBackgroundPlan(
       const result = await runActivationWorker(
         {
           kind: "plan",
+          verificationDirectory:
+            verified || request?.maintenance !== undefined
+              ? undefined
+              : verificationHost?.getPath("userData"),
           localReplay: cached,
           localFirst,
           oldGenerationMb,

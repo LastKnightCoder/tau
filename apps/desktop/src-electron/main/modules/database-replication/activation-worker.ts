@@ -127,6 +127,7 @@ export type ActivationJob =
       | { kind: "references"; targetIndex: string | boolean; device: bigint; inode: bigint }
       | {
           kind: "plan";
+          verificationDirectory?: string;
           localReplay?: string;
           localFirst?: boolean;
           oldGenerationMb?: number;

@@ -6125,7 +6125,13 @@ export class ReplicaStore {
     count = audit?.completed ?? 0;
     let saved = count;
     let lastSave = started;
-    if (upgrading) progress?.({ stage, completed: count, total });
+    if (resumed && !upgrading)
+      this.diagnostics.emit("plan", "summary", {
+        step: "fact-receipt",
+        reason: "receipt-resumed",
+        count,
+      });
+    if (upgrading || resumed) progress?.({ stage, completed: count, total });
     for (const rows of this.auditFacts(pages, audit)) {
       count = audit ? audit.completed : count + rows;
       if (
@@ -6175,7 +6181,8 @@ export class ReplicaStore {
     progress?: ReplicaStoreOptions["onBootstrapProgress"],
     maintenance?: unknown,
     appendRevision?: bigint,
-    windowRevision?: bigint
+    windowRevision?: bigint,
+    checkpoint?: ReplicaStoreOptions["upgradeCheckpoint"]
   ): Promise<ReplicaBackgroundPlan> {
     const revision = appendRevision ?? windowRevision;
     if (verified) {
@@ -6194,7 +6201,7 @@ export class ReplicaStore {
           throw new Error("REPLICA_PLAN_STALE");
         this.#publicationReplayRequired = false;
       }
-    } else await this.auditOpening(async () => check(), progress, true);
+    } else await this.auditOpening(async () => check(), progress, true, checkpoint);
     check();
     const admissionStart = performance.now();
     let checked = 0;

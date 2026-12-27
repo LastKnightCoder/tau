@@ -168,7 +168,16 @@ export function receiptConnection(
         initialization: "resume",
         ...options(db),
         incrementalPlanner: planner,
-        backgroundPlan: desktopBackgroundPlan(policies, () => undefined, signal),
+        backgroundPlan: desktopBackgroundPlan(
+          policies,
+          () => undefined,
+          signal,
+          undefined,
+          undefined,
+          {
+            getPath: () => verificationDirectory,
+          }
+        ),
         backgroundVerification: desktopBackgroundVerification(
           { getPath: () => verificationDirectory },
           policies,
