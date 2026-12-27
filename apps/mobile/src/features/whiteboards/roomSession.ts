@@ -22,7 +22,13 @@ import { roomReader } from "./roomAssets";
 import { collabResource, uploadResource } from "../../services/tauri";
 import { collaborationManager as manager } from "../collaboration/core/manager";
 import { useCollaborationStore } from "../collaboration/core/store";
-import { openRoomJournal, boardTransport, stageBoardUpdate } from "./roomJournal";
+import {
+  openRoomJournal,
+  boardTransport,
+  stageBoardUpdate,
+  whiteboardLibraryKey,
+  whiteboardRoomKey,
+} from "./roomJournal";
 import { connectBoardRoom } from "./roomPresence";
 import { closeDocument, leaveDocument } from "../collaboration/core/rest";
 import { bindingForBoard, type BoardBinding } from "./roomBinding";
@@ -61,12 +67,12 @@ export async function openBoardRoom(
       binding.roomId !== documentId ||
       binding.serverUrl !== serverUrl ||
       binding.deviceId !== deviceId ||
-      binding.identity.databaseName !== context.database)
+      binding.identity.databaseName !== whiteboardLibraryKey(context))
   )
     throw new Error("白板原稿与共享房间不匹配");
   manager.changed();
   const collaboration = { serverUrl, documentId };
-  const databaseName = JSON.stringify(["room", context.database, serverUrl, deviceId]);
+  const databaseName = whiteboardRoomKey(context, serverUrl, deviceId);
   const key = JSON.stringify([databaseName, documentId]);
   const journal = await openRoomJournal(key, context.generation);
   let cleanup = () => journal.close();
@@ -74,7 +80,7 @@ export async function openBoardRoom(
     const sync = await DocumentSyncSession.open(
       documentId,
       journal,
-      boardTransport(serverUrl, documentId)
+      boardTransport(serverUrl, documentId, () => assertContentWriteContext(context))
     );
     await sync.synchronize();
     const initial = sync.snapshot();

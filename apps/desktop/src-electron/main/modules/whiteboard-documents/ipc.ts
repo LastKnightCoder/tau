@@ -718,15 +718,7 @@ export function registerWhiteboardDocumentIpc(
   );
   handle("open", async (event, databaseName: string, contentId: number, viewId: string) => {
     const owner = module().owner(event, databaseName);
-    if (
-      [...module().drains].some(
-        scope =>
-          !scope.documentId &&
-          (scope.windowId === undefined || scope.windowId === owner) &&
-          (!scope.databaseName || scope.databaseName === databaseName)
-      )
-    )
-      throw new Error("白板正在关闭或切库，请稍后重试");
+    module().assertOpenAllowed(owner, databaseName);
     await module().finishPendingUnshare(databaseName, contentId);
     module().owner(event, databaseName);
     const db = databaseModule.getDatabase(databaseName);

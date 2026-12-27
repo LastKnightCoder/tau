@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::{
     fs,
     path::Path,
@@ -456,6 +457,7 @@ pub struct ActorInstallRequest {
     scope: CaptureScope,
     expected: String,
     retired: Retired,
+    archive: Option<ArchivePin>,
     intent: Option<ActorReplacement>,
     candidate: ReplicaLibraryRequest,
     configuration: capture::CaptureConfiguration,
@@ -476,20 +478,236 @@ fn checkpoint_id(db: &Connection) -> Result<String, String> {
     Ok(id)
 }
 
-fn verify_confirmed_peers(previous: &Connection, incoming: &Connection) -> Result<(), String> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ArchivePin {
+    pub(super) target: String,
+    pub(super) root: String,
+    pub(super) checkpoint: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WatermarkPacket {
+    format: String,
+    version: u8,
+    kind: String,
+    source: String,
+    epoch: String,
+    issuer: String,
+    actor: String,
+    sequence: String,
+    updated_at: u64,
+    name: String,
+    profile: String,
+    checkpoint: String,
+    schema_revision: u64,
+    protocol_epoch: u64,
+    applied: BTreeMap<String, String>,
+    settled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rollup: Option<String>,
+}
+
+struct Watermark {
+    sequence: i64,
+    protocol: u64,
+    settled: bool,
+    applied: BTreeMap<String, i64>,
+}
+
+fn hash_text(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+fn watermark(
+    row: &rusqlite::Row,
+    issuer: &str,
+    source: &str,
+    epoch: &str,
+    checkpoint: &str,
+) -> Result<Watermark, String> {
+    let bytes: Vec<u8> = row.get("payload").map_err(|_| invalid())?;
+    let digest: String = row.get("digest").map_err(|_| invalid())?;
+    let sequence: i64 = row.get("sequence").map_err(|_| invalid())?;
+    if bytes.len() > 1024 * 1024 || format!("{:x}", Sha256::digest(&bytes)) != digest {
+        return Err(invalid());
+    }
+    let record: WatermarkPacket = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let safe = 1..=9_007_199_254_740_991;
+    let valid_actor =
+        |id: &str| !id.is_empty() && !id.contains(['#', '\0']) && id.encode_utf16().count() <= 4096;
+    let value = serde_json::to_value(&record).map_err(|_| invalid())?;
+    if super::replica_json::canonical_bytes(&value)? != bytes
+        || record.format != "tau-replica-peer"
+        || record.version != 1
+        || record.kind != "watermark"
+        || record.source != source
+        || record.epoch != epoch
+        || record.checkpoint != checkpoint
+        || record.issuer != issuer
+        || record.actor != issuer
+        || !valid_actor(issuer)
+        || row.get::<_, String>("actor_id").map_err(|_| invalid())? != issuer
+        || row.get::<_, String>("kind").map_err(|_| invalid())? != record.kind
+        || sequence < 1
+        || record.sequence != sequence.to_string()
+        || !safe.contains(&record.protocol_epoch)
+        || !safe.contains(&record.schema_revision)
+        || record.updated_at > 9_007_199_254_740_991
+        || !hash_text(&record.profile)
+        || record.rollup.is_some_and(|hash| !hash_text(&hash))
+        || !identifier(&record.name)
+    {
+        return Err(invalid());
+    }
+    let mut applied = BTreeMap::new();
+    for (actor, text) in record.applied {
+        let n = text.parse::<i64>().map_err(|_| invalid())?;
+        if !valid_actor(&actor) || n < 0 || n.to_string() != text {
+            return Err(invalid());
+        }
+        applied.insert(actor, n);
+    }
+    Ok(Watermark {
+        sequence,
+        protocol: record.protocol_epoch,
+        settled: record.settled,
+        applied,
+    })
+}
+
+fn verify_issuer(previous: &Connection, incoming: &Connection, issuer: &str) -> Result<(), String> {
+    for db in [previous, incoming] {
+        if db
+            .prepare(
+                "SELECT 1 FROM replica_peer_records WHERE issuer_id=?1 AND status='known'
+            GROUP BY sequence HAVING COUNT(*)>1 LIMIT 1",
+            )
+            .map_err(|_| invalid())?
+            .exists([issuer])
+            .map_err(|_| invalid())?
+        {
+            return Err(invalid());
+        }
+    }
+    // 两库各自无分叉时，仍可能在相同的签发序号上保留不同原件。
+    let mut conflict = incoming
+        .prepare(
+            "SELECT 1 FROM replica_peer_records
+        WHERE issuer_id=?1 AND status='known' AND sequence=?2 AND digest<>?3",
+        )
+        .map_err(|_| invalid())?;
+    let mut history = previous
+        .prepare(
+            "SELECT sequence,digest FROM replica_peer_records
+        WHERE issuer_id=?1 AND status='known'",
+        )
+        .map_err(|_| invalid())?;
+    let mut records = history.query([issuer]).map_err(|_| invalid())?;
+    while let Some(row) = records.next().map_err(|_| invalid())? {
+        let sequence: i64 = row.get(0).map_err(|_| invalid())?;
+        let digest: String = row.get(1).map_err(|_| invalid())?;
+        if conflict
+            .exists(params![issuer, sequence, digest])
+            .map_err(|_| invalid())?
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn verify_confirmed_peers(
+    previous: &Connection,
+    incoming: &Connection,
+    archive: Option<&ArchivePin>,
+) -> Result<(), String> {
+    let waiting = || "REPLICA_ACTOR_REPLACEMENT_WAITING: 云端缺少本机已确认的设备记录".to_string();
     let mut records = previous
-        .prepare("SELECT digest FROM replica_peer_records WHERE status='known' AND published=1")
+        .prepare("SELECT * FROM replica_peer_records WHERE status='known' AND published=1")
         .map_err(|e| e.to_string())?;
     let mut present = incoming
         .prepare(
             "SELECT 1 FROM replica_peer_records WHERE digest=?1 AND status='known' AND published=1",
         )
         .map_err(|e| e.to_string())?;
+    let mut latest = incoming
+        .prepare(
+            "SELECT * FROM replica_peer_records WHERE status='known' AND issuer_id=?1
+         AND kind='watermark' AND published=1
+         AND json_extract(CAST(payload AS TEXT),'$.settled')=1 ORDER BY sequence DESC LIMIT 1",
+        )
+        .map_err(|_| invalid())?;
+    let mut successors = BTreeMap::new();
     let mut rows = records.query([]).map_err(|e| e.to_string())?;
+    let mut scope = None;
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
-        let digest: String = row.get(0).map_err(|_| invalid())?;
-        if !present.exists([digest]).map_err(|e| e.to_string())? {
-            return Err("REPLICA_ACTOR_REPLACEMENT_WAITING: 云端缺少本机已确认的设备记录".into());
+        let digest: String = row.get("digest").map_err(|_| invalid())?;
+        if present.exists([digest]).map_err(|e| e.to_string())? {
+            continue;
+        }
+        let pin = archive.ok_or_else(waiting)?;
+        if scope.is_none() {
+            let identity = |db: &Connection| {
+                db.query_row(
+                    "SELECT source_id,epoch FROM replica_state WHERE id='main'",
+                    [],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .map_err(|_| invalid())
+            };
+            let current = identity(previous)?;
+            let matched: bool = incoming
+                .query_row(
+                    "SELECT json_extract(CAST(checkpoint AS TEXT),'$.archive.root')=?1
+                 AND json_extract(CAST(checkpoint AS TEXT),'$.archive.target')=?2
+                 FROM replica_state WHERE id='main'",
+                    params![pin.root, pin.target],
+                    |r| r.get(0),
+                )
+                .map_err(|_| invalid())?;
+            if !matched
+                || !hash_text(&pin.root)
+                || !hash_text(&pin.target)
+                || current != identity(incoming)?
+                || checkpoint_id(previous)? != pin.checkpoint
+                || checkpoint_id(incoming)? != pin.checkpoint
+                || !super::replica_reference_storage::archived(incoming)?
+            {
+                return Err(waiting());
+            }
+            scope = Some(current);
+        }
+        let (source, epoch) = scope.as_ref().ok_or_else(invalid)?;
+        let issuer: String = row.get("issuer_id").map_err(|_| invalid())?;
+        let old = watermark(row, &issuer, source, epoch, &pin.checkpoint)?;
+        let next = match successors.entry(issuer.clone()) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                verify_issuer(previous, incoming, &issuer)?;
+                let mut found = latest.query([&issuer]).map_err(|_| invalid())?;
+                entry.insert(watermark(
+                    found.next().map_err(|_| invalid())?.ok_or_else(waiting)?,
+                    &issuer,
+                    source,
+                    epoch,
+                    &pin.checkpoint,
+                )?)
+            }
+        };
+        if !next.settled
+            || next.sequence <= old.sequence
+            || next.protocol != old.protocol
+            || old
+                .applied
+                .iter()
+                .any(|(id, seq)| next.applied.get(id).copied().unwrap_or(0) < *seq)
+        {
+            return Err(waiting());
         }
     }
     Ok(())
@@ -505,7 +723,9 @@ pub(crate) fn install(
     let candidate = &request.candidate;
     let retired = &request.retired;
     let name = &request.scope.database;
-    if next.generation != candidate.id
+    // 白板的本机草稿和房间绑定按重配代次分区，不能把候选装入旧库的默认分区。
+    if !candidate.id.starts_with("rejoin-")
+        || next.generation != candidate.id
         || next.generation == old.generation
         || next.actor == old.actor
         || next.actor == retired.actor
@@ -599,7 +819,7 @@ pub(crate) fn install(
     if checkpoint_id(&old_tx)? != checkpoint_id(&source)? {
         return Err(invalid());
     }
-    verify_confirmed_peers(&old_tx, &source)?;
+    verify_confirmed_peers(&old_tx, &source, request.archive.as_ref())?;
     old_tx.commit().map_err(|e| e.to_string())?;
     super::replica_snapshot::backup_database(&source, db, &AtomicBool::new(false))?;
     repair_cookie(db)

@@ -1,5 +1,6 @@
 import { rejoinDocuments } from "./rejoin-documents";
 import type Database from "better-sqlite3";
+import { readReplicaPeerRow, type PeerRow } from "@tau/database-replication/peers";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +10,11 @@ import {
   readReplicationCatalog,
 } from "@tau/database-replication/catalog";
 import { rebindMainReplicaProfileActor } from "@tau/database-replication/main/profile-material";
-import type { ReplicaRegistration } from "@tau/database-replication/registration";
+import type {
+  ReplicaArchivePin,
+  ReplicaRegistration,
+} from "@tau/database-replication/registration";
+import { ARCHIVE_ROW_STORAGE_FORMAT } from "@tau/database-replication/rows";
 import { importReplicaRollup } from "@tau/database-replication/rollup-import";
 import {
   assertReplicaJoinSchema,
@@ -17,7 +22,7 @@ import {
 } from "@tau/database-replication/rollup-join";
 import { ReplicaStore } from "@tau/database-replication/store";
 import { pullReplicaRejoin, type ReplicaObjectProvider } from "@tau/database-replication/transport";
-import { canonicalJson, type TablePolicy } from "@tau/db-schema/replication";
+import { canonicalJson, replicaVectorCovers, type TablePolicy } from "@tau/db-schema/replication";
 import { rejoinSessionStamp, finishRejoinSessions } from "./rejoin-sessions";
 import { suspendReplacedDatabase } from "./managed";
 import { ReplicaDriver } from "./driver";
@@ -38,6 +43,66 @@ export function installedRejoin(db: Database.Database, intent: ReplicaActorRepla
     .get(intent.sourceId, intent.epoch, intent.actor, intent.id);
 }
 
+export function verifyRejoinPeers(db: Database.Database, archive?: ReplicaArchivePin) {
+  const waiting = () => new Error("REPLICA_ACTOR_REPLACEMENT_WAITING: 云端设备声明不完整");
+  const missing = db
+    .prepare(`SELECT p.* FROM main.replica_peer_records p
+    WHERE p.status='known' AND p.published=1 AND NOT EXISTS(
+      SELECT 1 FROM rejoining.replica_peer_records r WHERE r.digest=p.digest AND r.status='known' AND r.published=1)`)
+    .safeIntegers();
+  // 只有配对码指定、候选已完整接纳的正式归档才可替代历史水位。
+  const scope =
+    archive &&
+    (db
+      .prepare(`SELECT s.source_id AS source, s.epoch FROM main.replica_state s
+    JOIN rejoining.replica_state r ON r.id=s.id AND r.source_id=s.source_id AND r.epoch=s.epoch
+    WHERE s.id='main' AND r.materialized=? AND json_extract(CAST(s.checkpoint AS TEXT),'$.id')=?
+    AND json_extract(CAST(r.checkpoint AS TEXT),'$.id')=?
+    AND json_extract(CAST(r.checkpoint AS TEXT),'$.archive.target')=?
+    AND json_extract(CAST(r.checkpoint AS TEXT),'$.archive.root')=?`)
+      .get(
+        ARCHIVE_ROW_STORAGE_FORMAT,
+        archive.checkpoint,
+        archive.checkpoint,
+        archive.target,
+        archive.root
+      ) as { source: string; epoch: string } | undefined);
+  const fork = db.prepare(`SELECT 1 FROM (
+    SELECT sequence,digest FROM main.replica_peer_records WHERE issuer_id=? AND status='known'
+    UNION SELECT sequence,digest FROM rejoining.replica_peer_records WHERE issuer_id=? AND status='known'
+  ) GROUP BY sequence HAVING COUNT(*)>1 LIMIT 1`);
+  const latest = db
+    .prepare(`SELECT * FROM rejoining.replica_peer_records
+    WHERE issuer_id=? AND status='known' AND published=1 AND kind='watermark'
+    AND json_extract(CAST(payload AS TEXT),'$.settled')=1
+    ORDER BY sequence DESC LIMIT 1`)
+    .safeIntegers();
+  function watermark(row: PeerRow) {
+    if (!scope) throw waiting();
+    const { record } = readReplicaPeerRow(row, scope);
+    if (record.kind !== "watermark" || record.checkpoint !== archive?.checkpoint) throw waiting();
+    return record;
+  }
+  const successors = new Map<string, ReturnType<typeof watermark>>();
+  for (const row of missing.iterate() as Iterable<PeerRow>) {
+    const old = watermark(row);
+    let next = successors.get(old.issuer);
+    if (!next) {
+      const candidate = latest.get(old.issuer) as PeerRow | undefined;
+      if (!candidate || fork.get(old.issuer, old.issuer)) throw waiting();
+      next = watermark(candidate);
+      successors.set(old.issuer, next);
+    }
+    if (
+      !next.settled ||
+      BigInt(next.sequence) <= row.sequence ||
+      next.protocolEpoch !== old.protocolEpoch ||
+      !replicaVectorCovers(next.applied, old.applied)
+    )
+      throw waiting();
+  }
+}
+
 function install(
   source: ReplicaStore,
   file: string,
@@ -45,6 +110,7 @@ function install(
   documents: Awaited<ReturnType<typeof rejoinDocuments>>,
   stamp: string,
   saved: ReplicaRegistration,
+  archive: ReplicaArchivePin | undefined,
   intent: ReplicaActorReplacement,
   check: () => void
 ) {
@@ -58,13 +124,7 @@ function install(
       check();
       if (source.driver.stamp() !== stamp || rejoinSessionStamp(db) !== sessions)
         throw new Error("REPLICA_PLAN_STALE: 原资料库已有新修改，请重新确认");
-      if (
-        db
-          .prepare(`SELECT 1 FROM main.replica_peer_records p WHERE p.status='known' AND p.published=1
-        AND NOT EXISTS(SELECT 1 FROM rejoining.replica_peer_records r WHERE r.digest=p.digest AND r.status='known' AND r.published=1) LIMIT 1`)
-          .get()
-      )
-        throw new Error("REPLICA_ACTOR_REPLACEMENT_WAITING: 云端设备声明不完整");
+      verifyRejoinPeers(db, archive);
       const schema = db
         .prepare("SELECT name,sql FROM main.sqlite_schema WHERE type='trigger' ORDER BY rowid")
         .all() as { name: string; sql: string }[];
@@ -170,7 +230,6 @@ export async function downloadDesktopRejoin(
       compatible
     );
     const target = provider.targetIdentity;
-    const ordinaryJoin = !provider.archive;
     const verify = () => {
       check();
       if (provider.isCurrent?.() === false || provider.targetIdentity !== target)
@@ -179,6 +238,7 @@ export async function downloadDesktopRejoin(
     verify();
     const driver = new ReplicaDriver({}, file);
     let candidate: ReplicaStore | undefined;
+    let guard: () => Promise<void>;
     try {
       const catalog = readReplicationCatalog(source.driver.db);
       for (const table of catalog) driver.db.exec(table.sql);
@@ -229,10 +289,17 @@ export async function downloadDesktopRejoin(
       )
         throw new Error("REPLICA_PAIRING_MISMATCH");
       verify();
-      await pullReplicaRejoin(candidate, provider, schemaRevision, registration.dataScope, verify, {
-        actor: intent.previousActor,
-        digest: intent.retirement,
-      });
+      guard = await pullReplicaRejoin(
+        candidate,
+        provider,
+        schemaRevision,
+        registration.dataScope,
+        verify,
+        {
+          actor: intent.previousActor,
+          digest: intent.retirement,
+        }
+      );
       candidate.assertOriginalReplay();
       await assertReplicaJoinSchema(
         provider,
@@ -247,10 +314,10 @@ export async function downloadDesktopRejoin(
       else driver.close();
     }
     await documents?.prepare();
+    await guard();
     await beforeInstall();
-    if (ordinaryJoin) await provider.guardArchiveJoin?.();
     verify();
-    install(source, file, sessions, documents, stamp, saved, intent, verify);
+    install(source, file, sessions, documents, stamp, saved, origin.archive, intent, verify);
   } finally {
     documents?.release();
     await rm(directory, { recursive: true, force: true });

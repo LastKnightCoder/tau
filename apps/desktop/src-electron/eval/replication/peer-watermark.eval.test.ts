@@ -9,6 +9,7 @@ import {
   inspectArchiveProgress,
 } from "../../../../../packages/database-replication/src/archive-progress";
 import { ReplicaPeers, type ReplicaPeerDevice } from "@tau/database-replication/peers";
+import { replicaDeviceRetired } from "@tau/database-replication/progress";
 import { ReplicaStore } from "@tau/database-replication/store";
 import {
   AutomaticReplicaSync,
@@ -629,6 +630,90 @@ it.each(["退役错放到其他设备", "本机设备文件名非法"] as const)
 );
 
 for (const backend of ["node", "wasm"] as const) {
+  it.each(["同步", "维护"] as const)(
+    `${backend} %s先收到服务端移除通知时，仅同一目标的退役原件可授权重配，不补传离线修改`,
+    async entry => {
+      const { store, driver, sync, add, watermark, objects, cold, close } =
+        await peerRecovery(backend);
+      try {
+        await sync.stop();
+        store.write(db => db.exec("INSERT INTO entries(title)VALUES('offline')"));
+        const pending = () =>
+          driver.db
+            .prepare(
+              "SELECT id,hex(payload) FROM replica_events JOIN replica_outbox ON event_id=id"
+            )
+            .all();
+        const original = pending();
+        expect(original.length).toBeGreaterThan(0);
+        const phone = watermark("phone");
+        const issuer = encodeReplicaPeerRecord(phone);
+        add("phone", issuer);
+        store.receivePeer(issuer);
+        const retirement = peerRemoval(phone, "desktop", "2");
+        const uploads: string[] = [];
+        for (const fault of ["缺件", "异库", "异代", "错设备", "摘要错误", "换目标", "恢复"]) {
+          const record =
+            fault === "异库"
+              ? peerRemoval({ ...phone, source: "foreign" }, "desktop", "2")
+              : fault === "异代"
+                ? peerRemoval({ ...phone, epoch: "other" }, "desktop", "2")
+                : fault === "错设备"
+                  ? peerRemoval(phone, "tablet", "2")
+                  : retirement;
+          const path = add("desktop", record);
+          let rebound = false;
+          const provider = {
+            get targetIdentity() {
+              return (rebound ? "b" : "a").repeat(64);
+            },
+            async prepareArchiveActor() {
+              throw new Error(replicaDeviceRetired);
+            },
+            async list(prefix: string) {
+              return { names: [...objects.keys()].filter(name => name.startsWith(prefix)).sort() };
+            },
+            async get(name: string) {
+              if (name === path) {
+                if (fault === "缺件" || rebound) return;
+                if (fault === "摘要错误") return peerRemoval(phone, "desktop", "3");
+                if (fault === "换目标") rebound = true;
+              }
+              return objects.get(name)?.slice();
+            },
+            async putImmutable(name: string) {
+              uploads.push(name);
+            },
+          };
+          const attempt = new AutomaticReplicaSync(store, provider, 1, 600000);
+          try {
+            const run = async () => {
+              if (entry === "同步") return attempt.start();
+              await attempt.start({ foreground: false });
+              await attempt.maintain(context => context.peers());
+            };
+            if (fault === "恢复") {
+              await expect(run()).rejects.toThrow("REPLICA_DEVICE_RETIRED");
+              expect(store.retirement()).toBe(bytesHash(retirement));
+              expect((await cold()).devices.find(device => device.current)?.state).toBe("retired");
+            } else {
+              await expect(run(), fault).rejects.not.toThrow("REPLICA_DEVICE_RETIRED");
+              expect(store.retirement(), fault).toBeUndefined();
+              expect(attempt.status.error ?? "", fault).not.toContain("REPLICA_DEVICE_RETIRED");
+            }
+            expect(uploads, fault).toEqual([]);
+            expect(pending(), fault).toEqual(original);
+          } finally {
+            await attempt.stop();
+            objects.delete(path);
+          }
+        }
+      } finally {
+        await close();
+      }
+    }
+  );
+
   it(`${backend} 能证明无关的原件在首次接收、已知摘要命中和移走后均不替代或否决本库设备`, async () => {
     const { store, driver, objects, add, watermark, inspect, cold, close } =
       await peerRecovery(backend);

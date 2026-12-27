@@ -28,7 +28,7 @@ import { join } from "node:path";
 import databaseModule from "../database";
 import PathUtil from "../../utils/PathUtil";
 import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
-import { WhiteboardJournal, stateHash } from "./journal";
+import { WhiteboardJournal, replacementLibraryNames, stateHash } from "./journal";
 import { WhiteboardDocumentSessions } from "./sessions";
 import { WhiteboardDocumentRepository } from "@tau/database-replication/main/whiteboard-repository";
 import { registerDurableDocuments, type DocumentDrainScope } from "../durable-document-lifecycle";
@@ -48,7 +48,10 @@ type WhiteboardDrainScope = DocumentDrainScope & {
   recoverOffline?: boolean;
 };
 const inDrainDatabase = (scope: WhiteboardDrainScope, name: string) =>
-  !scope.databaseName || scope.databaseName === name || scope.databaseAlias === name;
+  !scope.databaseName ||
+  scope.databaseName === name ||
+  scope.databaseAlias === name ||
+  (scope.replace === true && replacementLibraryNames(scope.databaseName).includes(name));
 /** 排空时窗口未及回执（不可达、超时、被并发操作取消）；会话本身完好，稍后重试即可。 */
 class DrainInterrupted extends Error {}
 export class WhiteboardDocumentsModule {
@@ -995,7 +998,11 @@ export class WhiteboardDocumentsModule {
         for (const name of names) {
           const database = databaseModule.getDatabase(name);
           if (database?.open && this.owns(database)) {
-            await this.sessions.flushDatabase(name);
+            const connected = scope.replace
+              ? ([...databaseModule.databases].find(([, db]) => db === database)?.[0] ?? name)
+              : name;
+            await this.sessions.flushDatabase(connected);
+            if (scope.replace) this.journal.projectedLibraryDocuments(name);
             scope.signal?.throwIfAborted();
           }
         }

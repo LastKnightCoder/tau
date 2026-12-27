@@ -67,7 +67,7 @@ import {
   type BoardBinding,
   type BoardReturn,
 } from "./roomBinding";
-import { hash } from "./roomJournal";
+import { hash, whiteboardLibraryKey } from "./roomJournal";
 import { whiteboardDraftScope } from "@tau/collaboration/whiteboard-session";
 import type { BoardTarget } from "./target";
 
@@ -146,7 +146,7 @@ function directoryTarget(board: BoardEntry) {
 
 export async function listSharedBoardDocumentIds(context: ContentWriteContext) {
   assertContentWriteContext(context);
-  const ids = await listBoardBindings(context.database);
+  const ids = await listBoardBindings(whiteboardLibraryKey(context));
   assertContentWriteContext(context);
   return ids;
 }
@@ -194,7 +194,7 @@ async function withDirectoryWrite(
     if ((await listSharedBoardDocumentIds(context)).has(documentId))
       throw new Error("WHITEBOARD_SHARED");
     if (
-      (await boardOutbox.list(context.database, documentId)).length ||
+      (await boardOutbox.list(whiteboardLibraryKey(context), documentId)).length ||
       (removing && hasContentWriters(context.database, key))
     )
       throw new Error("WHITEBOARD_PENDING");
@@ -432,7 +432,7 @@ export async function verifyPersonalBoard(context: ContentWriteContext, binding:
 
 function personalIdentity(context: ContentWriteContext, row: StoredBoard) {
   const { sourceId, baselineId, epoch, documentId } = row.version;
-  return { sourceId, baselineId, epoch, documentId, databaseName: context.database };
+  return { sourceId, baselineId, epoch, documentId, databaseName: whiteboardLibraryKey(context) };
 }
 
 function unpack(context: ContentWriteContext, row: StoredBoard): WhiteboardDocumentOpen {
@@ -538,7 +538,7 @@ export async function closeBoundRoom(
   await returnPayload(context, binding, result, source);
   assertContentWriteContext(context);
   check();
-  await finishBoardReturn(binding, installReturn(context, binding), result);
+  await finishBoardReturn(binding, context, installReturn(context, binding), result);
   return recoveryId ?? binding.identity.documentId;
 }
 
@@ -548,7 +548,7 @@ export async function openWhiteboard(target: BoardTarget): Promise<MobileBoardSe
   const link = row
     ? await bindingForBoard(personalIdentity(context, row))
     : target.kind === "room"
-      ? await bindingForRoom(context.database, target.id)
+      ? await bindingForRoom(whiteboardLibraryKey(context), target.id)
       : undefined;
   const source =
     link && !row
@@ -564,11 +564,11 @@ export async function openWhiteboard(target: BoardTarget): Promise<MobileBoardSe
   assertContentWriteContext(context);
   if (link?.closing) {
     if (!link.closing.closed) {
-      await activateBinding(link);
+      await activateBinding(link, context);
       await returnPayload(context, link, link.closing);
       assertContentWriteContext(context);
     }
-    await finishBoardReturn(link, installReturn(context, link));
+    await finishBoardReturn(link, context, installReturn(context, link));
     const restored = await readPersonal(context, {
       kind: "document",
       id: link.closing.recoveryId ?? link.identity.documentId,
@@ -577,7 +577,7 @@ export async function openWhiteboard(target: BoardTarget): Promise<MobileBoardSe
   }
   if (link || target.kind === "room") {
     const { openBoardRoom } = await import("./roomSession");
-    const active = link ? await activateBinding(link) : undefined;
+    const active = link ? await activateBinding(link, context) : undefined;
     const id = active?.roomId ?? (target.kind === "room" ? target.id : undefined);
     if (!id) throw new Error("共享白板不可用");
     return openBoardRoom(id, context, active, source);
@@ -732,7 +732,7 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
     },
   };
   const client = new WhiteboardDocumentClient(
-    { databaseName: context.database, contentId: base.contentId },
+    { databaseName: initial.identity.databaseName, contentId: base.contentId },
     backend,
     drafts
   );

@@ -16,7 +16,14 @@ import { publishReplicaResourceGcMark } from "@tau/database-replication/resource
 import { bytesHash, libraryObjectRoot } from "@tau/database-replication/transport";
 import { prepareContentContract } from "@tau/db-schema/content-contracts";
 import { auditMainReplicationCatalog } from "@tau/db-schema/main-replication";
-import { canonicalJson, type TableDefinition, type TablePolicy } from "@tau/db-schema/replication";
+import {
+  canonicalJson,
+  encodeReplicaPeerRecord,
+  type ReplicaPeerRecord,
+  type ReplicaPeerWatermark,
+  type TableDefinition,
+  type TablePolicy,
+} from "@tau/db-schema/replication";
 import { libraryIdentityReplicationPolicy } from "@tau/db-schema/schema/main/11_content_contracts.replication.ts";
 import MAIN_SQL from "@tau/db-schema/schema/main.sql?raw";
 import METADATA_SQL from "@tau/db-schema/schema/main/54_replication.sql?raw";
@@ -38,6 +45,7 @@ import {
   validateNoteConnection,
 } from "../../main/modules/database-replication/content-validation";
 import { DesktopReplicaHost } from "../../main/modules/database-replication/host";
+import { verifyRejoinPeers } from "../../main/modules/database-replication/rejoin";
 import {
   LoopbackReplicaProvider,
   startLocalReplicaRelay,
@@ -473,6 +481,103 @@ it("正式宿主接管原连接，普通业务写入自动传输，接收通知�
   expect(source.open && target.open).toBe(true);
   await left.close("data.db");
   expect(source.open).toBe(false);
+});
+
+it("重配只允许配对码指定的正式归档以同一设备的后继水位替代已回收的旧水位", () => {
+  const db = new Database(":memory:").defaultSafeIntegers();
+  databases.push(db);
+  db.exec(METADATA_SQL);
+  db.exec(`ATTACH DATABASE ':memory:' AS rejoining;
+    CREATE TABLE rejoining.replica_state AS SELECT * FROM main.replica_state;
+    CREATE TABLE rejoining.replica_peer_records AS SELECT * FROM main.replica_peer_records;`);
+  const pin = { root: "a".repeat(64), target: "b".repeat(64), checkpoint: "cloud" };
+  const base = {
+    format: "tau-replica-peer",
+    version: 1,
+    source: "source",
+    epoch: "epoch",
+    issuer: "phone",
+    actor: "phone",
+    sequence: "9",
+    updatedAt: 1,
+  } as const;
+  const old: ReplicaPeerWatermark = {
+    ...base,
+    kind: "watermark",
+    protocolEpoch: 1,
+    schemaRevision: 1,
+    profile: "c".repeat(64),
+    checkpoint: pin.checkpoint,
+    applied: { phone: "4", desktop: "2" },
+    settled: true,
+    name: "phone",
+  };
+  const next = { ...old, sequence: "10", applied: { phone: "5", desktop: "2" } };
+  const checkpoint = Buffer.from(canonicalJson({ id: pin.checkpoint }));
+  const archived = Buffer.from(
+    canonicalJson({
+      id: pin.checkpoint,
+      archive: { root: pin.root, target: pin.target, clock: "7", covered: next.applied },
+    })
+  );
+  db.prepare(
+    "INSERT INTO main.replica_state VALUES('main','source','epoch',?,'removed',0,1,0,?,?)"
+  ).run(old.profile, checkpoint, Buffer.from("replica-rows-v3"));
+  db.prepare(
+    "INSERT INTO rejoining.replica_state VALUES('main','source','epoch',?,'fresh',0,1,0,?,?)"
+  ).run(old.profile, archived, Buffer.from("replica-rows-v3-archive-v1"));
+  const add = (schema: "main" | "rejoining", record: ReplicaPeerRecord) => {
+    const bytes = encodeReplicaPeerRecord(record);
+    db.prepare(`INSERT INTO ${schema}.replica_peer_records VALUES(?,?,'known',?,?,?,?,1)`).run(
+      bytesHash(bytes),
+      Buffer.from(bytes),
+      record.actor,
+      record.issuer,
+      BigInt(record.sequence),
+      record.kind
+    );
+  };
+  const verify = () => verifyRejoinPeers(db, pin);
+  add("main", old);
+  add("rejoining", next);
+  expect(verify).not.toThrow();
+  expect(() => verifyRejoinPeers(db)).toThrow();
+  for (const invalid of [
+    { root: "d".repeat(64) },
+    { target: "e".repeat(64) },
+    { checkpoint: "other" },
+  ])
+    expect(() => verifyRejoinPeers(db, { ...pin, ...invalid })).toThrow();
+  db.exec("UPDATE rejoining.replica_state SET materialized=CAST('replica-rows-v3' AS BLOB)");
+  expect(verify).toThrow();
+  db.exec(
+    "UPDATE rejoining.replica_state SET materialized=CAST('replica-rows-v3-archive-v1' AS BLOB)"
+  );
+  for (const change of [
+    { actor: "other", issuer: "other" },
+    { epoch: "different" },
+    { source: "different" },
+    { checkpoint: "other" },
+    { protocolEpoch: 2 },
+    { sequence: "9" },
+    { sequence: "8" },
+    { settled: false },
+    { applied: { phone: "6", desktop: "1" } },
+  ]) {
+    db.exec("DELETE FROM rejoining.replica_peer_records");
+    add("rejoining", { ...next, ...change });
+    expect(verify, JSON.stringify(change)).toThrow();
+  }
+  db.exec("DELETE FROM rejoining.replica_peer_records");
+  add("rejoining", next);
+  // 已回收的旧水位由上次结清记录证明，设备退役前的未结清报告不能抹去这份证明。
+  add("rejoining", { ...next, sequence: "11", settled: false });
+  expect(verify).not.toThrow();
+  add("main", { ...old, updatedAt: 2 });
+  expect(verify).toThrow();
+  db.exec("DELETE FROM main.replica_peer_records");
+  add("main", { ...base, kind: "retirement", actor: "removed" });
+  expect(verify).toThrow();
 });
 
 it("退役来源重新配对仅保留云端已确认数据，取消和后写保全原库，登记丢回执不重复安装", async () => {

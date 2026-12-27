@@ -475,6 +475,61 @@ export class ReplicaPeerChannel {
     if (actor === this.actorHash) this.ownUnconfirmed = true;
   }
 
+  // 归档服务可能在普通收件前报告退役。这里只取本机移除原件，不能走会补传缺件的确认流程。
+  async receiveRetirement(check: () => void) {
+    const target = this.provider.targetIdentity;
+    const verify = () => {
+      check();
+      if (this.provider.targetIdentity !== target || this.provider.isCurrent?.() === false)
+        throw new ReplicaProviderSessionChanged("退役核验期间目标已改变");
+    };
+    const prefix = this.root + this.actorHash + "/";
+    const names = await this.names(prefix);
+    verify();
+    // 本机目录也包含所有历史水位，按摘要跳过已确认的原件，重试仍须回读移除记录。
+    await this.endpoint.preparePeerHorizon?.("records");
+    const retirements = new Set(
+      (await this.endpoint.peerRecords()).flatMap(bytes => {
+        const record = decodeReplicaPeerRecord(bytes);
+        return record.kind === "retirement" && record.actor === this.endpoint.configuration.actor
+          ? [bytesHash(bytes)]
+          : [];
+      })
+    );
+    for (let offset = 0; offset < names.length; offset += 128) {
+      verify();
+      const batch = names.slice(offset, offset + 128).flatMap(name => {
+        const parts = this.parts(name);
+        return parts?.[1] === this.actorHash && parts[2] ? [{ name, digest: parts[2] }] : [];
+      });
+      if (!batch.length) continue;
+      const known = new Set(
+        (await this.endpoint.knownPeerRecords(batch.map(item => item.digest)))
+          .filter(row => row.status === "known" && row.published === 1n)
+          .map(row => row.digest)
+      );
+      verify();
+      for (const { name, digest } of batch) {
+        if (known.has(digest) && !retirements.has(digest)) continue;
+        const bytes = await (this.provider.getListed?.(name) ?? this.provider.get(name));
+        verify();
+        if (!bytes || bytesHash(bytes) !== digest) continue;
+        const evidence = classifyPeer(bytes, this.endpoint.configuration);
+        if (
+          evidence.kind !== "known" ||
+          evidence.record.kind !== "retirement" ||
+          evidence.record.actor !== this.endpoint.configuration.actor ||
+          evidence.record.issuer === evidence.record.actor
+        )
+          continue;
+        const status = await this.endpoint.receivePeer(bytes);
+        verify();
+        if (status === "known") return;
+      }
+    }
+    throw new Error("REPLICA_ACTOR_REPLACEMENT_WAITING: 尚未取得可核验的移除记录");
+  }
+
   async before(
     changes?: readonly string[],
     deferOthers?: () => boolean,

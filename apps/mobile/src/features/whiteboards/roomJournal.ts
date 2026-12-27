@@ -11,8 +11,22 @@ import {
 } from "@tau/collaboration";
 import type { PendingWhiteboardUpdate } from "@tau/collaboration/whiteboard-session";
 import type { IndexedWhiteboardOutbox } from "@tau/collaboration/whiteboard-outbox";
+import type { ContentWriteContext } from "../../services/content-write-context";
 import { request } from "../collaboration/core/rest";
 import type { DocumentProtocol } from "@tau/collaboration";
+
+type Library = Pick<ContentWriteContext, "database" | "generation">;
+
+// 原库和普通升级沿用既有键。重配安装会切换本机代次，不能再按同名库取旧草稿和共享交接。
+export function whiteboardLibraryKey({ database, generation }: Library) {
+  return generation.startsWith("rejoin-")
+    ? JSON.stringify(["library", database, generation])
+    : database;
+}
+
+export function whiteboardRoomKey(context: Library, serverUrl: string, deviceId: string) {
+  return JSON.stringify(["room", whiteboardLibraryKey(context), serverUrl, deviceId]);
+}
 
 // 合并批次使用冒号，房间操作只接受 URL 安全的身份。保留完整摘要以便重试。
 export function stageBoardUpdate(sync: DocumentSyncSession, batchId: string, update: Uint8Array) {
@@ -21,12 +35,14 @@ export function stageBoardUpdate(sync: DocumentSyncSession, batchId: string, upd
 
 export function boardTransport(
   serverUrl: string,
-  documentId: string
+  documentId: string,
+  check?: () => void
 ): DocumentSyncTransport & { peek(): Promise<DocumentProtocol & { sequence: number }> } {
   const root = "/v1/documents/" + encodeURIComponent(documentId);
   // 使用最近一次服务端响应的 Date，与桌面共享同一操作期限语义。
   let timestamp: number | undefined;
   async function send<T>(path: string, body?: unknown): Promise<T> {
+    check?.();
     const result = await request<{ data: T; serverTime: number | null }>({
       serverUrl,
       path,

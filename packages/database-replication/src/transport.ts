@@ -1,5 +1,6 @@
 import {
   readReplicaArchive,
+  readReplicaArchiveState,
   runReplicaArchive,
   replicaArchiveScope,
   type ReplicaArchiveCommand,
@@ -1386,14 +1387,28 @@ export class AutomaticReplicaSync {
           this.diagnostics.emit("transport", "summary", { step: "maintenance", durationMs });
       });
   }
-  private async verifyDeviceForMaintenance<T>(operation: () => Promise<T>): Promise<T> {
+  private async prepareArchiveActor() {
     const { check } = this.maintenanceContext();
     check();
+    const active = !!this.provider.archive;
+    const target = this.provider.targetIdentity;
     try {
-      const active = !!this.provider.archive;
       await this.provider.prepareArchiveActor?.(this.endpoint.configuration.actor);
+    } catch (error) {
       check();
-      if (!active && this.provider.archive) this.resetBinding();
+      if (String(error).includes("REPLICA_DEVICE_RETIRED") && this.#peers) {
+        if (target !== undefined && target !== this.provider.targetIdentity)
+          throw new ReplicaProviderSessionChanged("退役核验期间目标已改变");
+        await this.#peers.receiveRetirement(check);
+      }
+      throw error;
+    }
+    check();
+    if (!active && this.provider.archive) this.resetBinding();
+  }
+  private async verifyDeviceForMaintenance<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      await this.prepareArchiveActor();
       return await operation();
     } catch (error) {
       if (isReplicaDeviceUnregistered(error)) {
@@ -2818,9 +2833,7 @@ export class AutomaticReplicaSync {
     try {
       if (!this.#captureFailure) {
         this.progress({ stage: "checking-remote", detail: "list-remote" });
-        const active = !!this.provider.archive;
-        await this.provider.prepareArchiveActor?.(this.endpoint.configuration.actor);
-        if (!active && this.provider.archive) this.resetBinding();
+        await this.prepareArchiveActor();
         index = await this.observe("list", () => this.remoteIndex());
       }
     } finally {
@@ -4335,7 +4348,7 @@ export async function pullReplicaRejoin(
   dataScope: ReplicaDataScope | undefined,
   check: () => void,
   retired: { actor: string; digest: string }
-): Promise<void> {
+): Promise<() => Promise<void>> {
   const target = provider.targetIdentity;
   const reader = new RejoinReader(provider, () => {
     check();
@@ -4374,6 +4387,7 @@ export async function pullReplicaRejoin(
     undefined,
     dataScope
   );
+  let checkpoint: string;
   try {
     await sync.syncNow();
     const { backlog, phase, peers } = sync.status;
@@ -4389,7 +4403,7 @@ export async function pullReplicaRejoin(
     await endpoint.preparePeerHorizon?.();
     const view = await endpoint.peerView("maintenance");
     const position = await endpoint.peerPosition();
-    const checkpoint = (await endpoint.checkpointSource()).header.id;
+    checkpoint = (await endpoint.checkpointSource()).header.id;
     if (
       !position.settled ||
       position.localSequence !== "0" ||
@@ -4411,4 +4425,40 @@ export async function pullReplicaRejoin(
     await sync.stop();
   }
   reader.check();
+  const installed = await endpoint.archiveStart?.();
+  const controlled = !!provider.archive;
+  const scope = {
+    source,
+    epoch,
+    checkpoint,
+    schemaRevision,
+    protocolEpoch: endpoint.protocolEpoch,
+    profile: endpoint.profile.hash,
+  };
+  // 追赶尾部与关闭文稿可能跨过临时登记期限。替换原库前只能续接候选实际读取的起点。
+  return async () => {
+    reader.check();
+    if (!controlled) {
+      if (installed || provider.archive) throw waiting();
+      await provider.guardArchiveJoin?.();
+    } else {
+      if (!provider.archive) throw waiting();
+      const state = readReplicaArchiveState(
+        await provider.archive({
+          command: "register",
+          scope,
+          actor,
+          ...(installed ? { pin: { target: installed.target, root: installed.root } } : {}),
+        }),
+        scope
+      );
+      if (
+        !state.members.includes(actor) ||
+        state.committed?.root !== installed?.root ||
+        (installed && state.target !== installed.target)
+      )
+        throw waiting();
+    }
+    reader.check();
+  };
 }

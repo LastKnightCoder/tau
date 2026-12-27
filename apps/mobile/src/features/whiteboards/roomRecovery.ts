@@ -22,6 +22,8 @@ import {
   openRoomJournal,
   openRoomStore,
   read,
+  whiteboardLibraryKey,
+  whiteboardRoomKey,
   type RoomRecord,
   type RecoveryReceipt,
 } from "./roomJournal";
@@ -53,13 +55,20 @@ async function recoveryContext() {
   await manager.whenReady();
   const { serverUrl, deviceId } = manager;
   if (!deviceId || manager.stopped) throw new Error("协作身份不可用");
-  const databaseName = JSON.stringify(["room", context.database, serverUrl, deviceId]);
+  const databaseName = whiteboardRoomKey(context, serverUrl, deviceId);
   const check = () => {
     assertContentWriteContext(context);
     if (manager.stopped || manager.serverUrl !== serverUrl || manager.deviceId !== deviceId)
       throw new Error("白板协作身份已变化");
   };
-  return { context, serverUrl, deviceId, databaseName, check };
+  return {
+    context,
+    serverUrl,
+    deviceId,
+    databaseName,
+    library: whiteboardLibraryKey(context),
+    check,
+  };
 }
 
 const LOST_ROOM = /^(?:Error: )?COLLAB_(?:FORBIDDEN|DOCUMENT_CLOSED|NOT_FOUND):/;
@@ -99,7 +108,7 @@ async function verifyCopies({ context, check }: RecoveryContext, receipt: Recove
 }
 
 export async function unavailableBoards() {
-  const { context, serverUrl, deviceId, databaseName, check } = await recoveryContext();
+  const { context, serverUrl, deviceId, databaseName, library, check } = await recoveryContext();
   const rooms = await manager.listRooms();
   const db = await openRoomStore();
   const ids = new Set<string>();
@@ -114,13 +123,13 @@ export async function unavailableBoards() {
       if (
         Array.isArray(key) &&
         key[0] === "room" &&
-        key[1] === context.database &&
+        key[1] === library &&
         key[2] === serverUrl &&
         key[3] === deviceId &&
         typeof key[4] === "string" &&
         !rooms.has(key[4])
       ) {
-        const binding = await bindingForRoom(context.database, key[4]);
+        const binding = await bindingForRoom(library, key[4]);
         if (binding && !binding.publishing && !binding.closing) {
           ids.add(key[4]);
           linked.add(key[4]);
@@ -245,7 +254,7 @@ async function finishRecovery(
 export async function recoverUnavailableBoard(roomId: string) {
   const owner = await recoveryContext();
   const { context, serverUrl, databaseName, check } = owner;
-  const link = await bindingForRoom(context.database, roomId);
+  const link = await bindingForRoom(owner.library, roomId);
   if (link?.publishing || link?.closing) throw new Error("请先完成原白板交接");
   if (link) await verifyPersonalBoard(context, link);
   await assertLost(serverUrl, roomId, check);
@@ -257,7 +266,7 @@ export async function recoverUnavailableBoard(roomId: string) {
     check();
     if (!state) {
       if (!link || drafts.length) throw new Error("离线稿缺少匹配的基线，保留草稿");
-      await journal.saveRecovery(null, undefined, store => detachBoard(link, store));
+      await journal.saveRecovery(null, undefined, store => detachBoard(link, store, context));
       return { id: link.identity.documentId, missing: 0, receiptId: undefined };
     }
     const saved = journal.recovery;
@@ -350,7 +359,7 @@ export async function recoverUnavailableBoard(roomId: string) {
     check();
     const retained = { ...state, pending: [], rejected, blocked: true };
     await journal.saveRecovery(retained, receipt, store => {
-      if (link) detachBoard(link, store);
+      if (link) detachBoard(link, store, context);
     });
     if (!result.missing) await finishRecovery(owner, roomId, journal, retained, receipt);
     return result;
@@ -362,7 +371,7 @@ export async function recoverUnavailableBoard(roomId: string) {
 export async function discardUnavailableBoard(roomId: string, receiptId: string) {
   const owner = await recoveryContext();
   const { context, databaseName, serverUrl, check } = owner;
-  if (await bindingForRoom(context.database, roomId)) throw new Error("原白板尚未解绑");
+  if (await bindingForRoom(owner.library, roomId)) throw new Error("原白板尚未解绑");
   await assertLost(serverUrl, roomId, check);
   const journal = await openRoomJournal(JSON.stringify([databaseName, roomId]), context.generation);
   try {

@@ -13,6 +13,7 @@ export interface PendingWhiteboardUpdate {
   batchId: string;
   scope: string;
   databaseName: string;
+  draftGeneration?: string;
   documentId: string;
   clientId: string;
   sequence: number;
@@ -66,6 +67,7 @@ export const whiteboardDraftScope = (identity: WhiteboardDocumentOpen["identity"
     identity.sourceId,
     identity.baselineId,
     identity.epoch,
+    ...(identity.draftGeneration === undefined ? [] : [identity.draftGeneration]),
   ]);
 
 const scopeOf = (opened: OpenLease) => whiteboardDraftScope(opened.identity);
@@ -75,13 +77,14 @@ function earlierDraft(scope: string, opened: WhiteboardDocumentOpen) {
     const old: unknown = JSON.parse(scope);
     if (
       !Array.isArray(old) ||
-      old.length !== 5 ||
+      old.length !== (opened.identity.draftGeneration === undefined ? 5 : 6) ||
       !Number.isSafeInteger(old[4]) ||
       old[4] < 0 ||
       old[4] >= opened.identity.epoch
     )
       return false;
-    return JSON.stringify([...old.slice(0, 4), opened.identity.epoch]) === scopeOf(opened);
+    old[4] = opened.identity.epoch;
+    return JSON.stringify(old) === scopeOf(opened);
   } catch {
     return false;
   }
@@ -249,6 +252,15 @@ export class WhiteboardDocumentClient {
       if ((await this.model.receive(state)).status !== "applied") throw new Error("白板基线不完整");
     }
   }
+  private async draftsFor(identity: WhiteboardDocumentOpen["identity"], includeAlias = false) {
+    const drafts = await this.outbox.list(
+      this.target.databaseName,
+      identity.documentId,
+      includeAlias
+    );
+    // 同名重配会恢复相同的云端文档身份。旧草稿仍归原库，不能被新视图接管或清理。
+    return drafts.filter(draft => draft.draftGeneration === identity.draftGeneration);
+  }
   private async initialize(): Promise<void> {
     try {
       const opened = await this.backend.open(this.target, this.viewId);
@@ -256,7 +268,7 @@ export class WhiteboardDocumentClient {
       this.coalesceUpdates = opened.coalesceUpdates === true;
       this.opened = { leaseId, pageId, identity };
       const [drafts] = await Promise.all([
-        this.outbox.list(this.target.databaseName, opened.identity.documentId),
+        this.draftsFor(opened.identity),
         this.restoreBaseline(opened.state),
       ]);
       this.observedRevision = opened.revision;
@@ -360,6 +372,7 @@ export class WhiteboardDocumentClient {
       batchId: crypto.randomUUID(),
       scope: scopeOf(opened),
       databaseName: this.target.databaseName,
+      draftGeneration: opened.identity.draftGeneration,
       documentId: opened.identity.documentId,
       clientId: this.viewId,
       sequence: ++this.sequence,
@@ -419,6 +432,8 @@ export class WhiteboardDocumentClient {
     const opened = this.opened;
     const identity = opened.identity;
     if (
+      event.databaseName !== identity.databaseName ||
+      event.draftGeneration !== identity.draftGeneration ||
       event.documentId !== identity.documentId ||
       event.sourceId !== identity.sourceId ||
       event.baselineId !== identity.baselineId ||
@@ -654,11 +669,7 @@ export class WhiteboardDocumentClient {
           this.set({ frozen: true });
           if (this.pending.length) await this.flush();
           try {
-            const drafts = await this.outbox.list(
-              this.target.databaseName,
-              opened.identity.documentId,
-              true
-            );
+            const drafts = await this.draftsFor(opened.identity, true);
             draftsDrained = !drafts.length && !this.pending.length;
           } catch {
             // 不能证明其他窗口的草稿已落盘时继续正常关闭，下次再清理。

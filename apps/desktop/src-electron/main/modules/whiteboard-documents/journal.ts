@@ -29,6 +29,11 @@ export const journalKey = (identity: WhiteboardDocumentIdentity) =>
   ]);
 export const stateHash = (state: Uint8Array) => createHash("sha256").update(state).digest("hex");
 
+// 连接可省略一个 .db。双后缀文件去掉后缀后会指向另一库，不能连带释放。
+export function replacementLibraryNames(name: string) {
+  return [name, name.endsWith(".db.db") ? name : alternateWhiteboardDatabaseName(name)];
+}
+
 /** 本机不可替换日志；FULL/WAL 提交成功后才能发送耐久回执或广播。 */
 export class WhiteboardJournal {
   readonly db: Database.Database;
@@ -523,20 +528,25 @@ export class WhiteboardJournal {
       }[]
     ).map(row => ({ sourceId: row.source_id, kind: row.entity_kind, entityId: row.entity_id }));
   }
-  /** 整库被替换前释放该库的日志：只有已完整投影进旧库的日志才能释放，否则整体拒绝。 */
+  projectedLibraryDocuments(databaseName: string) {
+    const rows = this.db
+      .prepare(
+        "SELECT document_id FROM documents WHERE json_extract(identity,'$.databaseName') IN (?,?) AND json_extract(identity,'$.baselineId') NOT LIKE 'room:%'"
+      )
+      .all(...replacementLibraryNames(databaseName)) as { document_id: string }[];
+    for (const row of rows) {
+      const saved = this.load(row.document_id);
+      if (!saved || journalKey(saved) !== row.document_id)
+        throw new Error(`白板日志读取失败：${row.document_id}`);
+      if (saved.projectedRevision !== saved.revision || saved.projectedHash !== saved.hash)
+        throw new Error("白板仍有未保存进资料库的改动，不能替换资料库");
+    }
+    return rows;
+  }
+  /** 整库替换后再次核对两个连接名，不能只清掉其中一份日志。 */
   releaseLibrary(databaseName: string): number {
     return this.db.transaction(() => {
-      const rows = this.db
-        .prepare(
-          "SELECT document_id FROM documents WHERE json_extract(identity,'$.databaseName')=? AND json_extract(identity,'$.baselineId') NOT LIKE 'room:%'"
-        )
-        .all(databaseName) as { document_id: string }[];
-      for (const row of rows) {
-        const saved = this.load(row.document_id);
-        if (!saved) throw new Error(`白板日志读取失败：${row.document_id}`);
-        if (saved.projectedRevision !== saved.revision || saved.projectedHash !== saved.hash)
-          throw new Error("白板仍有未保存进资料库的改动，不能替换资料库");
-      }
+      const rows = this.projectedLibraryDocuments(databaseName);
       for (const row of rows)
         this.db
           .prepare("DELETE FROM checkpoint_reclaims WHERE source_key=? OR target_key=?")

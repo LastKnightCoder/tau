@@ -111,7 +111,6 @@ export async function rejoinMobileReplicaActor(input: {
     check();
   }
   const provider = await input.provider();
-  const ordinaryJoin = !provider.archive;
   const active = () => {
     check();
     if (provider.isCurrent?.() === false || target() !== destination)
@@ -135,16 +134,22 @@ export async function rejoinMobileReplicaActor(input: {
     const schedule = await registrations.readSyncConfiguration(registration.generation);
     await registrations.writeSyncConfiguration(next.generation, schedule, active);
     // 释放配对会话、关闭原库前，给追赶尾部后的安装重新留出时间。
-    if (ordinaryJoin) await provider.guardArchiveJoin?.();
+    if (!prepared.guardRejoin) throw new Error("REPLICA_ACTOR_REPLACEMENT_WAITING");
+    const renewedAt = provider.archive || provider.guardArchiveJoin ? Date.now() : undefined;
+    await prepared.guardRejoin();
     active();
     return {
       registration: next,
       async install() {
         await current(registration);
         await current(next);
+        const pending = await registrations.actorReplacement(registration);
+        const elapsed = renewedAt === undefined ? 0 : Date.now() - renewedAt;
         if (
-          (await registrations.actorReplacement(registration))?.id !== intent?.id ||
-          target() !== destination
+          pending?.id !== intent?.id ||
+          target() !== destination ||
+          elapsed < 0 ||
+          elapsed >= 15 * 60_000
         )
           throw new Error("REPLICA_REGISTRATION_CONFLICT");
         await transport<void>("replica_actor_install", {
@@ -153,6 +158,7 @@ export async function rejoinMobileReplicaActor(input: {
             expected: observed.stamp,
             retired,
             intent,
+            archive: next.archive,
             candidate: prepared.candidate,
             configuration: prepared.configuration,
           },

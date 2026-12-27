@@ -842,8 +842,15 @@ export async function installMobileReplicaLibrary(
   );
   if (typeof lease !== "string" || !lease || lease.length > 256)
     throw new Error("REPLICA_REPLY_INVALID: 候选租约回执无效");
+  let guardRejoin: (() => Promise<void>) | undefined;
   let result:
-    | { ok: true; value: typeof prepared & { configuration: CapturedSourceConfiguration } }
+    | {
+        ok: true;
+        value: typeof prepared & {
+          configuration: CapturedSourceConfiguration;
+          guardRejoin?: () => Promise<void>;
+        };
+      }
     | { ok: false; error: unknown };
   const listCheckpointObjects =
     input.checkpointProvider.list && createReplicaList(input.checkpointProvider);
@@ -972,7 +979,7 @@ export async function installMobileReplicaLibrary(
         input.signal
       );
       try {
-        await pullReplicaRejoin(
+        guardRejoin = await pullReplicaRejoin(
           worker.endpoint,
           input.rejoin.provider,
           SCHEMA_REVISION,
@@ -987,7 +994,7 @@ export async function installMobileReplicaLibrary(
     input.onProgress?.({ stage: "registering" });
     registration = await registrations.update(await current(), { phase: "active" });
     check();
-    result = { ok: true, value: { ...prepared, registration, configuration } };
+    result = { ok: true, value: { ...prepared, registration, configuration, guardRejoin } };
   } catch (error) {
     result = { ok: false, error };
   }

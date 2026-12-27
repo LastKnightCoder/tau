@@ -63,3 +63,36 @@ it("资料库别名还有未投影的编辑时，回收不能切换代次", () =
     journal.close();
   }
 });
+
+it("整库替换只释放同库的个人日志，双后缀文件不能接管相邻资料库", () => {
+  const journal = new WhiteboardJournal(":memory:");
+  try {
+    const state = Uint8Array.of(1);
+    const original = {
+      databaseName: "A.db",
+      sourceId: "source",
+      documentId: "board",
+      baselineId: "base",
+      epoch: 0,
+      revision: 1,
+      projectedRevision: 1,
+      hash: stateHash(state),
+      projectedHash: stateHash(state),
+      state,
+    };
+    const alias = { ...original, databaseName: "A" };
+    const separate = { ...original, databaseName: "A.db.db" };
+    const room = { ...alias, baselineId: "room:shared" };
+    const other = { ...original, databaseName: "B.db" };
+    for (const row of [original, alias, separate, room, other]) journal.seed(row, []);
+    journal.releaseLibrary("A.db.db");
+    expect(journal.load(journalKey(separate))).toBeNull();
+    for (const row of [original, alias, room, other])
+      expect(journal.load(journalKey(row))).toEqual(row);
+    journal.releaseLibrary("A.db");
+    for (const row of [original, alias]) expect(journal.load(journalKey(row))).toBeNull();
+    for (const row of [room, other]) expect(journal.load(journalKey(row))).toEqual(row);
+  } finally {
+    journal.close();
+  }
+});

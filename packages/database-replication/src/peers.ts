@@ -66,7 +66,7 @@ const position = (record: ReplicaPeerWatermark) =>
     )
   );
 
-type PeerRow = {
+export type PeerRow = {
   digest: string;
   payload: Uint8Array;
   actor_id: string;
@@ -88,6 +88,25 @@ const peerRecordsSql =
 const forkedPeerSql =
   "SELECT DISTINCT issuer_id FROM replica_peer_records WHERE status='known' GROUP BY issuer_id,sequence HAVING count(*)>1";
 const invalidPeerSql = "SELECT 1 FROM replica_peer_records WHERE status='invalid' LIMIT 1";
+
+export function readReplicaPeerRow(
+  row: PeerRow,
+  scope: Pick<ReplicaConfiguration, "source" | "epoch">
+) {
+  if (bytesHash(row.payload) !== row.digest)
+    throw new Error("REPLICA_PEER_INVALID: 本机设备记录损坏，原材料保留");
+  const record = decodeReplicaPeerRecord(row.payload);
+  if (record.source !== scope.source || record.epoch !== scope.epoch)
+    throw new Error("REPLICA_PEER_INVALID");
+  if (
+    record.actor !== row.actor_id ||
+    record.issuer !== row.issuer_id ||
+    BigInt(record.sequence) !== row.sequence ||
+    record.kind !== row.kind
+  )
+    throw new Error("REPLICA_PEER_INVALID: 设备投影与原包不符");
+  return { record, digest: row.digest, confirmed: row.published === 1n };
+}
 
 /** 设备声明是本机耐久元数据；退役不可被后继active声明撤销。 */
 export class ReplicaPeers {
@@ -271,22 +290,6 @@ export class ReplicaPeers {
     return value ? "known" : "invalid";
   }
 
-  private readRow(row: PeerRow) {
-    if (bytesHash(row.payload) !== row.digest)
-      throw new Error("REPLICA_PEER_INVALID: 本机设备记录损坏，原材料保留");
-    const record = decodeReplicaPeerRecord(row.payload);
-    if (record.source !== this.configuration.source || record.epoch !== this.configuration.epoch)
-      throw new Error("REPLICA_PEER_INVALID");
-    if (
-      record.actor !== row.actor_id ||
-      record.issuer !== row.issuer_id ||
-      BigInt(record.sequence) !== row.sequence ||
-      record.kind !== row.kind
-    )
-      throw new Error("REPLICA_PEER_INVALID: 设备投影与原包不符");
-    return { record, digest: row.digest, confirmed: row.published === 1n };
-  }
-
   private watermarkFork(issuer: string): string[] | undefined {
     const rows = this.db
       .prepare(
@@ -298,7 +301,7 @@ export class ReplicaPeers {
       .iterate(issuer, issuer) as Iterable<PeerRow>;
     const digests: string[] = [];
     for (const row of rows) {
-      const { record, confirmed } = this.readRow(row);
+      const { record, confirmed } = readReplicaPeerRow(row, this.configuration);
       if (!confirmed || record.kind !== "watermark") return;
       digests.push(row.digest);
     }
@@ -320,7 +323,7 @@ export class ReplicaPeers {
             .all(JSON.stringify(selection.keys.map(key => key.digest)))
         : this.db.prepare(peerRecordsSql).all()) as PeerRow[]);
     if (selection && rows.length !== selection.keys.length) throw new Error("REPLICA_PEER_INVALID");
-    const result = rows.map(row => this.readRow(row));
+    const result = rows.map(row => readReplicaPeerRow(row, this.configuration));
     if (!selection && !this.db.inTransaction && this.driver.stamp() === stamp) {
       this.#selection = {
         stamp,
@@ -346,7 +349,7 @@ export class ReplicaPeers {
         "SELECT digest,payload,actor_id,issuer_id,sequence,kind,published FROM replica_peer_records WHERE status='known'"
       )
       .iterate() as Iterable<PeerRow>;
-    for (const row of rows) this.readRow(row);
+    for (const row of rows) readReplicaPeerRow(row, this.configuration);
     const selection = this.readSelection();
     if (stamp !== this.driver.stamp()) throw new Error("REPLICA_PLAN_STALE");
     this.#page = undefined;

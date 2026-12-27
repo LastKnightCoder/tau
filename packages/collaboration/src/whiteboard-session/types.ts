@@ -1,5 +1,7 @@
 export interface WhiteboardDocumentIdentity {
   databaseName: string;
+  /** 重配安装后的本机草稿归属，不进入文档和同步身份。 */
+  draftGeneration?: string;
   documentId: string;
   sourceId: string;
   baselineId: string;

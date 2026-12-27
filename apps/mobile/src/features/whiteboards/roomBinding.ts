@@ -4,7 +4,11 @@ import {
 } from "@tau/collaboration/whiteboard-session";
 import { bytesToBase64, WHITEBOARD_DOCUMENT_VERSION } from "@tau/collaboration";
 import type { ResourceAlias } from "@tau/collaboration/replication";
-import { hash, openRoomStore, read } from "./roomJournal";
+import { hash, openRoomStore, read, whiteboardLibraryKey } from "./roomJournal";
+import {
+  assertContentWriteContext,
+  type ContentWriteContext,
+} from "../../services/content-write-context";
 import { closeDocument, publishDocument, request } from "../collaboration/core/rest";
 import { collaborationManager as manager } from "../collaboration/core/manager";
 
@@ -73,7 +77,14 @@ export async function bindingForRoom(database: string, id: string) {
   if (manager.deviceId) return load(byRoom(database, manager.serverUrl, manager.deviceId, id));
 }
 
-function check(binding: BoardBinding) {
+function checkLibrary(binding: BoardBinding, context: ContentWriteContext) {
+  assertContentWriteContext(context);
+  if (binding.identity.databaseName !== whiteboardLibraryKey(context))
+    throw new Error("白板资料库已变化，已保留共享材料");
+}
+
+function check(binding: BoardBinding, context: ContentWriteContext) {
+  checkLibrary(binding, context);
   if (
     manager.stopped ||
     manager.deviceId !== binding.deviceId ||
@@ -136,10 +147,14 @@ async function changeBinding(previous: BoardBinding | undefined, next: BoardBind
   }
 }
 
-export async function activateBinding(binding: BoardBinding, first = false) {
+export async function activateBinding(
+  binding: BoardBinding,
+  context: ContentWriteContext,
+  first = false
+) {
   const pending = binding.publishing;
   await manager.whenReady();
-  check(binding);
+  check(binding, context);
   if (!pending) return binding;
   if (first) await changeBinding(undefined, binding);
   const path = "/v1/documents/" + encodeURIComponent(binding.roomId) + "/publication";
@@ -150,14 +165,14 @@ export async function activateBinding(binding: BoardBinding, first = false) {
     });
   let result = first ? undefined : await status();
   if (!result || result.state === "PENDING") {
-    check(binding);
+    check(binding, context);
     try {
       await publishDocument(binding.serverUrl, binding.roomId, bytesToBase64(pending.state));
     } catch (error) {
       // 明确拒绝的候选不能在每次打开时锁死原稿。只有服务端原子取消成功才能解绑。
       const observed = await status().catch(() => undefined);
       if (observed?.state === "PENDING") {
-        check(binding);
+        check(binding, context);
         const cancelled = await request<{ state: string }>({
           serverUrl: binding.serverUrl,
           path: path + "/cancel",
@@ -182,12 +197,13 @@ export async function activateBinding(binding: BoardBinding, first = false) {
     throw new Error("共享发布结果尚未确认，已保留原稿");
   const active = { ...binding, publishing: undefined };
   await changeBinding(binding, active);
-  check(binding);
+  check(binding, context);
   return active;
 }
 
 export async function finishBoardReturn(
   binding: BoardBinding,
+  context: ContentWriteContext,
   save: (result: BoardReturn) => Promise<void>,
   prepared?: BoardReturn
 ) {
@@ -196,12 +212,12 @@ export async function finishBoardReturn(
   if (!result || result.hash !== (await hash(result.candidate)))
     throw new Error("白板回写候选缺失或损坏");
   if (prepared) {
-    check(row);
+    check(row, context);
     row = { ...row, closing: prepared };
     await changeBinding(binding, row);
   }
   if (!result.closed) {
-    check(row);
+    check(row, context);
     try {
       const receipt = await closeDocument(row.serverUrl, row.roomId, result.revision);
       if (!receipt.ok || receipt.revision !== result.revision)
@@ -220,12 +236,18 @@ export async function finishBoardReturn(
     await changeBinding(row, closed);
     row = closed;
   }
+  // 已关房的结果可以离线续办，但不能交给重配后的同名资料库。
+  checkLibrary(row, context);
   await save(result);
   await changeBinding(row, undefined);
 }
 
-export function detachBoard(binding: BoardBinding, store: IDBObjectStore) {
-  check(binding);
+export function detachBoard(
+  binding: BoardBinding,
+  store: IDBObjectStore,
+  context: ContentWriteContext
+) {
+  check(binding, context);
   if (binding.closing || binding.publishing) throw new Error("原白板仍有交接任务");
   writeBinding(store, binding, undefined);
 }

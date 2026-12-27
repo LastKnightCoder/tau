@@ -566,6 +566,131 @@ fn lost_publication_journal_cannot_recreate_the_logical_library_or_reuse_its_gen
 }
 
 #[test]
+fn rejoin_only_accepts_pruned_watermarks_covered_by_the_paired_archive() {
+    use super::super::actor_replacement::{verify_confirmed_peers, ArchivePin};
+    use super::super::replica_json::canonical_bytes;
+    use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
+
+    let pin = ArchivePin {
+        root: "a".repeat(64),
+        target: "b".repeat(64),
+        checkpoint: "cloud".into(),
+    };
+    let profile = "c".repeat(64);
+    let open = |actor: &str, checkpoint: Value, marker: &[u8]| {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!(
+            "../../../../../packages/db-schema/schema/main/54_replication.sql"
+        ))
+        .unwrap();
+        db.execute(
+            "INSERT INTO replica_state VALUES('main','source','epoch',?1,?2,0,1,0,?3,?4)",
+            rusqlite::params![
+                profile,
+                actor,
+                canonical_bytes(&checkpoint).unwrap(),
+                marker
+            ],
+        )
+        .unwrap();
+        db
+    };
+    let previous = open("removed", json!({"id":"cloud"}), b"replica-rows-v3");
+    let checkpoint = json!({
+        "id":"cloud",
+        "archive":{"root":pin.root,"target":pin.target,"clock":"7","covered":{"phone":"5","desktop":"2"}}
+    });
+    let incoming = open("fresh", checkpoint.clone(), b"replica-rows-v3-archive-v1");
+    let add = |db: &Connection, record: &Value| {
+        let bytes = canonical_bytes(record).unwrap();
+        let sequence = record["sequence"].as_str().unwrap().parse::<i64>().unwrap();
+        db.execute(
+            "INSERT INTO replica_peer_records VALUES(?1,?2,'known',?3,?4,?5,?6,1)",
+            rusqlite::params![
+                format!("{:x}", Sha256::digest(&bytes)),
+                bytes,
+                record["actor"].as_str().unwrap(),
+                record["issuer"].as_str().unwrap(),
+                sequence,
+                record["kind"].as_str().unwrap(),
+            ],
+        )
+        .unwrap();
+    };
+    let old = json!({
+        "format":"tau-replica-peer","version":1,"source":"source","epoch":"epoch",
+        "issuer":"phone","actor":"phone","sequence":"9","updatedAt":1,"kind":"watermark",
+        "protocolEpoch":1,"schemaRevision":1,"profile":profile,"checkpoint":"cloud",
+        "applied":{"phone":"4","desktop":"2"},"settled":true,"name":"phone"
+    });
+    let mut next = old.clone();
+    next["sequence"] = json!("10");
+    next["applied"]["phone"] = json!("5");
+    add(&previous, &old);
+    add(&incoming, &next);
+    let verify = || verify_confirmed_peers(&previous, &incoming, Some(&pin));
+    verify().unwrap();
+    assert!(verify_confirmed_peers(&previous, &incoming, None).is_err());
+    let ordinary = open("fresh", checkpoint, b"replica-rows-v3");
+    add(&ordinary, &next);
+    assert!(verify_confirmed_peers(&previous, &ordinary, Some(&pin)).is_err());
+    let wrong = ArchivePin {
+        root: "d".repeat(64),
+        target: pin.target.clone(),
+        checkpoint: pin.checkpoint.clone(),
+    };
+    assert!(verify_confirmed_peers(&previous, &incoming, Some(&wrong)).is_err());
+    for change in [
+        json!({"actor":"other","issuer":"other"}),
+        json!({"epoch":"different"}),
+        json!({"source":"different"}),
+        json!({"checkpoint":"different"}),
+        json!({"protocolEpoch":2}),
+        json!({"sequence":"9"}),
+        json!({"sequence":"8"}),
+        json!({"settled":false}),
+        json!({"applied":{"phone":"6","desktop":"1"}}),
+    ] {
+        let mut failed = next.clone();
+        failed
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        incoming
+            .execute("DELETE FROM replica_peer_records", [])
+            .unwrap();
+        add(&incoming, &failed);
+        assert!(verify().is_err(), "{change}");
+    }
+    incoming
+        .execute("DELETE FROM replica_peer_records", [])
+        .unwrap();
+    add(&incoming, &next);
+    // 设备退役前最后一次报告未结清，上一份结清水位仍可证明更早被回收的记录。
+    let mut unfinished = next.clone();
+    unfinished["sequence"] = json!("11");
+    unfinished["settled"] = json!(false);
+    add(&incoming, &unfinished);
+    verify().unwrap();
+    let mut fork = old.clone();
+    fork["updatedAt"] = json!(2);
+    add(&previous, &fork);
+    assert!(verify().is_err());
+    previous
+        .execute("DELETE FROM replica_peer_records", [])
+        .unwrap();
+    add(
+        &previous,
+        &json!({
+            "format":"tau-replica-peer","version":1,"source":"source","epoch":"epoch",
+            "issuer":"phone","actor":"removed","sequence":"9","updatedAt":1,"kind":"retirement"
+        }),
+    );
+    assert!(verify().is_err());
+}
+
+#[test]
 fn rejoin_rejects_late_writes_and_only_installs_the_fresh_candidate_after_retry() {
     use super::super::{actor_replacement, replica_commit};
     use sha2::{Digest, Sha256};
@@ -588,31 +713,46 @@ fn rejoin_rejects_late_writes_and_only_installs_the_fresh_candidate_after_retry(
         .unwrap();
     };
     checkpoint(&db, "cloud");
-    let candidate = ReplicaLibraryRequest {
-        id: "next".into(),
-        name: "rejoin-next.db".into(),
-        intent: "b".repeat(64),
+    let prepare = |id: &str| {
+        let candidate = ReplicaLibraryRequest {
+            id: id.into(),
+            name: format!("rejoin-{id}.db"),
+            intent: "b".repeat(64),
+        };
+        let config = CaptureConfiguration {
+            actor: "replacement".into(),
+            generation: candidate.id.clone(),
+            ..old.configuration.clone()
+        };
+        let mut incoming = replica_library::prepare(&fixture.0, &candidate).unwrap();
+        incoming.execute_batch("INSERT INTO library_identity VALUES(1,'source','baseline',NULL,1);INSERT INTO home_panel_layout VALUES('cloud',1,0,1)").unwrap();
+        capture::configure(&mut incoming, &config).unwrap();
+        incoming.execute("INSERT INTO replica_state VALUES('main','source','epoch',?1,'replacement',0,1,0,x'CAFE',CAST('replica-rows-v3' AS BLOB))",[&config.profile_hash]).unwrap();
+        checkpoint(&incoming, "cloud");
+        (candidate, config, incoming)
     };
-    let config = CaptureConfiguration {
-        actor: "replacement".into(),
-        generation: candidate.id.clone(),
-        ..old.configuration.clone()
-    };
-    let request = |expected: String| {
-        serde_json::from_value::<actor_replacement::ActorInstallRequest>(serde_json::json!({
-            "scope":{"database":old.candidate.name, "configuration":old.configuration},
-            "retired":{"actor":"mobile","digest":digest},
-            "expected":expected, "candidate":candidate, "configuration":config
-        }))
-        .unwrap()
-    };
-    let mut incoming = replica_library::prepare(&fixture.0, &candidate).unwrap();
-    incoming.execute_batch("INSERT INTO library_identity VALUES(1,'source','baseline',NULL,1);INSERT INTO home_panel_layout VALUES('cloud',1,0,1)").unwrap();
-    capture::configure(&mut incoming, &config).unwrap();
-    incoming.execute("INSERT INTO replica_state VALUES('main','source','epoch',?1,'replacement',0,1,0,x'CAFE',CAST('replica-rows-v3' AS BLOB))",[&config.profile_hash]).unwrap();
-    checkpoint(&incoming, "cloud");
-    drop(incoming);
+    let install_request =
+        |candidate: &ReplicaLibraryRequest, config: &CaptureConfiguration, expected: String| {
+            serde_json::from_value::<actor_replacement::ActorInstallRequest>(serde_json::json!({
+                "scope":{"database":old.candidate.name, "configuration":old.configuration},
+                "retired":{"actor":"mobile","digest":digest},
+                "expected":expected, "candidate":candidate, "configuration":config
+            }))
+            .unwrap()
+        };
     let observed = replica_commit::token(&db).unwrap();
+    // 即使云端材料完整，普通代次会复用旧库白板待写键，不能作为重配目标。
+    let (ordinary, unscoped, incoming) = prepare("next");
+    record(&incoming);
+    drop(incoming);
+    let invalid = install_request(&ordinary, &unscoped, observed.clone());
+    assert!(actor_replacement::install(&fixture.0, &db, &invalid)
+        .unwrap_err()
+        .starts_with("REPLICA_ACTOR_REPLACEMENT_INVALID"));
+    replica_library::verify_generation(&db, &old.candidate.id).unwrap();
+    let (candidate, config, incoming) = prepare("rejoin-next");
+    drop(incoming);
+    let request = |expected| install_request(&candidate, &config, expected);
     // 仅有原库移除声明，不能授权来历未核实的新库替换。
     assert!(actor_replacement::install(&fixture.0, &db, &request(observed.clone())).is_err());
     let incoming = replica_library::open(&fixture.0, &candidate).unwrap();
@@ -701,8 +841,8 @@ fn rejoin_staging_retries_empty_directory_but_preserves_unowned_database() {
     let fixture = Fixture::new();
     let generation = &fixture.1.candidate.id;
     let candidate = ReplicaLibraryRequest {
-        id: "interrupted".into(),
-        name: "rejoin-interrupted.db".into(),
+        id: "rejoin-interrupted".into(),
+        name: "rejoin-rejoin-interrupted.db".into(),
         intent: "f".repeat(64),
     };
     assert!(!stage(&fixture.0, generation, &candidate).unwrap());

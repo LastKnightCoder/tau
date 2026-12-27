@@ -74,6 +74,7 @@ class DraftDatabase implements WhiteboardOutbox {
           if (!row) return;
           if (
             row.databaseName !== expected.databaseName ||
+            row.draftGeneration !== expected.draftGeneration ||
             row.documentId !== expected.documentId ||
             row.scope !== expected.scope ||
             row.clientId !== expected.clientId ||

@@ -739,11 +739,44 @@ it("桌面自动封存共同进度，手机凭正式根加入后可以继续双�
     )
   ).rejects.toThrow();
   expect(title()).toBe("five");
-  await pullReplicaRejoin(fresh, provider, 1, undefined, () => undefined, {
+  const registrations: ReplicaArchiveCommand[] = [];
+  let response: typeof head | undefined;
+  const rejoining = {
+    ...provider,
+    targetIdentity: "a".repeat(64),
+    async archive(request: ReplicaArchiveCommand) {
+      if (request.command === "register") {
+        registrations.push(request);
+        if (response) return response;
+      }
+      if (!joiner.archive) throw new Error("配对服务未提供归档接口");
+      return joiner.archive(request);
+    },
+  };
+  const guard = await pullReplicaRejoin(fresh, rejoining, 1, undefined, () => undefined, {
     actor: "phone",
     digest,
   });
   expect(title()).toBe("seven");
+  expect(outbound).toEqual([]);
+  expect(registrations).toEqual([]);
+  // 追完尾段后，临时登记可能已到期。安装前只允许按原来的设备和正式根续期。
+  response = changed;
+  await expect(guard()).rejects.toThrow();
+  response = { ...head, members: head.members.filter(actor => actor !== "new") };
+  await expect(guard()).rejects.toThrow();
+  response = undefined;
+  rejoining.targetIdentity = "b".repeat(64);
+  const beforeRebinding = [...registrations];
+  await expect(guard()).rejects.toThrow();
+  expect(registrations).toEqual(beforeRebinding);
+  rejoining.targetIdentity = "a".repeat(64);
+  await guard();
+  expect(registrations.at(-1)).toMatchObject({
+    command: "register",
+    actor: "new",
+    pin: { root: pin.root, target: pin.target },
+  });
   expect(outbound).toEqual([]);
   await next.start();
   await next.flush();

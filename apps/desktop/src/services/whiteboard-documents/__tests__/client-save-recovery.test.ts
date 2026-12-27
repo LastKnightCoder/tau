@@ -126,27 +126,32 @@ it("补齐成功但回执丢失时重试同一材料，不重复创建或推进�
   expect(reopened.model.text(id, "source").toString()).toBe("数据治理·回执");
 });
 
-it.each(["databaseName", "documentId", "sourceId", "baselineId", "epoch"] as const)(
-  "补齐快照的 %s 变化时拒绝混入，原草稿逐字节保留",
-  async field => {
-    const f = await fixture(),
-      backend = f.backend(1),
-      client = await f.open(1, backend.api);
-    const { id } = applyUnstagedBatch(client, f.contract.id);
-    const snapshot = backend.api.snapshot;
-    backend.api.snapshot = async lease => {
-      const result = await snapshot(lease);
-      if (field === "epoch") result.identity.epoch++;
-      else result.identity[field] += "-other";
-      return result;
-    };
-    edit(client, id, "·原草稿");
-    const before = [...f.outbox.records.values()].map(record => structuredClone(record));
-    await expect(client.flush()).rejects.toThrow("基线已变化");
-    expect([...f.outbox.records.values()]).toEqual(before);
-    expect(f.sessions.snapshot(client.leaseId!, 1).revision).toBe(0);
-  }
-);
+it.each([
+  "databaseName",
+  "documentId",
+  "sourceId",
+  "baselineId",
+  "epoch",
+  "draftGeneration",
+] as const)("补齐快照的 %s 变化时拒绝混入，原草稿逐字节保留", async field => {
+  const f = await fixture(),
+    backend = f.backend(1),
+    client = await f.open(1, backend.api);
+  const { id } = applyUnstagedBatch(client, f.contract.id);
+  const snapshot = backend.api.snapshot;
+  backend.api.snapshot = async lease => {
+    const result = await snapshot(lease);
+    if (field === "epoch") result.identity.epoch++;
+    else if (field === "draftGeneration") result.identity.draftGeneration = "rejoined";
+    else result.identity[field] += "-other";
+    return result;
+  };
+  edit(client, id, "·原草稿");
+  const before = [...f.outbox.records.values()].map(record => structuredClone(record));
+  await expect(client.flush()).rejects.toThrow("基线已变化");
+  expect([...f.outbox.records.values()]).toEqual(before);
+  expect(f.sessions.snapshot(client.leaseId!, 1).revision).toBe(0);
+});
 
 it("补齐仍缺依赖时结束本轮保存并保留材料，不无限重试", async () => {
   const f = await fixture(),
@@ -161,6 +166,49 @@ it("补齐仍缺依赖时结束本轮保存并保留材料，不无限重试", a
   expect(backend.api.append).toHaveBeenCalledTimes(2);
   expect(f.outbox.records.size).toBe(2);
   expect(client.model.text(id, "source").toString()).toBe("数据治理·保留");
+});
+
+// 重配可能恢复完全相同的云端身份，旧窗口的待写和迟到广播都不能进入新库。
+it("同名重配隔离原库及上次重配的草稿，同一安装重开仍补发自己的修改", async () => {
+  const f = await fixture();
+  const interrupt = async (owner: number, text: string) => {
+    const backend = f.backend(owner);
+    backend.api.append = async () => {
+      throw new Error("offline");
+    };
+    const client = await f.open(owner, backend.api);
+    expect(client.model.text(f.id, "source").toString()).toBe("");
+    edit(client, f.id, text);
+    await expect(client.flush()).rejects.toThrow("offline");
+    const leaseId = client.leaseId;
+    if (!leaseId) throw new Error("离线视图的白板租约已失效");
+    const identity = f.sessions.snapshot(leaseId, owner).identity;
+    const record = [...f.outbox.records.values()].find(row => row.clientId === client.viewId);
+    if (!record) throw new Error("离线输入没有保存");
+    client.dispose();
+    f.sessions.abandon(owner);
+    return { ...identity, revision: 1, projectedRevision: 1, update: record.update };
+  };
+  const install = f.db.prepare(
+    "INSERT OR REPLACE INTO schema_meta(key,value,updated_at) VALUES('replica:rejoin',?,0)"
+  );
+  const original = await interrupt(1, "原库");
+  install.run("first");
+  const previous = await interrupt(2, "第一次重配");
+  const retained = structuredClone(f.outbox.records);
+  install.run("second");
+  await interrupt(3, "本次修改");
+  const backend = f.backend(4);
+  const reopened = await f.open(4, backend.api);
+  for (const listener of backend.listeners) {
+    listener(original);
+    listener(previous);
+  }
+  await reopened.flush();
+  expect(reopened.model.text(f.id, "source").toString()).toBe("本次修改");
+  expect(f.outbox.records).toEqual(retained);
+  const another = await f.open(5);
+  expect(another.model.text(f.id, "source").toString()).toBe("本次修改");
 });
 
 it("窗口已关闭且只剩残缺旧草稿时不伪造恢复或清空原记录", async () => {

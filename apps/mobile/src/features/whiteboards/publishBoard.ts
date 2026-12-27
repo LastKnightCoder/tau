@@ -7,6 +7,7 @@ import {
 } from "@tau/collaboration";
 import * as Y from "yjs";
 import { collabResource, uploadResource } from "../../services/tauri";
+import { assertContentWriteContext } from "../../services/content-write-context";
 import { collaborationManager as manager } from "../collaboration/core/manager";
 import { inkFiles } from "./roomAssets";
 import { activateBinding, bindingForBoard } from "./roomBinding";
@@ -26,7 +27,7 @@ export async function publishBoard(session: MobileBoardSession, pageIds: string[
     throw new Error("已共享的白板不能再次发布");
   await session.client.flush();
   const existing = await bindingForBoard(session.identity);
-  if (existing) return (await activateBinding(existing)).roomId;
+  if (existing) return (await activateBinding(existing, session.context)).roomId;
   const snapshot = session.client.model.read();
   if (snapshot.recovery.length || snapshot.pages.some(page => page.recovery.length))
     throw new Error("请先处理白板恢复区再发起共享");
@@ -46,6 +47,7 @@ export async function publishBoard(session: MobileBoardSession, pageIds: string[
   const { serverUrl, deviceId } = manager;
   if (!deviceId || manager.stopped) throw new Error("协作暂不可用");
   function check() {
+    assertContentWriteContext(session.context);
     if (
       session.client.isDisposed ||
       manager.deviceId !== deviceId ||
@@ -134,6 +136,7 @@ export async function publishBoard(session: MobileBoardSession, pageIds: string[
         mapping: job.mapping,
         publishing: { key, state: job.state },
       },
+      session.context,
       true
     );
     check();

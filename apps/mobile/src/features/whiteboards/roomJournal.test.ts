@@ -18,7 +18,22 @@ import {
   stageBoardUpdate,
   drainRecoveredBatches,
   recoveryBatches,
+  whiteboardLibraryKey,
+  whiteboardRoomKey,
+  hash,
 } from "./roomJournal";
+
+import { activateBinding, finishBoardReturn, type BoardBinding } from "./roomBinding";
+import {
+  activeDatabase,
+  databaseReplacementState,
+  setActiveDatabase,
+} from "../../services/database-runtime";
+
+const device = vi.hoisted(() => ({ deviceId: "tablet", serverUrl: "https://server.invalid" }));
+vi.mock("../collaboration/core/manager", () => ({
+  collaborationManager: { ...device, stopped: false, whenReady: async () => undefined },
+}));
 
 const gateway = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: gateway }));
@@ -189,4 +204,89 @@ it("清理期间另一视图补交的批次保留，不能继续清空恢复日�
     drainRecoveredBatches(outbox, "db", "board", saved, () => undefined)
   ).rejects.toThrow();
   expect(queue).toEqual([late]);
+});
+
+it("同名重配后旧房间不能接管新库，也不能将已关房的候选写回新库", async () => {
+  const database = "personal.db";
+  const previous = activeDatabase();
+  setActiveDatabase(database);
+  try {
+    const library = (generation: string) => ({
+      database,
+      generation,
+      version: databaseReplacementState().version,
+    });
+    const original = library("ordinary"),
+      first = library("rejoin-first"),
+      second = library("rejoin-second");
+    const candidate = new Uint8Array([1, 2, 3]);
+    const binding: BoardBinding = {
+      ...device,
+      roomId: "same-room",
+      identity: {
+        databaseName: database,
+        sourceId: "library",
+        documentId: "board",
+        baselineId: "same-base",
+        epoch: 0,
+      },
+      pageIds: [],
+      mapping: {},
+      original: candidate,
+      sourceHash: await hash(candidate),
+      closing: {
+        candidate,
+        hash: await hash(candidate),
+        revision: "last",
+        closed: true,
+        additions: {},
+      },
+    };
+    await activateBinding(binding, original);
+    const saved: Uint8Array[] = [];
+    for (const context of [first, second]) {
+      await expect(activateBinding(binding, context)).rejects.toThrow();
+      await expect(
+        finishBoardReturn(binding, context, async result => {
+          saved.push(result.candidate);
+        })
+      ).rejects.toThrow();
+      expect(saved).toEqual([]);
+      binding.identity.databaseName = whiteboardLibraryKey(context);
+      await activateBinding(binding, context);
+    }
+  } finally {
+    setActiveDatabase(previous);
+  }
+});
+
+it("清理重配后的房间恢复稿不触碰同名原库和前一次重配的离线输入", async () => {
+  const roomId = "room";
+  const room = (generation: string) =>
+    whiteboardRoomKey({ database: "personal.db", generation }, device.serverUrl, device.deviceId);
+  const drafts = ["original", "rejoin-first", "rejoin-second"].map((generation, index) => ({
+    batchId: generation,
+    scope: "same-epoch",
+    databaseName: room(generation),
+    documentId: roomId,
+    clientId: "view",
+    sequence: index + 1,
+    update: new Uint8Array([index]),
+  }));
+  let queue = [...drafts];
+  const outbox = {
+    async list(databaseName: string, documentId: string) {
+      return queue.filter(
+        row => row.databaseName === databaseName && row.documentId === documentId
+      );
+    },
+    async removeUnchanged(records: readonly PendingWhiteboardUpdate[]) {
+      queue = queue.filter(row => !records.includes(row));
+    },
+  };
+  for (const draft of drafts.slice(1).reverse()) {
+    const receipt = await recoveryBatches([draft]);
+    await drainRecoveredBatches(outbox, room(draft.batchId), roomId, receipt, () => undefined);
+    expect(queue).toEqual(drafts.slice(0, draft.sequence - 1));
+  }
 });

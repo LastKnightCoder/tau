@@ -540,20 +540,21 @@ describe("W4 主进程白板会话与耐久投影", () => {
     const old = await f.sessions.open("A", f.created.contentIds[0], 1, "old");
     await f.sessions.append(old.leaseId, 1, "offline", editRejoinTitle(old.state, "本机"));
     await f.sessions.release(old.leaseId, 1);
-    f.sessions.releaseLibrary("A");
+    f.sessions.releaseLibrary("A.db");
+    expect(f.journal.load(journalKey(old.identity))).toBeNull();
     f.swap(cloud);
     const fresh = await f.sessions.open("A", f.created.contentIds[0], 1, "fresh");
     expect(document(fresh.state).title.toString()).toBe(document(old.state).title.toString());
     expect(discarded(f)).toEqual([]);
   });
-  it("资料库替换前仍有未投影或在编的白板时拒绝释放日志", async () => {
+  it.each(["A", "A.db"])("从 %s 替换资料库时仍有未投影或在编的白板就拒绝释放日志", async name => {
     const f = await fixture(),
       a = await f.sessions.open("A", f.created.contentIds[0], 1, "a");
-    expect(() => f.sessions.releaseLibrary("A")).toThrow("仍在编辑");
+    expect(() => f.sessions.releaseLibrary(name)).toThrow("仍在编辑");
     await f.sessions.release(a.leaseId, 1);
     // 模拟日志已提交但尚未投影进主库的改动
     f.journal.db.prepare("UPDATE documents SET projected_hash='pending'").run();
-    expect(() => f.sessions.releaseLibrary("A")).toThrow("未保存进资料库");
+    expect(() => f.sessions.releaseLibrary(name)).toThrow("未保存进资料库");
     expect(f.journal.load(journalKey(a.identity))).not.toBeNull();
   });
   it.each(["主库", "日志"])(

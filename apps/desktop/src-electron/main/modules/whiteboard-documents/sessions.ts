@@ -29,7 +29,13 @@ import {
   replicaDatabaseBatch,
   replicaDatabaseProfile,
 } from "../database-replication/managed";
-import { WhiteboardJournal, journalKey, stateHash, type JournalDocument } from "./journal";
+import {
+  WhiteboardJournal,
+  journalKey,
+  replacementLibraryNames,
+  stateHash,
+  type JournalDocument,
+} from "./journal";
 import {
   WhiteboardDocumentRepository,
   type WhiteboardRelationCounter,
@@ -90,6 +96,7 @@ function resourceVersionReader(db: Database.Database) {
 
 interface Session {
   personalKey?: string;
+  draftGeneration?: string;
   value: JournalDocument;
   needsReclaim: boolean;
   db: Database.Database;
@@ -121,6 +128,23 @@ function documentIdentity({
   epoch,
 }: JournalDocument) {
   return { databaseName, documentId, sourceId, baselineId, epoch };
+}
+
+function viewIdentity(session: Session) {
+  const identity = documentIdentity(session.value);
+  return session.draftGeneration === undefined
+    ? identity
+    : { ...identity, draftGeneration: session.draftGeneration };
+}
+
+function readDraftGeneration(db: Database.Database) {
+  const value = db
+    .prepare("SELECT value FROM schema_meta WHERE key='replica:rejoin'")
+    .pluck()
+    .get();
+  if (value === undefined) return;
+  if (typeof value !== "string" || !value) throw new Error("无法核对重配后的白板草稿归属");
+  return value;
 }
 
 export class WhiteboardDocumentSessions {
@@ -384,11 +408,7 @@ export class WhiteboardDocumentSessions {
     )) {
       try {
         this.emit(owner, {
-          databaseName: session.value.databaseName,
-          documentId: session.value.documentId,
-          sourceId: session.value.sourceId,
-          baselineId: session.value.baselineId,
-          epoch: session.value.epoch,
+          ...viewIdentity(session),
           ...this.receipt(session),
           ...(update ? { update } : {}),
           ...(origin?.owner === owner ? { originViewId: origin.viewId } : {}),
@@ -675,7 +695,7 @@ export class WhiteboardDocumentSessions {
     lease.pageId = pageId;
     this.leases.set(lease.id, lease);
     return {
-      identity: documentIdentity(session.value),
+      identity: viewIdentity(session),
       leaseId: lease.id,
       ...(this.replicated(databaseName) && !session.shared ? { coalesceUpdates: true } : {}),
       pageId: lease.pageId,
@@ -783,6 +803,7 @@ export class WhiteboardDocumentSessions {
       const session: Session = {
         value,
         db: repo.db,
+        draftGeneration: readDraftGeneration(repo.db),
         shared: facts.shared,
         needsReclaim: facts.needsReclaim,
       };
@@ -1203,7 +1224,7 @@ export class WhiteboardDocumentSessions {
   snapshot(leaseId: string, owner: number): WhiteboardDocumentOpen {
     const { lease, session } = this.require(leaseId, owner);
     return {
-      identity: documentIdentity(session.value),
+      identity: viewIdentity(session),
       leaseId,
       pageId: lease.pageId,
       state: new Uint8Array(session.value.state),
@@ -1366,12 +1387,17 @@ export class WhiteboardDocumentSessions {
   }
   /** 资料库文件被整体替换前调用：先排空关库流程已完成，这里只释放旧库的内存会话与本机日志。 */
   releaseLibrary(databaseName: string): number {
-    const owned = [...this.sessions].filter(
-      ([, session]) => session.value.databaseName === databaseName
+    const names = replacementLibraryNames(databaseName);
+    const owned = [...this.sessions].filter(([, session]) =>
+      names.includes(session.value.databaseName)
     );
     if (owned.some(([key]) => [...this.leases.values()].some(lease => lease.key === key)))
       throw new Error("白板仍在编辑，不能替换资料库");
-    if (owned.some(([key]) => this.pendingWrites.has(key) || this.opening.has(key)))
+    if (
+      [...this.pendingWrites.keys(), ...this.opening.keys()].some(key =>
+        names.includes(JSON.parse(key)[0])
+      )
+    )
       throw new Error("白板仍在保存，不能替换资料库");
     const released = this.journal.releaseLibrary(databaseName);
     for (const [key, session] of owned) {
