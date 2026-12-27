@@ -1,0 +1,1205 @@
+/* 移动端任务中心 · 长按拖拽排序与层级调整交互设计稿
+ * 严格遵循 Tau 暖纸设计语言与裁决规则：
+ * - 引用 @tau/themes/src/tokens.css，支持 6 套主题族 × 浅/深双模式；
+ * - 纸面容器（--tau-bg-surface）内部严禁嵌套 --tau-bg-page，纸内槽位仅用纯净纸底 + 导引线或 --tau-bg-hover；
+ * - 浮层卡片保持 100% 不透明实底（--tau-bg-surface），不做半透明残影叠字；
+ * - 导航、按钮、输入框与行式列表全部使用系统无衬线字体。
+ */
+:root {
+  --font:
+    -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei",
+    sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* 暖纸默认兜底（tokens.css 的 [data-theme][data-mode] 选择器权重更高，切换主题时自动覆盖） */
+  --tau-bg-page: #f3eee2;
+  --tau-bg-surface: #fffdf9;
+  --tau-bg-surface-hover: #f6f3ef;
+  --tau-bg-track: #e0d6c3;
+  --tau-bg-hover: rgba(67, 57, 44, 0.055);
+  --tau-bg-press: rgba(67, 57, 44, 0.095);
+  --tau-bg-selected: rgba(217, 119, 87, 0.12);
+  --tau-ink-1: #43392c;
+  --tau-ink-2: #6a5c49;
+  --tau-ink-3: #a89a85;
+  --tau-ink-inverse: #fff8ef;
+  --tau-line-1: #e9e1d2;
+  --tau-line-2: rgba(233, 225, 210, 0.55);
+  --tau-accent: hsl(22 58% 42%);
+  --tau-accent-hover: hsl(22 58% 35%);
+  --tau-accent-soft: hsla(22, 58%, 42%, 0.12);
+  --tau-accent-text: #a05236;
+  --tau-ok: #61795f;
+  --tau-ok-soft: #e5ede2;
+  --tau-warn: #a38c4d;
+  --tau-warn-soft: #f6efd6;
+  --tau-danger: #b0564d;
+  --tau-danger-soft: #f6e3e0;
+  --tau-info: #5c7d99;
+  --tau-info-soft: #e2ebf3;
+  --tau-shadow-card: 0 1px 2px rgba(120, 100, 70, 0.05), 0 10px 24px -14px rgba(120, 100, 70, 0.18);
+  --tau-shadow-lift: 0 1px 2px rgba(120, 100, 70, 0.06), 0 6px 16px -10px rgba(120, 100, 70, 0.24);
+  --tau-shadow-float: 0 16px 40px -12px rgba(120, 100, 70, 0.42);
+
+  --canvas-bg: color-mix(in srgb, var(--tau-bg-track) 40%, var(--tau-bg-page));
+  --phone-w: 375px;
+  --phone-h: 790px;
+  --phone-scale: 0.87;
+  --depth-step: 18px;
+}
+
+@media (max-width: 1580px) {
+  :root {
+    --phone-scale: 0.79;
+  }
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  font-family: var(--font);
+  background: var(--canvas-bg);
+  color: var(--tau-ink-1);
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+svg.ic {
+  display: block;
+  flex-shrink: 0;
+}
+
+code {
+  font: 11.5px/1.35 var(--mono);
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--tau-line-1);
+  background: var(--tau-bg-surface);
+}
+
+/* ── 顶部控制台 ── */
+.doc-head {
+  position: sticky;
+  top: 0;
+  z-index: 80;
+  background: color-mix(in srgb, var(--canvas-bg) 94%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--tau-line-1);
+  padding: 12px 22px 10px;
+}
+
+.doc-head-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.doc-title-wrap {
+  flex: 1;
+  min-width: 280px;
+}
+
+.doc-title {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.doc-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--tau-ink-2);
+  line-height: 1.45;
+}
+
+.doc-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.seg-group {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  gap: 2px;
+}
+
+.seg-btn {
+  height: 27px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tau-ink-2);
+  transition:
+    background 0.14s ease,
+    color 0.14s ease;
+  white-space: nowrap;
+}
+
+.seg-btn:hover {
+  color: var(--tau-ink-1);
+}
+
+.seg-btn.on {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-weight: 800;
+}
+
+.ctrl-select,
+.ctrl-btn {
+  height: 33px;
+  padding: 0 11px;
+  border-radius: 10px;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tau-ink-1);
+}
+
+.ctrl-btn:hover,
+.ctrl-select:hover {
+  background: var(--tau-bg-surface-hover);
+}
+
+/* 联动状态栏 */
+.scene-bar {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--tau-line-1);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.scene-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--tau-ink-3);
+  margin-right: 2px;
+}
+
+.scene-pill {
+  height: 27px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tau-ink-2);
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  transition: all 0.14s ease;
+}
+
+.scene-pill:hover {
+  color: var(--tau-ink-1);
+}
+
+.scene-pill.on {
+  background: var(--tau-accent);
+  border-color: transparent;
+  color: var(--tau-ink-inverse);
+  font-weight: 700;
+}
+
+/* ── 舞台与提示条 ── */
+.stage-wrap {
+  padding: 16px 20px 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.stage-banner {
+  width: 100%;
+  max-width: 1460px;
+  padding: 10px 15px;
+  border-radius: 14px;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  box-shadow: var(--tau-shadow-card);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--tau-ink-2);
+}
+
+.stage-banner strong {
+  color: var(--tau-ink-1);
+}
+
+.banner-pills {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hint-pill {
+  height: 23px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-size: 11.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+}
+
+.frames-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 22px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+body.single-view {
+  --phone-scale: 1;
+}
+
+.device-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+}
+
+.device-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--tau-ink-1);
+}
+
+.device-sub {
+  font-size: 11.5px;
+  color: var(--tau-ink-2);
+  margin-top: -2px;
+  text-align: center;
+  max-width: 340px;
+}
+
+.plan-badge {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.plan-badge.accent {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+}
+
+.plan-badge.info {
+  background: var(--tau-info-soft);
+  color: var(--tau-info);
+}
+
+.plan-badge.ok {
+  background: var(--tau-ok-soft);
+  color: var(--tau-ok);
+}
+
+.plan-badge.warn {
+  background: var(--tau-warn-soft);
+  color: var(--tau-warn);
+}
+
+.plan-badge.danger {
+  background: var(--tau-danger-soft);
+  color: var(--tau-danger);
+}
+
+.dev-box {
+  position: relative;
+  width: calc(var(--phone-w) * var(--phone-scale));
+  height: calc(var(--phone-h) * var(--phone-scale));
+  flex: none;
+}
+
+.device {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--phone-w);
+  height: var(--phone-h);
+  border-radius: 42px;
+  transform: scale(var(--phone-scale));
+  transform-origin: top left;
+  background: var(--tau-bg-page);
+  color: var(--tau-ink-1);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow:
+    0 0 0 10px #2a2621,
+    0 0 0 11px #3d3730,
+    0 28px 60px -20px rgba(45, 34, 20, 0.42);
+}
+
+.device.recommended-ring {
+  box-shadow:
+    0 0 0 10px #2a2621,
+    0 0 0 12.5px var(--tau-accent),
+    0 28px 60px -18px rgba(160, 82, 54, 0.32);
+}
+
+/* 手机状态栏与底条 */
+.sys-status {
+  height: 42px;
+  flex: none;
+  padding: 11px 24px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 700;
+  position: relative;
+  z-index: 20;
+  user-select: none;
+}
+
+.sys-notch {
+  position: absolute;
+  left: 50%;
+  top: 9px;
+  transform: translateX(-50%);
+  width: 98px;
+  height: 24px;
+  border-radius: 14px;
+  background: #1b1815;
+}
+
+.sys-icons {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.home-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 7px;
+  transform: translateX(-50%);
+  width: 128px;
+  height: 4.5px;
+  border-radius: 3px;
+  background: var(--tau-ink-1);
+  opacity: 0.52;
+  z-index: 60;
+  pointer-events: none;
+}
+
+/* ── 任务中心真实两行顶栏（对齐现网 TodoPage.tsx） ── */
+.todo-header {
+  height: 50px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 14px 0 8px;
+  user-select: none;
+}
+
+.hdr-back-btn {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: var(--tau-ink-1);
+  flex: none;
+}
+
+.hdr-group-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 8px 0 4px;
+  border-radius: 12px;
+  min-width: 0;
+}
+
+.hdr-group-title {
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hdr-count-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--tau-bg-hover);
+  color: var(--tau-ink-2);
+  font-size: 11.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.hdr-plus-btn {
+  margin-left: auto;
+  width: 38px;
+  height: 38px;
+  border-radius: 13px;
+  background: var(--tau-accent);
+  color: var(--tau-ink-inverse);
+  box-shadow: var(--tau-shadow-lift);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.hdr-done-pill {
+  margin-left: auto;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-size: 12.5px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.todo-tool-row {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 16px 10px;
+  user-select: none;
+}
+
+.tool-search {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  box-shadow: var(--tau-shadow-card);
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tau-ink-3);
+  font-size: 13px;
+}
+
+.tool-chip {
+  height: 36px;
+  padding: 0 9px;
+  border-radius: 12px;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  box-shadow: var(--tau-shadow-card);
+  color: var(--tau-ink-2);
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.tool-chip-badge {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--tau-bg-hover);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-ic-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  box-shadow: var(--tau-shadow-card);
+  color: var(--tau-ink-2);
+  display: grid;
+  place-items: center;
+  flex: none;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease,
+    transform 0.12s ease;
+}
+
+.tool-ic-btn:active {
+  transform: scale(0.94);
+}
+
+.tool-ic-btn.on {
+  background: var(--tau-accent-soft);
+  border-color: color-mix(in srgb, var(--tau-accent) 42%, transparent);
+  color: var(--tau-accent-text);
+}
+
+/* 快排模式温和提示条（方案 C 开启快排时） */
+.quick-sort-strip {
+  margin: 0 16px 8px;
+  padding: 6px 12px;
+  border-radius: 11px;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--tau-ink-2);
+  user-select: none;
+}
+
+.quick-sort-strip b {
+  color: var(--tau-accent-text);
+}
+
+/* ── 列表滚动区与暖纸列表卡片 ── */
+.todo-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 0 16px 28px;
+  overscroll-behavior-y: contain;
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.todo-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.todo-scroll.drag-locked {
+  overflow-y: hidden;
+  touch-action: none;
+}
+
+.list-group {
+  position: relative;
+  background: var(--tau-bg-surface);
+  border-radius: 20px;
+  box-shadow: var(--tau-shadow-card);
+  overflow: visible;
+}
+
+/* 圆角裁切交给首尾行，使内部过渡动画不被生硬截断 */
+.todo-row-wrap {
+  position: relative;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition: transform 185ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.todo-row-wrap.no-anim {
+  transition: none !important;
+}
+
+.todo-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding-top: 13px;
+  padding-bottom: 13px;
+  padding-right: 12px;
+  background: var(--tau-bg-surface);
+  transition:
+    background-color 140ms ease,
+    opacity 140ms ease;
+}
+
+.todo-row.first-row {
+  border-top-left-radius: 20px;
+  border-top-right-radius: 20px;
+}
+
+.todo-row.last-row {
+  border-bottom-left-radius: 20px;
+  border-bottom-right-radius: 20px;
+}
+
+.todo-row:not(.last-row) {
+  border-bottom: 1px dashed var(--tau-line-1);
+}
+
+/* 150~380ms 按压蓄力态：底色微敛 + 极轻微内聚，给手指「正在蓄力即将提起」的触感预期 */
+.todo-row.is-pressing {
+  background: var(--tau-bg-press);
+}
+
+/* 关键修复：被拖原行 DOM 绝不卸载！仅置为不可见保活触点，让位由槽位渲染层接管 */
+.todo-row-wrap.is-source-hidden {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+
+/* 子任务竖向层级引导线 */
+.guide-line {
+  position: absolute;
+  top: 9px;
+  bottom: 9px;
+  width: 1.5px;
+  border-radius: 999px;
+  background: var(--tau-line-1);
+  pointer-events: none;
+  transition: background-color 150ms ease;
+}
+
+.guide-line.active-parent-guide {
+  background: color-mix(in srgb, var(--tau-accent) 60%, var(--tau-line-1));
+}
+
+/* 圆形勾选框 */
+.todo-check {
+  margin-top: 1px;
+  width: 19px;
+  height: 19px;
+  border-radius: 999px;
+  border: 1.8px solid color-mix(in srgb, var(--tau-ink-3) 78%, transparent);
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--tau-ink-inverse);
+  transition: all 0.15s ease;
+}
+
+.todo-check.overdue {
+  border-color: var(--tau-danger);
+  background: color-mix(in srgb, var(--tau-danger-soft) 50%, transparent);
+}
+
+.todo-check.recurring {
+  border-style: dashed;
+  border-color: var(--tau-ok);
+}
+
+.todo-check.done {
+  border-style: solid;
+  border-color: var(--tau-accent);
+  background: var(--tau-accent);
+}
+
+/* 任务正文区 */
+.todo-main {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+
+.todo-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.type-ic.warn {
+  color: var(--tau-warn);
+}
+.type-ic.info {
+  color: var(--tau-info);
+}
+.type-ic.ok {
+  color: var(--tau-ok);
+}
+
+.todo-title {
+  font-size: 14px;
+  line-height: 1.38;
+  font-weight: 650;
+  color: var(--tau-ink-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.todo-title.done {
+  color: var(--tau-ink-3);
+  font-weight: 500;
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--tau-ink-3) 70%, transparent);
+}
+
+/* 优先级小标 */
+.prio-pill {
+  flex: none;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  padding: 2.5px 5.5px;
+  border-radius: 999px;
+}
+
+.prio-pill.high {
+  background: var(--tau-danger-soft);
+  color: var(--tau-danger);
+}
+
+.prio-pill.medium {
+  background: var(--tau-warn-soft);
+  color: var(--tau-warn);
+}
+
+.prio-pill.low {
+  background: var(--tau-info-soft);
+  color: var(--tau-info);
+}
+
+.prio-pill.dim {
+  opacity: 0.5;
+}
+
+/* 第二行元信息（日期 + 标签） */
+.todo-meta-line {
+  margin-top: 4px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.todo-meta-line.with-type-indent {
+  padding-left: 19px;
+}
+
+.todo-due {
+  font-size: 10.5px;
+  color: var(--tau-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.todo-due.overdue {
+  color: var(--tau-danger);
+  font-weight: 700;
+}
+
+.todo-due.ok {
+  color: var(--tau-ok);
+  font-weight: 700;
+}
+
+.todo-tag {
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--tau-bg-hover);
+  color: var(--tau-ink-2);
+}
+
+.todo-more-btn,
+.todo-grip-btn {
+  margin: -3px -4px -3px 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: var(--tau-ink-3);
+  flex: none;
+}
+
+.todo-grip-btn {
+  cursor: grab;
+  color: var(--tau-ink-2);
+  touch-action: none;
+}
+
+.todo-grip-btn:active {
+  cursor: grabbing;
+  background: var(--tau-bg-hover);
+}
+
+/* 已完成分界小标题（快排折叠时展示） */
+.completed-fold-bar {
+  margin-top: 10px;
+  padding: 9px 14px;
+  border-radius: 14px;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  color: var(--tau-ink-3);
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  user-select: none;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   三种新方案 vs 现状负样本：槽位（Drop Slot）与浮起卡片（Floating Card）
+   ══════════════════════════════════════════════════════════════ */
+
+/* ── 1. 现状负样本槽位：橙色粗虚线大膏药 + 底部棕色虚线双重打架 ── */
+.drop-slot-legacy {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  padding-right: 12px;
+  border-bottom: 1px dashed var(--tau-line-1);
+  background: var(--tau-bg-surface);
+}
+
+.drop-slot-legacy-box {
+  flex: 1;
+  height: 100%;
+  min-height: 38px;
+  border-radius: 13px;
+  border: 1.5px dashed color-mix(in srgb, var(--tau-accent) 62%, transparent);
+  background: color-mix(in srgb, var(--tau-accent-soft) 65%, transparent);
+}
+
+/* ── 2. 方案 A（推荐 · Things 3 / iOS Reminders 风）：纯净留白呼吸槽 + 陶土圆点导引尺 ── */
+.drop-slot-planA {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding-right: 14px;
+  background: var(--tau-bg-surface);
+  transition: padding-left 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.drop-slot-planA:not(.last-row) {
+  border-bottom: 1px dashed var(--tau-line-2);
+}
+
+.planA-guide-rail {
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.planA-guide-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  border: 2px solid var(--tau-accent);
+  background: var(--tau-bg-surface);
+  flex: none;
+  box-shadow: 0 0 0 2px var(--tau-accent-soft);
+}
+
+.planA-guide-line {
+  flex: 1;
+  height: 2px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    var(--tau-accent) 0%,
+    color-mix(in srgb, var(--tau-accent) 45%, transparent) 85%,
+    transparent 100%
+  );
+}
+
+.planA-parent-hint {
+  margin-top: 5px;
+  padding-left: 12px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--tau-accent-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── 3. 方案 B（滴答清单 / Bear 风）：极淡叠层卡槽（--tau-bg-hover，不嵌 bg-page）+ 左陶土挡板 ── */
+.drop-slot-planB {
+  position: relative;
+  padding: 5px 10px 5px 0;
+  background: var(--tau-bg-surface);
+  display: flex;
+  align-items: stretch;
+  transition: padding-left 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.drop-slot-planB:not(.last-row) {
+  border-bottom: 1px dashed var(--tau-line-2);
+}
+
+.planB-recessed-well {
+  flex: 1;
+  border-radius: 12px;
+  background: var(--tau-bg-hover);
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding-left: 12px;
+  padding-right: 10px;
+  overflow: hidden;
+}
+
+.planB-indent-bar {
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--tau-accent);
+}
+
+.planB-well-hint {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--tau-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── 浮起拖拽卡（Floating Lifted Card） ── */
+.drag-float-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  z-index: 45;
+  will-change: transform, left, width;
+}
+
+.drag-float-layer.settling {
+  transition:
+    transform 165ms cubic-bezier(0.2, 0.9, 0.25, 1),
+    left 165ms cubic-bezier(0.2, 0.9, 0.25, 1),
+    width 165ms cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+
+/* 子树叠纸（父任务含子任务时底部露出的 1～2 层暖纸边） */
+.stack-paper-back {
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  bottom: -5px;
+  height: 14px;
+  border-radius: 0 0 14px 14px;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  box-shadow: var(--tau-shadow-card);
+  z-index: -1;
+}
+
+.stack-paper-back.layer-2 {
+  left: 14px;
+  right: 14px;
+  bottom: -9px;
+  opacity: 0.92;
+  z-index: -2;
+}
+
+/* 方案 A / C / B 的 1:1 等高不透明暖纸浮卡 */
+.drag-card-modern {
+  position: relative;
+  width: 100%;
+  background: var(--tau-bg-surface);
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--tau-accent) 34%, var(--tau-line-1));
+  box-shadow:
+    var(--tau-shadow-float),
+    0 0 0 1px rgba(120, 100, 70, 0.05);
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding-top: 13px;
+  padding-bottom: 13px;
+  padding-right: 12px;
+  transition: padding-left 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.subtree-count-chip {
+  margin-left: auto;
+  align-self: center;
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-size: 10.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 现状负样本浮卡：强行单行截断坍缩 + 突兀 ↳ + 向右越界 */
+.drag-card-legacy {
+  width: 100%;
+  background: var(--tau-bg-surface);
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--tau-accent) 45%, transparent);
+  box-shadow: var(--tau-shadow-float);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 13px 14px;
+}
+
+/* 负样本问题批注角标 */
+.bug-callout {
+  position: absolute;
+  z-index: 52;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: var(--tau-danger);
+  color: var(--tau-ink-inverse);
+  font-size: 10.5px;
+  font-weight: 800;
+  box-shadow: var(--tau-shadow-lift);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.good-callout {
+  position: absolute;
+  z-index: 52;
+  padding: 3px 8px;
+  border-radius: 8px;
+  background: var(--tau-accent);
+  color: var(--tau-ink-inverse);
+  font-size: 10.5px;
+  font-weight: 800;
+  box-shadow: var(--tau-shadow-lift);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+/* 手机底部轻提示胶囊 */
+.frame-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 55;
+  padding: 6px 13px;
+  border-radius: 999px;
+  background: var(--tau-ink-1);
+  color: var(--tau-ink-inverse);
+  font-size: 11.5px;
+  font-weight: 700;
+  box-shadow: var(--tau-shadow-lift);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.frame-toast.show {
+  opacity: 0.94;
+}
+
+/* ── 底部设计说明与架构规格卡 ── */
+.spec-section {
+  max-width: 1460px;
+  margin: 8px auto 40px;
+  padding: 0 20px;
+}
+
+.spec-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+@media (max-width: 1220px) {
+  .spec-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .spec-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.spec-card {
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  border-radius: 18px;
+  padding: 15px 16px;
+  box-shadow: var(--tau-shadow-card);
+}
+
+.spec-card.featured {
+  border-color: color-mix(in srgb, var(--tau-accent) 48%, var(--tau-line-1));
+}
+
+.spec-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 9px;
+}
+
+.spec-head h3 {
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--tau-ink-1);
+}
+
+.spec-card ul {
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12.2px;
+  line-height: 1.55;
+  color: var(--tau-ink-2);
+}
+
+.spec-card li b {
+  color: var(--tau-ink-1);
+}

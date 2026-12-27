@@ -7,6 +7,7 @@ import {
   buildTreeDropPayload,
   buildTreeRows,
   prepareTreeDragSession,
+  resolveTreeDropParent,
   resolveTreeInsertIndex,
   resolveTreeTargetDepth,
 } from "../todoDragModel";
@@ -105,6 +106,9 @@ describe("todoDragModel 树形拖拽与乐观重排边界", () => {
       afterId: 12,
       beforeId: undefined,
     });
+    expect(resolveTreeDropParent(session.remainingRows, 3, 0)).toBeNull();
+    expect(resolveTreeDropParent(session.remainingRows, 3, 1)?.item.id).toBe(1);
+    expect(resolveTreeDropParent(session.remainingRows, 3, 2)?.item.id).toBe(12);
 
     const asGrandchild = resolveTreeTargetDepth({
       remainingRows: session.remainingRows,

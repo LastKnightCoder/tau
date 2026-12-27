@@ -90,6 +90,8 @@
   "task.placeholder": "请输入任务标题",
   "tree.empty": "当前分组还没有任务，先添加一条吧",
   "tree.dragDisabled": "当前筛选条件下已禁用拖拽排序，清空筛选后可长按拖拽",
+  "tree.dropSubtaskOf": "归入「{{title}}」子任务",
+  "tree.subtreeCount": "+{{count}} 子任务",
   "count.results": "{{amount}} 项结果",
   "count.open": "{{amount}} 项待办",
   "count.total": "{{amount}} 项",

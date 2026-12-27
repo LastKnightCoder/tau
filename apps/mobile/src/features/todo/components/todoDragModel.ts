@@ -215,6 +215,25 @@ function findParentAtDepth(
   return undefined;
 }
 
+/**
+ * 解析当前插入槽位与目标层级所归属的未完成父任务行（根层级返回 null）。
+ */
+export function resolveTreeDropParent(
+  remainingRows: readonly TreeRow[],
+  insertIndex: number,
+  targetDepth: number,
+  lookup?: TreeCompletionLookup
+): TreeRow | null {
+  if (targetDepth <= 0) {
+    return null;
+  }
+  const parentRow = findParentAtDepth(remainingRows, insertIndex, targetDepth - 1);
+  if (!parentRow || resolveIsCompleted(parentRow.item, lookup)) {
+    return null;
+  }
+  return parentRow;
+}
+
 function hasCompletedPreviousSiblingAtDepth(
   rows: readonly TreeRow[],
   insertIndex: number,

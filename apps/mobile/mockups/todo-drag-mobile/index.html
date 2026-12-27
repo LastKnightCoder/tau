@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper" data-mode="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>移动端任务中心长按重排交互设计稿 · 修复滚动冲突、松手卡死与浮卡失真</title>
+    <link rel="stylesheet" href="../../../../packages/themes/src/tokens.css" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="doc-head">
+      <div class="doc-head-row">
+        <div class="doc-title-wrap">
+          <h1 class="doc-title">移动端任务中心 · 长按拖拽排序与层级调整交互设计稿</h1>
+          <p class="doc-sub">
+            根因：起拖瞬间卸载原行 DOM 导致 TouchEvent 冒泡断链（列表照滚 + 松手收不到 touchend
+            卡死），叠加 250ms 过短阈值、浮卡砍掉第二行坍缩跳变及双虚线工程框
+          </p>
+        </div>
+        <div class="doc-controls">
+          <div class="seg-group" id="view-switch" role="group" aria-label="对比视图">
+            <button class="seg-btn on" data-view="compare" type="button">四屏并排对比</button>
+            <button class="seg-btn" data-view="planA" type="button">
+              只看方案 A（推荐 · 圆点导轨）
+            </button>
+            <button class="seg-btn" data-view="planB" type="button">
+              只看方案 B（缩进窄卡+柔槽）
+            </button>
+            <button class="seg-btn" data-view="planC" type="button">
+              只看方案 C（长按+快排把手）
+            </button>
+          </div>
+
+          <div class="seg-group" id="hold-switch" role="group" aria-label="触发节奏体验">
+            <button
+              class="seg-btn on"
+              data-hold="380"
+              type="button"
+              title="还原真机 380ms 长按蓄力与滚动分流"
+            >
+              380ms 真机长按
+            </button>
+            <button class="seg-btn" data-hold="450" type="button" title="更稳健的 450ms 防误触档位">
+              450ms 防误触
+            </button>
+            <button class="seg-btn" data-hold="40" type="button" title="桌面鼠标快速试拖拽手感">
+              即按即拖（试手感）
+            </button>
+          </div>
+
+          <div class="seg-group" id="width-switch" role="group" aria-label="手机屏幕宽度">
+            <button class="seg-btn" data-width="360" type="button">360</button>
+            <button class="seg-btn on" data-width="375" type="button">375</button>
+            <button class="seg-btn" data-width="393" type="button">393</button>
+          </div>
+
+          <select id="theme-family" class="ctrl-select" aria-label="主题族">
+            <option value="paper">暖纸 Paper</option>
+            <option value="ocean">海盐 Ocean</option>
+            <option value="mint">薄荷 Mint</option>
+            <option value="wisteria">紫藤 Wisteria</option>
+            <option value="sakura">樱花 Sakura</option>
+            <option value="ink">水墨 Ink</option>
+          </select>
+          <button id="theme-mode" class="ctrl-btn" type="button">浅色</button>
+          <button id="reset-tasks" class="ctrl-btn" type="button">重置顺序</button>
+        </div>
+      </div>
+
+      <nav class="scene-bar" id="scene-bar" aria-label="联动关键帧与自由试玩">
+        <span class="scene-label">交互状态切换：</span>
+        <button class="scene-pill on" data-scene="live" type="button">
+          1. 自由试玩（长按上下重排 · 左右缩进）
+        </button>
+        <button class="scene-pill" data-scene="pressing" type="button">
+          2. 按压蓄力态（150～380ms）
+        </button>
+        <button class="scene-pill" data-scene="lift2line" type="button">
+          3. 起拖浮起对比（两行任务不坍缩）
+        </button>
+        <button class="scene-pill" data-scene="indentRight" type="button">
+          4. 右滑转子任务（层级导引对比）
+        </button>
+        <button class="scene-pill" data-scene="subtreeStack" type="button">
+          5. 父项携子任务（叠纸收拢隐喻）
+        </button>
+      </nav>
+    </header>
+
+    <main class="stage-wrap">
+      <div class="stage-banner" id="stage-banner"></div>
+      <div class="frames-row" id="frames-row"></div>
+    </main>
+
+    <section class="spec-section" aria-label="问题根因拆解与重设计规范">
+      <div class="spec-grid">
+        <article class="spec-card">
+          <div class="spec-head">
+            <span class="plan-badge danger">根因 1 · 事件链断裂</span>
+            <h3>为什么移动变滚列表、松手无法结束</h3>
+          </div>
+          <ul>
+            <li>
+              <b>起拖瞬间卸载了触点 DOM：</b>现实现在 <code>250ms</code> 触发
+              <code>setDragView</code> 后，把被按住的
+              <code>&lt;TodoItemRow&gt;</code> 直接条件替换成了
+              <code>&lt;TodoDropPlaceholder&gt;</code>。
+            </li>
+            <li>
+              <b>W3C Touch 目标永久绑定：</b>iOS WKWebView 与 Android WebView 中，后续
+              <code>touchmove</code> / <code>touchend</code> 仍固定派发给
+              <code>touchstart</code> 命中的旧节点；旧节点脱离文档树后不再向容器或
+              <code>window</code> 冒泡——<code>preventDefault()</code> 失效导致原生滚动接管，<code
+                >touchend</code
+              >
+              丢失导致 <code>finishDragSession</code> 永不执行、浮卡锁死屏幕。
+            </li>
+            <li>
+              <b>修复契约：</b>拖拽期间<b>绝不卸载被拖行 DOM</b
+              >（原节点保留挂载并置为透明占位态或统一在滚动容器根部捕获手势，起拖同步注册
+              <code>window</code> 监听），并将长按阈值从易误触的 <code>250ms</code> 调至移动端标准
+              <code>380ms</code>（10px 移动即让位给滚动）。
+            </li>
+          </ul>
+        </article>
+
+        <article class="spec-card">
+          <div class="spec-head">
+            <span class="plan-badge warn">根因 2 · 视觉失真</span>
+            <h3>为什么现在的长按样式看着很怪</h3>
+          </div>
+          <ul>
+            <li>
+              <b>两行瞬间坍缩成一行：</b>原行带截止时间与标签时高约 <code>70px</code>，浮卡
+              <code>TodoDragGhostCard</code> 硬删了第二行全部元信息，起拖瞬间卡片突然缩水到
+              <code>48px</code>，拇指落点与底槽高度脱节。
+            </li>
+            <li>
+              <b>全宽白条越界 + 双重位移：</b>子任务起拖变成全宽大白条（左侧大块留白 + 突兀插入
+              <code>↳</code>）；向右拖时外层
+              <code>translate3d(dampedDx)</code> 把整卡推出列表右边缘，卡内
+              <code>paddingLeft</code> 又二次右移。
+            </li>
+            <li>
+              <b>双虚线工程框：</b>槽位画了大号橙色粗虚线框（<code
+                >border-dashed bg-accent-soft/55</code
+              >）叠在棕色虚线行分隔线上，像低保真后台线框；父任务起拖时子任务凭空消失无叠纸感。
+            </li>
+          </ul>
+        </article>
+
+        <article class="spec-card featured">
+          <div class="spec-head">
+            <span class="plan-badge accent">方案 A · 推荐（Things 3 / iOS 提醒事项风）</span>
+            <h3>1:1 等高暖纸浮卡 + 陶土圆点导引尺</h3>
+          </div>
+          <ul>
+            <li>
+              <b>原位 1:1 无跳变提起：</b>保留标题、截止时间、标签两行完整结构与原行高（右侧
+              <code>⋯</code> 淡出不占视线但高度锁死），不透明暖纸实底
+              <code>--tau-bg-surface</code> + 暖调浮起阴影 <code>--tau-shadow-paper</code> +
+              <code>scale(1.016)</code>。
+            </li>
+            <li>
+              <b>X 轴锁在纸面内，落点用「圆点导引尺」：</b>左右滑动（每
+              <code>28px</code> 一级）不把卡片推出列表边缘；让开的纯净留白槽内渲染
+              <code>7px</code> 陶土空心圆 +
+              <code>2px</code>
+              实线导引尺，圆点随目标层级精准缩进，缩进为子任务时轻字提示「归入『父任务』」。
+            </li>
+            <li>
+              <b>子树双层叠纸 + 丝滑落槽：</b>拖动父任务时底部露出 1～2 层微缩暖纸底边与
+              <code>+N 子任务</code> 胶囊；松手 <code>160ms</code> 滑入槽位后再落库，零闪烁。
+            </li>
+          </ul>
+        </article>
+
+        <article class="spec-card">
+          <div class="spec-head">
+            <span class="plan-badge info">方案 B / C · 备选取向对比</span>
+            <h3>缩进窄卡柔槽 vs 可选「快排把手态」</h3>
+          </div>
+          <ul>
+            <li>
+              <b>方案 B（滴答清单 / Bear 风）：</b>浮卡与槽位左缘直接按
+              <code>depth × 18px</code>
+              收窄宽度——向右一推整张卡片变窄成「子任务便签条」；空槽使用极淡叠层
+              <code>--tau-bg-hover</code>（严禁嵌 <code>--tau-bg-page</code>）配左侧
+              <code>3px</code> 陶土竖挡板，卡槽边界感更强。
+            </li>
+            <li>
+              <b>方案 C（长按 + 快排双模）：</b>常态同样支持 380ms 长按直拖（同方案
+              A）；工具行额外提供一枚轻量「快排」开关，开启后右侧 <code>⋯</code> 切换为
+              <code>≡</code> 把手（按住把手
+              <code>0ms</code> 零延迟连拖多条，并自动收起已完成项腾出视野）。
+            </li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

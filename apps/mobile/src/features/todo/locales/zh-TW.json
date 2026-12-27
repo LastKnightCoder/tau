@@ -90,6 +90,8 @@
   "task.placeholder": "請輸入任務標題",
   "tree.empty": "目前分組還沒有任務，先新增一項吧",
   "tree.dragDisabled": "目前篩選條件下已停用拖曳排序，清除篩選後可長按拖曳",
+  "tree.dropSubtaskOf": "歸入「{{title}}」子任務",
+  "tree.subtreeCount": "+{{count}} 子任務",
   "count.results": "{{amount}} 項結果",
   "count.open": "{{amount}} 項待辦",
   "count.total": "{{amount}} 項",
