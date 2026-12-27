@@ -401,6 +401,10 @@ it("整库重新定位后离线命中原有视频缓存，不重新取流", asyn
   expect(cached.cached).toBe(true);
   expect(cached.localPath).toBe(moved + first.localPath.slice(previous.length));
   expect(new Uint8Array(await readFile(cached.localPath))).toEqual(bytes);
+  await expect(cache.ensureOnlineVideoMedia(target)).resolves.toMatchObject({
+    mediaKind: "video",
+    localPath: cached.localPath,
+  });
   expect(fetcher).not.toHaveBeenCalled();
 });
 
@@ -514,13 +518,93 @@ it("提取刚完成时取消仍会删除音频并关闭代理，错误不泄露�
   expect(JSON.stringify(vi.mocked(log.warn).mock.calls)).not.toContain("secret");
 });
 
-it("插件音轨提取失败只保留诊断分类，不暴露签名、请求头或 FFmpeg 原文", async () => {
+it("独立音轨下载截断后换线，备用线路续签后只将完整文件交给转码", async () => {
+  state.call.mockImplementation(async ({ kind, options }) => {
+    if (kind === "cacheKey") return "audio-only";
+    if (options.purpose !== "audio") throw Error("unexpected video request");
+    const candidate =
+      options.refresh ?? (options.failed?.includes("primary") ? "backup" : "primary");
+    const path = options.refresh === "backup" ? "renewed" : candidate;
+    return {
+      kind: "split",
+      candidate,
+      video: { url: "https://cdn.test/video" },
+      audio: { url: "https://cdn.test/" + path, headers: { Referer: "https://site.test/" } },
+    };
+  });
+  const requested: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    requested.push(path);
+    if (path === "/primary")
+      return new Response("partial", { headers: { "content-length": "20" } });
+    if (path === "/backup") return new Response(null, { status: 403 });
+    if (path !== "/renewed" || new Headers(init.headers).get("Referer") !== "https://site.test/")
+      throw Error("unexpected media request");
+    return new Response(bytes);
+  });
+  let raw = "";
+  let downloaded: Uint8Array | undefined;
+  state.extractAudio.mockImplementationOnce(async (input, output) => {
+    raw = input;
+    downloaded = new Uint8Array(await readFile(input));
+    await writeFile(output, "transcoded");
+  });
+  const media = await cache.ensureOnlineVideoMedia(target);
+  if (!media.temporary) throw Error("missing temporary audio");
+  try {
+    expect(requested).toEqual(["/primary", "/backup", "/renewed"]);
+    expect(downloaded).toEqual(bytes);
+    expect(await readFile(media.localPath, "utf8")).toBe("transcoded");
+    expect(existsSync(raw)).toBe(false);
+    expect(await cache.getOnlineVideoCacheStatus(target)).toBeNull();
+  } finally {
+    await cache.releaseOnlineVideoMedia(media.temporaryId);
+  }
+  expect(existsSync(media.localPath)).toBe(false);
+});
+
+it.each([false, true])(
+  "音轨下载遇到重复候选或取消时停止，保留失败类型（取消 %s）",
+  async cancelled => {
+    const controller = new AbortController();
+    vi.mocked(log.warn).mockClear();
+    state.call.mockImplementation(async ({ kind }) =>
+      kind === "cacheKey"
+        ? "unavailable"
+        : {
+            kind: "stream",
+            candidate: "only",
+            mimeType: "audio/mp4",
+            stream: { url: "https://cdn.test/audio?sign=secret" },
+          }
+    );
+    const fetcher = vi.fn(async () => {
+      if (cancelled) controller.abort();
+      controller.signal.throwIfAborted();
+      throw Error("network failure: secret");
+    });
+    vi.stubGlobal("fetch", fetcher);
+    await expect(
+      cache.ensureOnlineVideoMedia(target, { signal: controller.signal })
+    ).rejects.toMatchObject(cancelled ? { name: "AbortError" } : { code: "audioDownload" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(state.extractAudio).not.toHaveBeenCalled();
+    if (cancelled) expect(log.warn).not.toHaveBeenCalled();
+    expect(JSON.stringify(vi.mocked(log.warn).mock.calls)).not.toContain("secret");
+  }
+);
+
+it("转码失败不重下，丢弃原始音轨和半成品，只保留脱敏诊断", async () => {
   vi.mocked(log.warn).mockClear();
+  const fetcher = vi.fn(async () => new Response(bytes));
+  vi.stubGlobal("fetch", fetcher);
   state.call.mockImplementation(request =>
     request.kind === "cacheKey"
       ? "audio-failure"
       : {
           kind: "stream",
+          candidate: "main",
           mimeType: "audio/mp4; token=secret",
           stream: {
             url: "https://secret.bilivideo.com/secret?sign=secret",
@@ -528,15 +612,19 @@ it("插件音轨提取失败只保留诊断分类，不暴露签名、请求头�
           },
         }
   );
-  state.extractAudio.mockImplementationOnce(
-    async (_input, _output, _progress, _signal, options) => {
-      options.onFailureStderr("Invalid data found when processing input /secret");
-      throw new Error("ffmpeg exited with code 1: secret");
-    }
-  );
+  state.extractAudio.mockImplementationOnce(async (input, output, _progress, _signal, options) => {
+    await readFile(input);
+    await writeFile(output, "partial");
+    options.onFailureStderr("Invalid data found when processing input /secret");
+    throw new Error("ffmpeg exited with code 1: secret");
+  });
   await expect(cache.ensureOnlineVideoMedia(target)).rejects.toMatchObject({
     code: "audioExtraction",
   });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  const [input, output] = state.extractAudio.mock.calls[0];
+  expect(existsSync(input)).toBe(false);
+  expect(existsSync(output)).toBe(false);
   expect(vi.mocked(log.warn).mock.calls.flat()).toContainEqual(
     expect.objectContaining({
       providerId: target.providerId,

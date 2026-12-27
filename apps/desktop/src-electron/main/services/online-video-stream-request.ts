@@ -9,6 +9,8 @@ import { createMediaTunnel } from "./media-tunnel";
 import { Readable } from "node:stream";
 import { createBrotliDecompress, createUnzip } from "node:zlib";
 
+export const PROACTIVE_REFRESH_MARGIN_MS = 15_000;
+
 export class VideoStreamRequestError extends Error {
   constructor(readonly code: "destination" | "network" | "timeout" | "redirect" | "playlist") {
     super("无法读取视频来源，请检查地址、网络或访问权限后重试");

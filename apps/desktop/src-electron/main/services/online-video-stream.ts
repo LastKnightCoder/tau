@@ -9,6 +9,7 @@ import { resolveCorsOrigin, resolveDevServerOrigin } from "../modules/server-acc
 import { rewriteHlsPlaylist } from "./online-video-hls";
 import {
   requestVideoStream,
+  PROACTIVE_REFRESH_MARGIN_MS,
   fetchMediaStream,
   videoStreamUrl,
   VideoStreamRequestError,
@@ -20,7 +21,6 @@ const DEFAULT_STREAM_PORT = 24678;
 const MAIN_OWNER = -1;
 const MAX_RESOURCES_PER_SESSION = 50_000;
 const MAX_PLAYLIST_BYTES = 10 * 1024 * 1024;
-const PROACTIVE_REFRESH_MARGIN_MS = 15_000;
 const REFRESH_COOLDOWN_MS = 10_000;
 
 const HLS_MIME_RE = /(?:application\/vnd\.apple\.mpegurl|application\/x-mpegurl|audio\/mpegurl)/i;

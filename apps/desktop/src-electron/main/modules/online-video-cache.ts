@@ -2,23 +2,15 @@ import { validateAudioExtractSource } from "../../../shared/audio-extract";
 import { VideoHostFailure } from "../../../shared/video-host-failure";
 import { VideoCacheFailure, type VideoCacheResponse } from "../../../shared/video-cache-failure";
 import { createHash, randomUUID } from "node:crypto";
-import { createWriteStream } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { ipcMain, type WebContents } from "electron";
 import ffmpeg from "fluent-ffmpeg";
 import log from "electron-log";
 import { dashManifest, dashRefresh } from "@tau/shared/video-stream";
 import { extractedPlayback } from "../services/extracted-video";
-import type {
-  VideoPlaybackOptions,
-  VideoPlaybackSource,
-  VideoRef,
-  VideoStream,
-} from "@tau/plugins";
+import type { VideoPlaybackOptions, VideoPlaybackSource, VideoRef } from "@tau/plugins";
 import { libraryExecution } from "../services/library-storage/host";
 import { libraryRequestHandler } from "../services/library-storage/request";
 import { resourceContextForLocation } from "../services/library-storage/resource-context";
@@ -35,7 +27,13 @@ import {
   type StreamRefreshFn,
   type OpenVideoStreamOptions,
 } from "../services/online-video-stream";
-import { fetchMediaStream } from "../services/online-video-stream-request";
+import {
+  download,
+  downloadAudioTrack,
+  downloadFailureReason,
+  isAudioTrack,
+  type AudioTrack,
+} from "../services/online-video-download";
 import { isHlsVideoUrl } from "../services/online-video-hls";
 import type {
   OnlineVideoCacheProgress,
@@ -169,35 +167,6 @@ function throttle(report: (progress: Progress) => void) {
     last = now;
     report(progress);
   };
-}
-
-async function download(
-  stream: VideoStream,
-  file: string,
-  signal: AbortSignal,
-  onBytes: (done: number, total: number) => void
-) {
-  const response = await fetchMediaStream(stream, { signal });
-  if (
-    response.status !== 200 ||
-    !response.body ||
-    /mpegurl|^(?:text\/html|application\/(?:json|xhtml\+xml))/i.test(
-      response.headers.get("content-type") ?? ""
-    )
-  ) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new VideoCacheFailure("http", { status: response.status });
-  }
-  const total = Number(response.headers.get("content-length")) || 0;
-  let done = 0;
-  const source = Readable.fromWeb(response.body as import("node:stream/web").ReadableStream);
-  source.on("data", (chunk: Buffer) => {
-    done += chunk.length;
-    onBytes(done, total);
-  });
-  await pipeline(source, createWriteStream(file), { signal });
-  if (!done || (total && done !== total))
-    throw new VideoCacheFailure("http", { status: response.status });
 }
 
 async function merge(
@@ -344,8 +313,11 @@ const flights = new Map<string, Flight>();
 async function resolvePlayback(
   target: OnlineVideoTarget,
   signal?: AbortSignal,
-  refresh?: string,
-  audioOnly = false
+  {
+    refresh,
+    audioOnly = false,
+    failed,
+  }: { refresh?: string; audioOnly?: boolean; failed?: readonly string[] } = {}
 ): Promise<
   VideoPlaybackSource & {
     manualOnly?: boolean;
@@ -355,7 +327,7 @@ async function resolvePlayback(
 > {
   const options: VideoPlaybackOptions = {
     dashCodecs: target.playback?.dashCodecs ?? [],
-    failed: target.playback?.failed,
+    failed: failed ?? target.playback?.failed,
     refresh,
     purpose: audioOnly ? "audio" : "play",
   };
@@ -392,6 +364,8 @@ async function resolvePlayback(
     return {
       kind: "stream",
       originalKind: source.kind,
+      candidate: source.candidate,
+      expiresAt: source.kind === "dash" ? source.expiresAt : undefined,
       stream: source.audio,
       mimeType: "audio/mp4",
     };
@@ -404,7 +378,7 @@ function createStreamRefresh(
   audioOnly = false
 ): StreamRefreshFn {
   return async signal => {
-    const next = await resolvePlayback(target, signal, source.candidate, audioOnly);
+    const next = await resolvePlayback(target, signal, { refresh: source.candidate, audioOnly });
     if (next.kind !== source.kind || next.candidate !== source.candidate) return null;
     return {
       stream: next.stream,
@@ -457,38 +431,98 @@ function audioFailureReason(stderr: string) {
   return "unknown";
 }
 
+async function downloadPluginAudio(
+  track: { target: OnlineVideoTarget; initial: AudioTrack },
+  file: string,
+  signal: AbortSignal | undefined,
+  onStatus: (status: number) => void,
+  report?: ReturnType<typeof throttle>
+) {
+  const { target, initial } = track;
+  const stopped = new AbortController();
+  const active = signal ? AbortSignal.any([signal, stopped.signal]) : stopped.signal;
+  const unsubscribe = pluginVideoRelay.subscribeProviders(({ providers }) => {
+    if (!providers.some(provider => provider.id === target.providerId))
+      stopped.abort(new VideoHostFailure("providerStopped"));
+  });
+  try {
+    await downloadAudioTrack(initial, file, {
+      signal: active,
+      onStatus,
+      onBytes: (downloaded, total) =>
+        report?.({
+          stage: "downloading",
+          code: "video.track.downloading",
+          params: { track: "audio" },
+          downloaded,
+          total,
+          percent: total ? (downloaded / total) * 100 : undefined,
+        }),
+      resolve: (failed, refresh) =>
+        resolvePlayback(target, active, { audioOnly: true, failed, refresh }),
+    });
+    active.throwIfAborted();
+  } finally {
+    unsubscribe();
+  }
+}
+
 async function extractAudioFromStream(
   source: OpenVideoStreamOptions,
   options: { signal?: AbortSignal; onProgress?: (progress: Progress) => void },
-  originalKind?: VideoPlaybackSource["kind"]
+  originalKind?: VideoPlaybackSource["kind"],
+  track?: { target: OnlineVideoTarget; initial: AudioTrack }
 ): Promise<OnlineVideoMediaResult> {
   const { signal } = options;
   const outputPath = path.join(os.tmpdir(), `tau-stream-audio-${randomUUID()}.mp3`);
   const report = options.onProgress ? throttle(options.onProgress) : undefined;
   const statuses = new Set<number>();
-  const opened = onlineVideoStreamService.openStream({
-    ...source,
-    onUpstreamStatus: status => statuses.add(status),
-  });
+  const inputPath = track ? outputPath + ".input" : undefined;
+  const onStatus = (status: number) => statuses.add(status);
+  let opened: ReturnType<typeof onlineVideoStreamService.openStream> | undefined;
   let reason = "unknown";
+  let downloading = !!track;
   try {
-    await MediaUtil.extractAudioForTranscription(
-      opened.url,
-      outputPath,
-      percent => report?.({ stage: "downloading", code: "video.downloading", percent }),
-      signal,
-      {
-        hls: opened.mode === "hls",
-        onFailureStderr: stderr => {
-          reason = audioFailureReason(stderr);
-        },
+    try {
+      let input: string;
+      if (track && inputPath) {
+        await downloadPluginAudio(track, inputPath, signal, onStatus, report);
+        downloading = false;
+        input = inputPath;
+        report?.({ stage: "downloading", code: "transcription.audio.prepare" }, true);
+      } else {
+        opened = onlineVideoStreamService.openStream({ ...source, onUpstreamStatus: onStatus });
+        input = opened.url;
       }
-    );
+      await MediaUtil.extractAudioForTranscription(
+        input,
+        outputPath,
+        track
+          ? undefined
+          : percent => report?.({ stage: "downloading", code: "video.downloading", percent }),
+        signal,
+        {
+          localTrack: !!track,
+          hls: opened?.mode === "hls",
+          onFailureStderr: stderr => {
+            reason = audioFailureReason(stderr);
+          },
+        }
+      );
+    } finally {
+      if (opened) onlineVideoStreamService.close(opened.sessionId);
+      if (inputPath)
+        await fs
+          .rm(inputPath, { force: true })
+          .catch(() => log.warn("[online-video-stream] 临时音轨清理失败"));
+    }
     signal?.throwIfAborted();
     return rememberTemporaryMedia(outputPath, source.owner ?? undefined);
   } catch (error) {
     await fs.rm(outputPath, { force: true }).catch(() => undefined);
-    if (signal?.aborted) throw error;
+    signal?.throwIfAborted();
+    if (error instanceof VideoHostFailure && error.code === "providerStopped") throw error;
+    if (downloading) reason = downloadFailureReason(error);
     // 子域名、媒体参数和 FFmpeg 原文都可能包含凭据，只记录可识别的类别。
     const hostname = new URL(source.stream.url).hostname;
     const domain = [
@@ -501,23 +535,24 @@ async function extractAudioFromStream(
     const mime = source.mimeType?.split(";")[0].trim().toLowerCase();
     const exit =
       error instanceof Error && /^ffmpeg exited with code (-?\d{1,10})\b/.exec(error.message);
-    log.warn("[online-video-stream] 音频提取失败", {
-      source: source.providerId ? "plugin" : "remote",
-      providerId: source.providerId,
-      sourceKind: originalKind ?? source.kind,
-      streamKind: source.kind,
-      domain: domain ?? "other",
-      mimeType:
-        mime && /^(audio|video)\/(mp4|mpeg|webm|ogg|aac|flac|wav|mp2t)$/.test(mime)
-          ? mime
-          : "unknown",
-      upstreamStatuses: [...statuses],
-      ffmpegExitCode: exit ? Number(exit[1]) : undefined,
-      reason,
-    });
-    throw new VideoHostFailure("audioExtraction");
-  } finally {
-    onlineVideoStreamService.close(opened.sessionId);
+    log.warn(
+      downloading ? "[online-video-stream] 音轨下载失败" : "[online-video-stream] 音频提取失败",
+      {
+        source: source.providerId ? "plugin" : "remote",
+        providerId: source.providerId,
+        sourceKind: originalKind ?? source.kind,
+        streamKind: source.kind,
+        domain: domain ?? "other",
+        mimeType:
+          mime && /^(audio|video)\/(mp4|mpeg|webm|ogg|aac|flac|wav|mp2t)$/.test(mime)
+            ? mime
+            : "unknown",
+        upstreamStatuses: [...statuses],
+        ffmpegExitCode: exit ? Number(exit[1]) : undefined,
+        reason,
+      }
+    );
+    throw new VideoHostFailure(downloading ? "audioDownload" : "audioExtraction");
   }
 }
 
@@ -640,7 +675,7 @@ export async function openOnlineVideoPlayback(
   const common = { owner, providerId: target.providerId, proxy: source.upstreamProxy };
   if (source.kind === "dash") {
     const refresh = dashRefresh(source, async signal => {
-      const next = await resolvePlayback(target, signal, source.candidate);
+      const next = await resolvePlayback(target, signal, { refresh: source.candidate });
       if (next.kind !== "dash" || next.candidate !== source.candidate)
         throw new VideoHostFailure("playback");
       return next;
@@ -709,7 +744,7 @@ export async function ensureOnlineVideoMedia(
   const id = await onlineVideoCacheId(target, options.signal);
   const cached = await readCached(id);
   if (cached) return { localPath: cached.localPath, mediaKind: "video" };
-  const source = await resolvePlayback(target, options.signal, undefined, true);
+  const source = await resolvePlayback(target, options.signal, { audioOnly: true });
   if (source.kind === "stream" || source.kind === "hls") {
     if (!isHttpVideoUrl(source.stream.url)) throw new VideoHostFailure("playback");
     return extractAudioFromStream(
@@ -724,7 +759,8 @@ export async function ensureOnlineVideoMedia(
         refresh: createStreamRefresh(target, source, true),
       },
       options,
-      source.originalKind
+      source.originalKind,
+      isAudioTrack(source) ? { target, initial: source } : undefined
     );
   }
   throw new VideoHostFailure("playback");

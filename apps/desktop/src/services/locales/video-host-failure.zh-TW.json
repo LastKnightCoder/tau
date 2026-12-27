@@ -3,6 +3,7 @@
   "failure.variants": "外掛未傳回可選的畫質",
   "failure.variant": "外掛傳回的畫質無效",
   "failure.playback": "外掛傳回的播放來源無效",
+  "failure.audioDownload": "無法下載影片音軌，請檢查網路或存取權限後重試",
   "failure.audioExtraction": "無法從線上影片中擷取音訊",
   "failure.captions": "外掛傳回的字幕無效",
   "failure.captionTime": "外掛傳回的字幕時間戳記無效",

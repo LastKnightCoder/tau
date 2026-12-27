@@ -273,7 +273,11 @@ export default class MediaUtil {
     outputPath: string,
     onProgress?: (progress: number) => void,
     signal?: AbortSignal,
-    options: { hls?: boolean; onFailureStderr?: (stderr: string) => void } = {}
+    options: {
+      hls?: boolean;
+      localTrack?: boolean;
+      onFailureStderr?: (stderr: string) => void;
+    } = {}
   ): Promise<void> {
     signal?.throwIfAborted();
     await FfmpegService.ensureFluentFfmpegPath();
@@ -292,6 +296,11 @@ export default class MediaUtil {
           "-allowed_extensions ALL",
           "-extension_picky 0",
         ]);
+      if (options.localTrack)
+        command.inputOptions([
+          "-protocol_whitelist file",
+          "-format_whitelist mov,matroska,ogg,mp3,aac,flac,wav",
+        ]);
       const cancel = () => command.kill("SIGKILL");
       const complete = (error?: Error) => {
         signal?.removeEventListener("abort", cancel);
@@ -301,12 +310,14 @@ export default class MediaUtil {
         else resolve();
       };
       signal?.addEventListener("abort", cancel, { once: true });
+      // 注册 progress 会让 fluent-ffmpeg 另起不带输入限制的 ffprobe。
+      if (onProgress)
+        command.on("progress", progress => {
+          if (!signal?.aborted) onProgress(progress.percent || 0);
+        });
       command
         .on("start", () => {
           if (signal?.aborted) cancel();
-        })
-        .on("progress", progress => {
-          if (!signal?.aborted && onProgress) onProgress(progress.percent || 0);
         })
         .on("end", () => complete())
         .on("error", (error, _stdout, stderr) => {

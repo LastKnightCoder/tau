@@ -3,6 +3,7 @@
   "failure.variants": "插件未返回可选的清晰度",
   "failure.variant": "插件返回的清晰度无效",
   "failure.playback": "插件返回的播放源无效",
+  "failure.audioDownload": "无法下载视频音轨，请检查网络或访问权限后重试",
   "failure.audioExtraction": "无法从在线视频中提取音频",
   "failure.captions": "插件返回的字幕无效",
   "failure.captionTime": "插件返回的字幕时间戳无效",
