@@ -1114,8 +1114,9 @@ it("收件后退出可先打开并编辑本机数据，未合并的收件由后�
   writeFileSync(file, await projectImage(4));
   const events: ReplicaDiagnosticEvent[] = [];
   const scheduled: ((store: ReplicaStore) => Promise<void>)[] = [];
+  let day = "2026-12-20";
   const connect = receiptConnection(file, workers, () => ({
-    verificationScope: () => "2026-12-20",
+    verificationScope: () => day,
     diagnostics: new ReplicaDiagnostics(configuration, event => events.push(event)),
     onReconcileNeeded: () => {
       scheduled.push(store => store.reconcileRemote());
@@ -1149,6 +1150,7 @@ it("收件后退出可先打开并编辑本机数据，未合并的收件由后�
     other.close();
   }
   const changed = await connect(modified);
+  day = "2026-12-21";
   try {
     await expect(changed.store.prepareOpening(yieldTask)).rejects.toThrow(
       /REPLICA_UNTRACKED_WRITE/
@@ -1159,6 +1161,7 @@ it("收件后退出可先打开并编辑本机数据，未合并的收件由后�
   events.length = 0;
   scheduled.length = 0;
   const reopened = await connect();
+  day = "2026-12-19";
   try {
     const { store } = reopened;
     const panels = () =>
@@ -1298,12 +1301,14 @@ it("关库与重开的页核验只在隔离线程执行，水位变化拒用旧�
   writeFileSync(join(receipts, primary), "{");
   events.length = 0;
   const warm = await connect();
+  day = "2026-12-18";
   try {
     await warm.store.prepareOpening(yieldTask);
+    expect(audits()).toEqual([]);
     expect(warm.store.transferReceipt()?.cursor).toBe("confirmed");
     expect(images().some(event => (event.count ?? 0) > 0)).toBe(true);
     // 没有周期规则生效时数据库水位不变，但下次开库也不应重复刷新同一天。
-    day = "2026-12-18";
+    day = "2026-12-19";
     await warm.store.refreshProjections();
     await warm.store.saveVerifiedImage();
     expect(events.at(-1)).toMatchObject({ step: "receipt-save", reason: "receipt-saved" });

@@ -8158,9 +8158,11 @@ export class ReplicaStore {
       operation === "save" && this.#verificationScopeKind === "business-day"
         ? this.projectionDay(zone)
         : undefined;
+    // 同一连接可跨日后才开始核验。映像命中时按回执中的日期补刷投影。
+    const dailyRead = operation === "read" && this.#verificationScopeKind === "business-day";
     if (
       !currentScope ||
-      (currentScope !== this.#openedScope && !projectedDay) ||
+      (currentScope !== this.#openedScope && !projectedDay && !dailyRead) ||
       zone !== new Date().getTimezoneOffset()
     )
       return this.skipImage(operation, "receipt-context-changed");
