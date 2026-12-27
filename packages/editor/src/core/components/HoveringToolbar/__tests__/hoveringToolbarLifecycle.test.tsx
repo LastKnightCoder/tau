@@ -132,16 +132,35 @@ describe("HoveringToolbar lifecycle", () => {
     await act(async () => window.dispatchEvent(new Event("resize")));
     expect(shownOwners()).toEqual(["2"]);
 
-    await act(async () => document.body.click());
-    expect(shownOwners()).toEqual([]);
-    await select(2);
-    expect(shownOwners()).toEqual(["2"]);
-
     await act(async () => {
       window.getSelection()?.removeAllRanges();
       document.dispatchEvent(new Event("selectionchange"));
     });
     expect(shownOwners()).toEqual([]);
+  });
+
+  it("从正文拖选到外部松手时保留工具栏，再从外部按下时关闭", async () => {
+    await render(0);
+    const editable = ReactEditor.toDOMNode(editors[0], editors[0]);
+    await act(async () => {
+      editable.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    });
+    await select(0);
+    expect(shownOwners()).toEqual(["0"]);
+
+    // 在正文外松手时，浏览器会把 click 派发给按下和松开位置的共同祖先。
+    await act(async () => {
+      host.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+      host.click();
+    });
+    expect(shownOwners()).toEqual(["0"]);
+
+    await act(async () => {
+      document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    });
+    expect(shownOwners()).toEqual([]);
+    await select(0);
+    expect(shownOwners()).toEqual(["0"]);
   });
 
   it("按下工具栏按钮时保留正文选区，子面板输入框仍能获取焦点", async () => {
@@ -158,6 +177,9 @@ describe("HoveringToolbar lifecycle", () => {
     await act(async () => trigger.click());
     const field = document.querySelector<HTMLInputElement>('[data-toolbar-panel="0"]');
     if (!field) throw new Error("子面板未打开");
+    await act(async () => {
+      field.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    });
     const fieldPress = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
     field.dispatchEvent(fieldPress);
     expect(fieldPress.defaultPrevented).toBe(false);

@@ -301,22 +301,23 @@ const SelectionToolbar = memo((props: IHoveringToolbarProps) => {
   }, [isHoveringBarShow, readOnly, updateToolbarPosition]);
 
   useEffect(() => {
-    if (readOnly) return;
-    const fn = (e: MouseEvent) => {
+    if (readOnly || !isHoveringBarShow) return;
+    // 拖选到正文外松手也会触发外部 click，按手势起点判断是否关闭。
+    const handleOutsidePointerDown = (event: PointerEvent) => {
       const el = ref.current;
-      if (!el || !isHoveringBarShow || !editor.selection) {
+      if (event.button !== 0 || !el || !editor.selection) {
         return;
       }
-      const target = e.target as Node;
+      const target = event.target as Node;
       const editorEl = ReactEditor.toDOMNode(editor, editor);
       if (editorEl.contains(target) || el.contains(target)) {
         return;
       }
       setIsHoveringBarShow(false);
     };
-    document.addEventListener("click", fn);
+    document.addEventListener("pointerdown", handleOutsidePointerDown);
     return () => {
-      document.removeEventListener("click", fn);
+      document.removeEventListener("pointerdown", handleOutsidePointerDown);
     };
   }, [editor, readOnly, isHoveringBarShow]);
 
