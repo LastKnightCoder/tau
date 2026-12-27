@@ -111,9 +111,27 @@ interface BackgroundOwner {
   lease?: ReplicaBackgroundLease;
   diagnostics?: ReplicaDiagnostics;
   host?: MobileReplicaHost;
+  startup?: "preparing" | "upgrading";
   status: ReplicationStatus;
 }
 let owner: BackgroundOwner | undefined;
+const startupListeners = new Set<() => void>();
+export function subscribeMobileReplicaStartup(listener: () => void) {
+  startupListeners.add(listener);
+  return () => {
+    startupListeners.delete(listener);
+  };
+}
+export function mobileReplicaStartup(database: string | null, version: number) {
+  return owner?.database === database && owner.version === version && !owner.lease?.closed
+    ? owner.startup
+    : undefined;
+}
+function setStartup(current: BackgroundOwner, startup?: BackgroundOwner["startup"]) {
+  if (owner !== current) return;
+  current.startup = startup;
+  for (const listener of startupListeners) listener();
+}
 function ownsContext(current: BackgroundOwner, context: ContentWriteContext) {
   return (
     current.database === context.database &&
@@ -318,8 +336,11 @@ export function startMobileReplicaBackground(
       };
       const { resumeMobileReplicaUpgrade } = await import("./replica-upgrade");
       active();
-      await resumeMobileReplicaUpgrade(current, active, signal);
+      await resumeMobileReplicaUpgrade(current, active, signal, () =>
+        setStartup(currentOwner, "upgrading")
+      );
       active();
+      if (currentOwner.startup === "upgrading") setStartup(currentOwner, "preparing");
       if (!registry) {
         // 插件启动期间预载同步代码，登记与网络仍等待当前资料库的提供方就绪。
         void loadReplicaModules().catch(() =>
@@ -418,26 +439,31 @@ export function startMobileReplicaBackground(
   });
   currentOwner.lease = lease;
   owner = currentOwner;
+  setStartup(currentOwner, "preparing");
   const unregister = closeBeforeLibraryReplacement(database, async () => {
     await lease.close();
     unregister();
   });
   const close = lease.close;
   lease.close = async () => {
-    await close();
+    const closing = close();
+    setStartup(currentOwner);
+    await closing;
     unregister();
     if (owner === currentOwner) owner = undefined;
   };
-  void lease.ready.catch(error => {
-    if (!lease.closed && owner === currentOwner) {
-      currentOwner.status = {
-        phase: "error",
-        error: error instanceof Error ? error.message : String(error),
-      };
-      console.warn("[replica] 同步后台暂未恢复，原资料与队列保留", {
-        errorName: error instanceof Error ? error.name : "Error",
-      });
-    }
-  });
+  void lease.ready
+    .catch(error => {
+      if (!lease.closed && owner === currentOwner) {
+        currentOwner.status = {
+          phase: "error",
+          error: error instanceof Error ? error.message : String(error),
+        };
+        console.warn("[replica] 同步后台暂未恢复，原资料与队列保留", {
+          errorName: error instanceof Error ? error.name : "Error",
+        });
+      }
+    })
+    .finally(() => setStartup(currentOwner));
   return lease;
 }

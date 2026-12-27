@@ -151,6 +151,7 @@ export async function resumeMobileReplicaUpgrade(
   context: { database: string; generation: string },
   check: () => void,
   signal: AbortSignal,
+  onPending: () => void,
   transport: ReplicaInvoke = invoke
 ) {
   const result = await trackLibraryRequest(
@@ -163,6 +164,7 @@ export async function resumeMobileReplicaUpgrade(
   if (result?.database !== context.database || typeof result.pending !== "boolean")
     throw new Error("DATABASE_REPLACED");
   if (!result.pending) return;
+  onPending();
   // 独立写连接或捕获轨迹超出预算时，旧水位不能安装，重新固定一次输入。
   for (let attempt = 0; ; attempt++) {
     try {

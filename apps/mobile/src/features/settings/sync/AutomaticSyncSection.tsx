@@ -82,6 +82,7 @@ export function AutomaticSyncSection(props: {
   readonly schedule?: ReplicaSyncConfiguration;
   readonly scheduleBusy?: boolean;
   readonly syncingNow?: boolean;
+  readonly startup?: "preparing" | "upgrading";
   readonly error?: unknown;
   readonly busy: boolean;
   readonly loading: boolean;
@@ -485,6 +486,9 @@ export function AutomaticSyncSection(props: {
     };
   })();
 
+  const syncDisabled = Boolean(
+    props.busy || props.loading || !props.ready || props.syncingNow || props.startup
+  );
   const runSyncNow = () => {
     void Promise.resolve(props.onSyncNow?.())
       .then(status => {
@@ -509,13 +513,7 @@ export function AutomaticSyncSection(props: {
         {runtime?.peers?.issue && props.onSyncNow && registration.phase === "active" && (
           <button
             type="button"
-            disabled={
-              props.busy ||
-              props.loading ||
-              !props.ready ||
-              !registration.enabled ||
-              props.syncingNow
-            }
+            disabled={syncDisabled || !registration.enabled}
             onClick={runSyncNow}
             className={`${HERO_SUBTLE_BTN} mt-2`}
           >
@@ -589,20 +587,30 @@ export function AutomaticSyncSection(props: {
           </span>
         </div>
 
-        <SyncActivityStrip
-          view={presentation}
-          lastCheckedAt={runtime?.lastCheckedAt}
-          lastSyncedAt={runtime?.lastSyncedAt}
-          retryError={
-            runtime?.retryError && historyReplayBlocked(runtime.retryError.split(":", 1)[0])
-              ? syncTranslator.t("automatic.historyTitle")
-              : (describeReplicaHttpError(runtime?.retryError, syncTranslator.t) ??
-                runtime?.retryError)
-          }
-          errorText={presentation.healthMode === "error" ? errorText : undefined}
-          isManualOff={isManualOff}
-          pendingLocal={runtime?.pendingLocal}
-        />
+        {props.startup && registration.enabled && registration.phase === "active" ? (
+          <div
+            role="status"
+            className="bg-hover text-tau-sm mt-3 flex h-[60px] items-center gap-2 rounded-[12px] px-3"
+          >
+            <LoaderCircle size={15} className="animate-spin" aria-hidden="true" />
+            {syncTranslator.t(`automatic.${props.startup}`)}
+          </div>
+        ) : (
+          <SyncActivityStrip
+            view={presentation}
+            lastCheckedAt={runtime?.lastCheckedAt}
+            lastSyncedAt={runtime?.lastSyncedAt}
+            retryError={
+              runtime?.retryError && historyReplayBlocked(runtime.retryError.split(":", 1)[0])
+                ? syncTranslator.t("automatic.historyTitle")
+                : (describeReplicaHttpError(runtime?.retryError, syncTranslator.t) ??
+                  runtime?.retryError)
+            }
+            errorText={presentation.healthMode === "error" ? errorText : undefined}
+            isManualOff={isManualOff}
+            pendingLocal={runtime?.pendingLocal}
+          />
+        )}
 
         <div className="text-ink-3 text-tau-micro mt-2.5 flex h-5 items-center justify-between gap-2 tabular-nums">
           <span className="min-w-0 truncate">{metaLeft}</span>
@@ -657,9 +665,7 @@ export function AutomaticSyncSection(props: {
               ) : registration.enabled && registration.phase === "active" && props.onSyncNow ? (
                 <button
                   type="button"
-                  disabled={
-                    props.busy || props.loading || !props.ready || Boolean(props.syncingNow)
-                  }
+                  disabled={syncDisabled}
                   onClick={runSyncNow}
                   className={`${HERO_PRIMARY_BTN} w-full`}
                 >
@@ -730,9 +736,7 @@ export function AutomaticSyncSection(props: {
               {props.onSyncNow && (
                 <button
                   type="button"
-                  disabled={
-                    props.busy || props.loading || !props.ready || Boolean(props.syncingNow)
-                  }
+                  disabled={syncDisabled}
                   onClick={runSyncNow}
                   className={HERO_PRIMARY_BTN}
                 >

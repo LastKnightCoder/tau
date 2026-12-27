@@ -225,6 +225,7 @@
   "automatic.error": "同步需要重試，原資料已保留",
   "automatic.current": "已同步",
   "automatic.syncing": "正在同步",
+  "automatic.upgrading": "正在升級同步資料",
   "automatic.preparing": "正在準備增量同步",
   "automatic.attachmentsPending": "附件待上傳",
   "automatic.attachmentsFailed": "附件同步失敗",

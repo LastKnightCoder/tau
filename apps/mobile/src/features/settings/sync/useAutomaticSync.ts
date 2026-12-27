@@ -1,5 +1,9 @@
 import { newerReplicaRuntime, throttleReplicaProgress } from "@tau/database-replication/progress";
-import { subscribeMobileReplicaProgress } from "../../../services/replica-background";
+import {
+  mobileReplicaStartup,
+  subscribeMobileReplicaStartup,
+  subscribeMobileReplicaProgress,
+} from "../../../services/replica-background";
 import { readMobileReplicaDiagnostics } from "../../../services/replica-diagnostics";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useMemoizedFn } from "ahooks";
@@ -37,6 +41,9 @@ interface Owner {
 export function useAutomaticSync(database: string | null) {
   const replacement = useSyncExternalStore(subscribeDatabaseReplacement, () =>
     databaseReplacementState(database ?? "")
+  );
+  const startup = useSyncExternalStore(subscribeMobileReplicaStartup, () =>
+    mobileReplicaStartup(database, replacement.version)
   );
   const key = JSON.stringify([database, replacement.version]);
   const owner = useRef<Owner | undefined>(undefined);
@@ -265,6 +272,7 @@ export function useAutomaticSync(database: string | null) {
   const syncNow = useMemoizedFn(async (approved?: readonly string[]) => {
     const current = owner.current;
     if (!database || !current?.active || current.key !== key || current.changing) return;
+    if (mobileReplicaStartup(database, replacement.version)) return;
     const runtimeVersion = current.runtimeVersion;
     setSyncingNow(key);
     setFailure(undefined);
@@ -288,6 +296,7 @@ export function useAutomaticSync(database: string | null) {
   });
   return {
     diagnostics,
+    startup,
     scopeKey: key,
     status,
     schedule,

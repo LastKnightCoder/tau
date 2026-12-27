@@ -781,6 +781,7 @@ export function SyncCenterSection(props: SyncCenterProps) {
       key={automatic.scopeKey}
       database={props.activeDatabase}
       syncing={
+        Boolean(automatic.startup) ||
         automatic.syncingNow ||
         automatic.busy ||
         syncing ||
@@ -807,6 +808,7 @@ export function SyncCenterSection(props: SyncCenterProps) {
         status={automatic.status}
         schedule={automatic.schedule}
         scheduleBusy={automatic.savingSchedule}
+        startup={automatic.startup}
         syncingNow={automatic.syncingNow}
         error={automatic.error}
         loading={automatic.loading}
@@ -1049,7 +1051,7 @@ export function SyncCenterSection(props: SyncCenterProps) {
 
             {effectiveMode === "incremental" && pendingUploads.length > 0 && (
               <GroupRow
-                disabled={automatic.busy || automatic.syncingNow}
+                disabled={automatic.busy || automatic.syncingNow || Boolean(automatic.startup)}
                 onClick={() =>
                   setLargePrompt({
                     mode: "incremental",

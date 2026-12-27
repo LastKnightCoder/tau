@@ -7,10 +7,14 @@ import {
   startMobileReplicaBackground,
   stopMobileReplicaBackground,
   mobileReplicaBackgroundStatus,
+  mobileReplicaStartup,
+  subscribeMobileReplicaStartup,
+  syncMobileReplicaBackgroundNow,
 } from "../replica-background";
 import { subscribeReplicaNotices } from "../replica-notices";
 import { activeDatabase, setActiveDatabase } from "../database-runtime";
 
+const upgrade = vi.hoisted(() => vi.fn());
 const events = vi.hoisted(() => ({ handlers: new Set<(event: { payload: unknown }) => void>() }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async (_: string, callback: (event: { payload: unknown }) => void) => {
@@ -22,7 +26,8 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: async (command: string, input: { name: string }) => {
-    if (command === "replica_upgrade") return { database: activeDatabase(), pending: false };
+    if (command === "replica_upgrade")
+      return upgrade() ?? { database: activeDatabase(), pending: false };
     if (command !== "database_generation")
       throw new Error(`unexpected native boundary: ${command}`);
     return `generation-${input.name}`;
@@ -86,7 +91,38 @@ afterEach(async () => {
   await Promise.allSettled(leases.splice(0).map(lease => lease.close()));
   cleanup.splice(0).forEach(stop => stop());
   events.handlers.clear();
+  upgrade.mockReset();
   setActiveDatabase("");
+});
+
+it("后台升级未完成时手动同步尚不可用，升级失败后退出准备态并保留错误", async () => {
+  setActiveDatabase("library");
+  const context = { database: "library", generation: "generation-library", version: 0 };
+  const observing = gate();
+  const finish = gate();
+  upgrade
+    .mockResolvedValueOnce({ database: "library", pending: true })
+    .mockImplementationOnce(async () => {
+      observing.resolve();
+      await finish.promise;
+      throw new Error("REPLICA_UPGRADE_FAILED");
+    });
+  const startup = () => mobileReplicaStartup(context.database, context.version);
+  const changes: Array<ReturnType<typeof startup>> = [];
+  cleanup.push(subscribeMobileReplicaStartup(() => changes.push(startup())));
+  const lease = startMobileReplicaBackground("library");
+  leases.push(lease);
+  await observing.promise;
+  expect(changes.at(-1)).toBe("upgrading");
+  expect(mobileReplicaStartup("another", context.version)).toBeUndefined();
+  await expect(syncMobileReplicaBackgroundNow(context)).rejects.toThrow("REPLICA_CLOSED");
+  finish.resolve();
+  await expect(lease.ready).rejects.toThrow("REPLICA_UPGRADE_FAILED");
+  expect(changes.at(-1)).toBeUndefined();
+  expect(mobileReplicaBackgroundStatus(context)).toMatchObject({
+    phase: "error",
+    error: "REPLICA_UPGRADE_FAILED",
+  });
 });
 
 it("旧资料库的停止请求不能关闭当前资料库的普通通知租约", async () => {

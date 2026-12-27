@@ -232,6 +232,7 @@
   "automatic.error": "Sync needs a retry. Your data is preserved.",
   "automatic.current": "Up to date",
   "automatic.syncing": "Syncing",
+  "automatic.upgrading": "Upgrading sync data",
   "automatic.preparing": "Preparing incremental sync",
   "automatic.attachmentsPending": "Attachments pending upload",
   "automatic.attachmentsFailed": "Attachment sync failed",
