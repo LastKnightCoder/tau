@@ -1,5 +1,5 @@
 import { useShellI18n } from "../app/shell.i18n";
-// 顶栏搜索展开态：放进 PageHeader 的 children，替换标题与操作按钮；任务中心、插件中心共用。
+// 顶栏搜索展开态：放进 PageHeader 的 children，替换标题与操作按钮（插件中心等页面使用）。
 
 import { useEffect, useRef } from "react";
 import { motion } from "motion/react";

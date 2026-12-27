@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper" data-mode="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>移动端任务中心顶部重构 v2 · 解决「搜索与 + 一小一大不搭」</title>
+  <link rel="stylesheet" href="../../../../packages/themes/src/tokens.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="doc-head">
+    <div class="doc-head-row">
+      <div class="doc-title-wrap">
+        <h1 class="doc-title">任务中心顶部设计稿 v2 · 消除「裸搜索图标 vs 实心大 ＋ 块」大小失衡</h1>
+        <p class="doc-sub">
+          根因：无底框 19px 线条放大镜（约 360px²）紧挨 40×40 实心橙块（1600px²，面积差 4.4 倍） · 下方给出 3 种不同解法的真机对比
+        </p>
+      </div>
+      <div class="doc-controls">
+        <div class="seg-group" id="view-switch" role="group" aria-label="对比视图">
+          <button class="seg-btn on" data-view="compare" type="button">四屏并排对比</button>
+          <button class="seg-btn" data-view="pairBox" type="button">只看方案 1（等大双块）</button>
+          <button class="seg-btn" data-view="twoRowSearch" type="button">只看方案 2（两行内嵌搜索）</button>
+          <button class="seg-btn" data-view="threeRowSym" type="button">只看方案 3（对称单 ＋ 三行）</button>
+        </div>
+
+        <div class="seg-group" id="btn-style-switch" role="group" aria-label="新建按钮质感">
+          <button class="seg-btn on" data-bstyle="accent" type="button" title="暖纸块配陶土橙主按钮">橙色主钮</button>
+          <button class="seg-btn" data-bstyle="paper" type="button" title="对齐卡片库顶栏：全部采用同质暖纸浮块">同质暖纸块（同卡片库）</button>
+          <button class="seg-btn" data-bstyle="softPill" type="button" title="柔和陶土底 + 文字胶囊">柔底「＋ 新建」胶囊</button>
+        </div>
+
+        <div class="seg-group" id="width-switch" role="group" aria-label="手机屏幕宽度">
+          <button class="seg-btn" data-width="360" type="button">360 窄屏</button>
+          <button class="seg-btn on" data-width="375" type="button">375 标准</button>
+          <button class="seg-btn" data-width="393" type="button">393 宽屏</button>
+        </div>
+
+        <select id="theme-family" class="ctrl-select" aria-label="主题族">
+          <option value="paper">暖纸 Paper</option>
+          <option value="ocean">海盐 Ocean</option>
+          <option value="mint">薄荷 Mint</option>
+          <option value="wisteria">紫藤 Wisteria</option>
+          <option value="sakura">樱花 Sakura</option>
+          <option value="ink">水墨 Ink</option>
+        </select>
+        <button id="theme-mode" class="ctrl-btn" type="button">浅色</button>
+      </div>
+    </div>
+
+    <nav class="scene-bar" id="scene-bar" aria-label="四屏联动状态">
+      <span class="scene-label">联动状态切换：</span>
+      <button class="scene-pill on" data-scene="normal" type="button">1. 常规浏览态</button>
+      <button class="scene-pill" data-scene="filtered" type="button">2. 已开启筛选（含逾期顺延）</button>
+      <button class="scene-pill" data-scene="docs" type="button">3. 「文档中」视图</button>
+      <button class="scene-pill" data-scene="search" type="button">4. 搜索输入态</button>
+      <button class="scene-pill" data-scene="batch" type="button">5. 批量管理态</button>
+      <button class="scene-pill" data-scene="groupSheet" type="button">6. 分组浮层（含新建分组）</button>
+    </nav>
+  </header>
+
+  <main class="stage-wrap">
+    <div class="stage-banner" id="stage-banner"></div>
+    <div class="frames-row" id="frames-row"></div>
+  </main>
+
+  <section class="spec-section" aria-label="为什么一小一大以及三种解法">
+    <div class="spec-grid">
+      <article class="spec-card">
+        <div class="spec-head">
+          <span class="plan-badge muted">问题根因</span>
+          <h3>为什么之前看着「一小一大、不搭」</h3>
+        </div>
+        <ul>
+          <li><b>轮廓体量差 4 倍：</b>搜索是无底无框的 <code>19px</code> 细线裸图标，紧挨着 <code>40×40px</code> 满满当当的实心橙色大方块，人眼会把实心底框算作按钮大小，把透明区算作背景。</li>
+          <li><b>形状语言割裂：</b>左边是悬浮线条，右边是带阴影的圆角矩形块，两者缺乏共同的几何容器语言。</li>
+        </ul>
+      </article>
+
+      <article class="spec-card featured">
+        <div class="spec-head">
+          <span class="plan-badge accent">方案 1 · 等大双块</span>
+          <h3>给搜索穿上同尺寸 38×38 暖纸块外衣</h3>
+        </div>
+        <ul>
+          <li><b>1:1 几何成对：</b>对齐移动端「卡片库」顶栏做法——搜索与 <code>＋</code> 统一为 <code>38×38px · 圆角 13px</code> 方块，内部图标同字号同字重，一暖纸底、一品牌色（也可在上方切「同质暖纸块」看纯纸面双块效果）。</li>
+          <li><b>两行高屏占比：</b>左侧分组上提吃掉留白，第二行放 <code>文档中</code>、<code>筛选</code>、<code>批量</code>。</li>
+        </ul>
+      </article>
+
+      <article class="spec-card featured">
+        <div class="spec-head">
+          <span class="plan-badge info">方案 2 · 紧凑两行内嵌搜索</span>
+          <h3>顶栏只留单个新建，搜索直接落入第二行</h3>
+        </div>
+        <ul>
+          <li><b>从根源消灭大小对比：</b>顶栏左侧 <code>&lt; 全部任务 12 ▾</code>，右侧<b>只有唯一一枚</b>新建按钮（<code>＋ 新建</code> 胶囊或单方块），不再有两个图标并排比大小。</li>
+          <li><b>不加第 3 行也能一步搜索：</b>第二行左侧放自适应暖纸搜索框 <code>🔍 搜索任务…</code>，右侧并排紧凑的 <code>文档 3</code>、<code>筛选</code>、<code>批量</code>，总高仍为 2 行！</li>
+        </ul>
+      </article>
+
+      <article class="spec-card">
+        <div class="spec-head">
+          <span class="plan-badge ok">方案 3 · 左右对称三行</span>
+          <h3>左 1 返回 + 中标题 + 右 1 新建（严格对称）</h3>
+        </div>
+        <ul>
+          <li><b>经典对称顶栏：</b>左边 1 个返回键、中间居中标题「任务中心」、右边 1 个新建按钮；批量管理移入第二行筛选旁。</li>
+          <li><b>零弹窗切分组与搜索：</b>第二行完整搜索框 + 筛选 + 批量，第三行横向滑动分组 Chips，与手机白板列表体验一致（代价是多占 1 行高度）。</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <script src="./app.js"></script>
+</body>
+</html>

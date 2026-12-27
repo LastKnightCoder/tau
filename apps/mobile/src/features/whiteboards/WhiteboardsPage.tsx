@@ -652,24 +652,26 @@ export default function WhiteboardsPage() {
             actions={
               <>
                 <PageHeaderButton
+                  variant="paper"
                   aria-label={t(
                     viewMode === "gallery"
                       ? "whiteboard.list.viewList"
                       : "whiteboard.list.viewGallery"
                   )}
-                  icon={viewMode === "gallery" ? <List size={20} /> : <LayoutGrid size={20} />}
+                  icon={viewMode === "gallery" ? <List size={19} /> : <LayoutGrid size={19} />}
                   onClick={() => setViewMode(prev => (prev === "gallery" ? "list" : "gallery"))}
                 />
                 <PageHeaderButton
+                  variant="paper"
                   aria-label={t("whiteboard.more")}
-                  icon={<Ellipsis size={20} />}
+                  icon={<Ellipsis size={19} />}
                   onClick={() => setHeaderMenuOpen(true)}
                 />
                 <PageHeaderButton
                   variant="brand"
                   aria-label={t("whiteboard.new")}
                   disabled={busy}
-                  icon={<Plus size={20} strokeWidth={2.5} />}
+                  icon={<Plus size={19} strokeWidth={2.4} />}
                   onClick={() => setInfoSheet({ mode: "create" })}
                 />
               </>

@@ -385,12 +385,13 @@ export function ArticlesPage(props: ArticlesPageProps) {
           actions={
             <>
               <PageHeaderButton
-                icon={<Search size={17} strokeWidth={2} />}
+                variant="paper"
+                icon={<Search size={18} strokeWidth={2.2} />}
                 aria-label={t("action.search")}
                 onClick={props.onOpenSearch}
               />
               <PageHeaderButton
-                icon={<Plus size={18} strokeWidth={2.6} />}
+                icon={<Plus size={19} strokeWidth={2.4} />}
                 variant="brand"
                 aria-label={t("action.create")}
                 onClick={() => setCreateOpen(true)}

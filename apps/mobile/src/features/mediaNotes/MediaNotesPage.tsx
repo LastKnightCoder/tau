@@ -651,20 +651,22 @@ export function MediaNotesPage(props: MediaNotesPageProps) {
               {filteredItems.length}
             </span>
           </h1>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-2">
             <PageHeaderButton
+              variant="paper"
               icon={viewMode === "grid" ? <List /> : <LayoutGrid />}
               aria-label={viewMode === "grid" ? mediaT("list") : mediaT("grid")}
               onClick={() => setViewMode(prev => (prev === "grid" ? "list" : "grid"))}
             />
             <PageHeaderButton
+              variant="paper"
               icon={<CheckSquare />}
               aria-label={mediaT("batch")}
               onClick={() => setSelecting(true)}
             />
             <PageHeaderButton
               variant="brand"
-              icon={<Plus size={20} strokeWidth={2.5} />}
+              icon={<Plus size={19} strokeWidth={2.4} />}
               aria-label={mediaT("add.media")}
               onClick={() => setAddOpen(true)}
             />

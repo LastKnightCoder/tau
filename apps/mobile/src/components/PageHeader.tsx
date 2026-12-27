@@ -8,8 +8,8 @@ import { CoverHeaderContext, useOnCoverHeader } from "./coverHeaderContext";
 
 type PageHeaderButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children"> & {
   icon: ReactNode;
-  /** surface=ghost 裸图标（默认，返回/更多）；brand=品牌实底（新建等主操作） */
-  variant?: "surface" | "brand";
+  /** surface=ghost 裸图标（默认，返回/阅读器）；paper=暖纸描边块（与 brand 成对）；brand=品牌实底主操作 */
+  variant?: "surface" | "paper" | "brand";
 };
 
 export function PageHeaderButton({
@@ -20,19 +20,22 @@ export function PageHeaderButton({
   ...rest
 }: PageHeaderButtonProps) {
   const onCover = useOnCoverHeader();
+  const effectiveVariant = onCover && variant === "paper" ? "surface" : variant;
   return (
     <button
       type="button"
       {...rest}
-      className={`grid h-10 w-10 shrink-0 place-items-center transition active:scale-90 ${
-        variant === "brand"
-          ? "shadow-lift text-ink-inverse rounded-[13px]"
-          : // ghost 裸图标统一 22px/stroke2.4：无卡片底撑托后需加大加粗，与 18px 粗黑标题平衡
-            "text-ink-1 active:bg-press rounded-full [&_svg]:h-[22px] [&_svg]:w-[22px] [&_svg]:stroke-[2.4]"
+      className={`grid shrink-0 place-items-center transition active:scale-90 ${
+        effectiveVariant === "brand"
+          ? "shadow-lift text-ink-inverse h-[38px] w-[38px] rounded-[13px] border border-transparent [&_svg]:h-[19px] [&_svg]:w-[19px] [&_svg]:stroke-[2.4]"
+          : effectiveVariant === "paper"
+            ? "border-line-1 bg-surface text-ink-1 shadow-card active:bg-surface-hover h-[38px] w-[38px] rounded-[13px] border [&_svg]:h-[18.5px] [&_svg]:w-[18.5px] [&_svg]:stroke-[2.2]"
+            : // ghost 裸图标统一 22px/stroke2.4：返回箭头与沉浸阅读器无底框时与 18px 粗黑标题平衡
+              "text-ink-1 active:bg-press h-10 w-10 rounded-full [&_svg]:h-[22px] [&_svg]:w-[22px] [&_svg]:stroke-[2.4]"
       } ${className}`}
-      style={variant === "brand" ? { background: "var(--tau-accent)", ...style } : style}
+      style={effectiveVariant === "brand" ? { background: "var(--tau-accent)", ...style } : style}
     >
-      {onCover && variant === "surface" ? (
+      {onCover && effectiveVariant === "surface" ? (
         <span className="cover-icon-fade">
           <span className="cover-icon-fade-white">{icon}</span>
           <span className="cover-icon-fade-ink" aria-hidden>

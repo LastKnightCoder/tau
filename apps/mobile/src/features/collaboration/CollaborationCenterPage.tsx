@@ -124,13 +124,14 @@ export function CollaborationCenterPage(props: {
         actions={
           <>
             <PageHeaderButton
-              icon={<Settings size={20} />}
+              variant="paper"
+              icon={<Settings size={19} />}
               aria-label={t("center.settings")}
               onClick={() => navigator.push("settingsModule", { module: "collaboration" })}
             />
             <PageHeaderButton
               variant="brand"
-              icon={<UserPlus size={20} />}
+              icon={<UserPlus size={19} />}
               aria-label={t("center.join")}
               onClick={() => navigator.push("joinSheet")}
             />

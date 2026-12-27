@@ -8,6 +8,7 @@ import {
   Check,
   CheckSquare,
   ChevronDown,
+  ChevronLeft,
   Clock,
   Eye,
   FileText,
@@ -16,14 +17,14 @@ import {
   GitBranch,
   Hash,
   ListFilter,
-  ListTodo,
   Plus,
   Search,
   Trash2,
+  X,
 } from "lucide-react";
 import { getNavigator } from "../../router";
+import { useMobileI18n } from "../../services/i18n-react";
 import { PageHeader, PageHeaderButton, PageHeaderTextButton } from "../../components/PageHeader";
-import { PageHeaderSearch } from "../../components/PageHeaderSearch";
 import * as tauri from "../../services/tauri";
 import { activeDatabase, databaseReplacementState } from "../../services/database-runtime";
 import { toast } from "../../components/toast";
@@ -163,6 +164,7 @@ export function TodoPage({
   createRequestId,
 }: TodoPageProps) {
   const { t: translate, locale } = useTodoI18n();
+  const { t: mobileT } = useMobileI18n();
   const store = useTodoStore();
   const [newTitle, setNewTitle] = useState("");
   const [newType, setNewType] = useState<TodoItemType>("normal");
@@ -199,10 +201,15 @@ export function TodoPage({
   const subInputRef = useRef<HTMLInputElement>(null);
 
   // Search bar
-  const [searchBarOpen, setSearchBarOpen] = useState(false);
-  const [searchInput, setSearchInput] = useState("");
+  const [searchInput, setSearchInput] = useState(() => store.filters.keyword ?? "");
   const listScrollRef = useRef<HTMLDivElement>(null);
   useEdgeFade(listScrollRef);
+
+  useEffect(() => {
+    if (!store.filters.keyword) {
+      setSearchInput(prev => (prev.trim() ? "" : prev));
+    }
+  }, [store.filters.keyword]);
 
   // A2 工具行：分组选择 / 筛选 Sheet
   const [groupPickerOpen, setGroupPickerOpen] = useState(false);
@@ -615,9 +622,6 @@ export function TodoPage({
       ]
     : [];
 
-  // Plus ActionSheet
-  const [plusSheetOpen, setPlusSheetOpen] = useState(false);
-
   // 全局 ＋ 入口：兼容首次挂载与 keepAlive 复用，直接拉起新建任务 Sheet
   useEffect(() => {
     if (store.pendingCreateRequest > 0) {
@@ -629,27 +633,7 @@ export function TodoPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store.pendingCreateRequest, autoOpenCreate, createRequestId]);
 
-  const plusSheetItems: ActionSheetItem[] = [
-    {
-      label: translate("action.create"),
-      icon: <ListTodo size={18} />,
-      tone: "sage",
-      onClick: () => {
-        openCreateItemSheet();
-      },
-    },
-    {
-      label: translate("action.group"),
-      icon: <FolderPlus size={18} />,
-      tone: "butter",
-      onClick: () => {
-        setNewGroupTitle("");
-        setGroupSheetOpen(true);
-      },
-    },
-  ];
-
-  // ── A2 工具行派生数据 ──
+  // ── 顶栏与工具行派生数据 ──
   const statsMap = statsQuery.data ?? {};
   const orderedSystemGroups = useMemo(() => {
     const order = new Map<string, number>(SYSTEM_GROUP_ORDER.map((type, index) => [type, index]));
@@ -658,7 +642,15 @@ export function TodoPage({
     );
   }, [systemGroups]);
   const activeGroup = allGroups.find(group => group.id === store.activeGroupId) ?? null;
+  const activeGroupLabel = activeGroup
+    ? activeGroup.systemType
+      ? (SYSTEM_GROUP_LABELS[activeGroup.systemType] ?? activeGroup.title)
+      : activeGroup.title
+    : translate("task");
   const activeGroupStats = activeGroup ? statsMap[activeGroup.id] : undefined;
+  const headerUncompletedCount = docTasksView
+    ? openDocTaskCount
+    : (activeGroupStats?.uncompleted ?? 0);
   const selectedPriorities = store.filters.priorities ?? [];
   const selectedTags = store.filters.tags ?? [];
   const stateFilterCount =
@@ -666,19 +658,9 @@ export function TodoPage({
     selectedPriorities.length +
     selectedTags.length;
   const stateFilterActive = stateFilterCount > 0;
-  const scopeCountLabel =
-    store.filters.keyword || stateFilterActive
-      ? translate("count.results", {
-          count: filteredItems.length,
-          amount: filteredItems.length.toLocaleString(locale),
-        })
-      : translate("count.open", {
-          count: activeGroupStats?.uncompleted ?? 0,
-          amount: (activeGroupStats?.uncompleted ?? 0).toLocaleString(locale),
-        });
 
   const renderGroupRow = (group: TodoGroup) => {
-    const isActive = store.activeGroupId === group.id;
+    const isActive = !docTasksView && store.activeGroupId === group.id;
     const stats = statsMap[group.id];
     const parts = [
       translate("count.total", {
@@ -700,6 +682,7 @@ export function TodoPage({
         key={group.id}
         type="button"
         onClick={() => {
+          setDocTasksView(false);
           store.setActiveGroup(group.id);
           setGroupPickerOpen(false);
         }}
@@ -789,114 +772,141 @@ export function TodoPage({
             </PageHeaderTextButton>
           }
         />
-      ) : searchBarOpen ? (
-        <PageHeader>
-          <PageHeaderSearch
-            value={searchInput}
-            placeholder={translate("search.placeholder")}
-            onChange={value => {
-              setSearchInput(value);
-              store.setFilters({ keyword: value.trim() || undefined });
-            }}
-            onCancel={() => {
-              setSearchBarOpen(false);
-              setSearchInput("");
-              store.setFilters({ keyword: undefined });
-            }}
-          />
-        </PageHeader>
       ) : (
-        <PageHeader
-          title={translate("title")}
-          onBack={onBack}
-          actions={
-            <>
-              {!docTasksView && (
-                <PageHeaderButton
-                  icon={<CheckSquare size={17} />}
-                  aria-label={translate("batch.manage")}
-                  onClick={() => setSelectionMode(true)}
-                />
-              )}
-              <PageHeaderButton
-                icon={<Search size={17} strokeWidth={2} />}
-                aria-label={translate("search")}
-                onClick={() => {
-                  setSearchInput(store.filters.keyword ?? "");
-                  setSearchBarOpen(true);
-                }}
-              />
-              <PageHeaderButton
-                icon={<Plus size={18} strokeWidth={2.6} />}
-                variant="brand"
-                aria-label={translate("new")}
-                onClick={() => setPlusSheetOpen(true)}
-              />
-            </>
-          }
-        />
-      )}
-
-      {/* A2 工具行：分组入口 + 筛选入口 + 当前范围待办数。
-          统计大卡/分组 Tabs/双行筛选卡全部收纳进两个 Sheet，列表高度最大化 */}
-      <div className="flex items-center gap-2 px-4 pt-1 pb-2.5">
-        <button
-          type="button"
-          onClick={() => {
-            setDocTasksView(false);
-            setGroupPickerOpen(true);
-          }}
-          className={`border-line-1 shadow-card flex min-w-0 shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-2 transition-transform active:scale-[0.97] ${
-            !docTasksView ? "bg-surface text-ink-1" : "bg-surface/75 text-ink-2"
-          }`}
-        >
-          <span className="text-ink-1 max-w-[7em] truncate text-[13px] font-extrabold">
-            {activeGroup
-              ? activeGroup.systemType
-                ? (SYSTEM_GROUP_LABELS[activeGroup.systemType] ?? activeGroup.title)
-                : activeGroup.title
-              : translate("task")}
-          </span>
-          {activeGroupStats && activeGroupStats.uncompleted > 0 ? (
-            <span className="bg-hover text-ink-2 rounded-full px-1.5 py-0.5 text-[10px] leading-none font-bold tabular-nums">
-              {activeGroupStats.uncompleted.toLocaleString(locale)}
-            </span>
-          ) : null}
-          <ChevronDown size={14} className="text-ink-3 shrink-0" />
-        </button>
-        <button
-          type="button"
-          onClick={() => setDocTasksView(prev => !prev)}
-          className={`border-line-1 flex shrink-0 items-center gap-1 rounded-full border px-3 py-2 text-[12.5px] font-extrabold transition-transform active:scale-[0.97] ${
-            docTasksView ? "border-accent bg-accent text-ink-inverse" : "bg-surface text-ink-2"
-          }`}
-        >
-          <FileText size={13} strokeWidth={2} />
-          <span>{translate("docs.tab")}</span>
-          {openDocTaskCount > 0 ? (
-            <span className="text-[11px] opacity-80">{openDocTaskCount}</span>
-          ) : null}
-        </button>
-        {!docTasksView ? (
+        <PageHeader>
+          <PageHeaderButton
+            icon={<ChevronLeft size={22} strokeWidth={2.4} />}
+            aria-label={mobileT("common.back")}
+            onClick={onBack}
+          />
           <button
             type="button"
-            onClick={() => setFilterSheetOpen(true)}
-            className="border-line-1 bg-surface text-ink-2 shadow-card relative flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-2 text-[12.5px] font-extrabold transition-transform active:scale-[0.97]"
+            aria-label={translate("group.choose")}
+            onClick={() => setGroupPickerOpen(true)}
+            className="active:bg-press hover:bg-hover flex h-10 min-w-0 items-center gap-1.5 rounded-xl pr-2 pl-1 transition-colors"
           >
-            <ListFilter size={14} />
-            {translate("filter.title")}
-            {stateFilterActive ? (
-              <span className="border-page bg-accent absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2" />
+            <h1 className="text-ink-1 truncate text-[18.5px] font-extrabold tracking-tight">
+              {docTasksView ? translate("docs.tab") : activeGroupLabel}
+            </h1>
+            {headerUncompletedCount > 0 ? (
+              <span className="bg-hover text-ink-2 shrink-0 rounded-full px-2 py-0.5 text-[11.5px] leading-none font-extrabold tabular-nums">
+                {headerUncompletedCount.toLocaleString(locale)}
+              </span>
             ) : null}
+            <ChevronDown size={15} strokeWidth={2.4} className="text-ink-3 shrink-0" />
           </button>
-        ) : null}
-        <span className="text-ink-3 ml-auto min-w-0 shrink-0 text-[11.5px] font-bold tabular-nums">
-          {scopeCountLabel}
-        </span>
-      </div>
+          <div className="ml-auto flex shrink-0 items-center gap-2 pr-0.5">
+            <PageHeaderButton
+              icon={<Plus size={19} strokeWidth={2.4} />}
+              variant="brand"
+              aria-label={translate("new")}
+              onClick={openCreateItemSheet}
+            />
+          </div>
+        </PageHeader>
+      )}
+
+      {/* 工具行：常驻搜索框 + 文档中 / 筛选 / 批量（批量态自动收起，最大化列表视野） */}
+      {!selectionMode ? (
+        <div className="flex items-center gap-2 px-4 pt-1 pb-2.5">
+          {!docTasksView ? (
+            <>
+              <label className="border-line-1 bg-surface shadow-card focus-within:border-accent flex h-9 min-w-0 flex-1 items-center gap-1.5 rounded-xl border px-2.5 transition-colors">
+                <Search size={15} className="text-ink-3 shrink-0" aria-hidden="true" />
+                <input
+                  type="search"
+                  aria-label={translate("search")}
+                  value={searchInput}
+                  placeholder={translate("search.placeholder")}
+                  onChange={event => {
+                    const value = event.target.value;
+                    setSearchInput(value);
+                    store.setFilters({ keyword: value.trim() || undefined });
+                  }}
+                  className="text-ink-1 placeholder:text-ink-3 h-full min-w-0 flex-1 bg-transparent text-[13.5px] outline-none"
+                />
+                {searchInput ? (
+                  <button
+                    type="button"
+                    aria-label={translate("filter.clear")}
+                    onClick={() => {
+                      setSearchInput("");
+                      store.setFilters({ keyword: undefined });
+                    }}
+                    className="text-ink-3 active:text-ink-1 p-0.5"
+                  >
+                    <X size={14} />
+                  </button>
+                ) : null}
+              </label>
+              <button
+                type="button"
+                aria-label={translate("docs.tab")}
+                onClick={() => setDocTasksView(true)}
+                className="border-line-1 bg-surface text-ink-2 shadow-card inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border px-2.5 text-[12px] font-extrabold transition-transform active:scale-[0.97]"
+              >
+                <FileText size={13.5} strokeWidth={2.1} />
+                <span>{translate("docs.tab")}</span>
+                {openDocTaskCount > 0 ? (
+                  <span className="bg-hover text-ink-2 rounded-full px-1.5 py-0.5 text-[10.5px] leading-none tabular-nums">
+                    {openDocTaskCount.toLocaleString(locale)}
+                  </span>
+                ) : null}
+              </button>
+              <button
+                type="button"
+                aria-label={translate("filter.title")}
+                onClick={() => setFilterSheetOpen(true)}
+                className={`shadow-card relative grid h-9 w-9 shrink-0 place-items-center rounded-xl border transition-transform active:scale-[0.97] ${
+                  stateFilterActive
+                    ? "border-accent/40 bg-accent-soft text-accent-text"
+                    : "border-line-1 bg-surface text-ink-2"
+                }`}
+              >
+                <ListFilter size={15} strokeWidth={2.1} />
+                {stateFilterActive ? (
+                  <span className="border-page bg-accent absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2" />
+                ) : null}
+              </button>
+              <button
+                type="button"
+                aria-label={translate("batch.manage")}
+                onClick={() => setSelectionMode(true)}
+                className="border-line-1 bg-surface text-ink-2 shadow-card grid h-9 w-9 shrink-0 place-items-center rounded-xl border transition-transform active:scale-[0.97]"
+              >
+                <CheckSquare size={15} strokeWidth={2.1} />
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                aria-pressed={true}
+                onClick={() => setDocTasksView(false)}
+                className="border-accent/35 bg-accent-soft text-accent-text inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-[12.5px] font-extrabold transition-transform active:scale-[0.97]"
+              >
+                <FileText size={13.5} strokeWidth={2.1} />
+                <span>{translate("docs.tab")}</span>
+                {openDocTaskCount > 0 ? (
+                  <span className="text-[11px] tabular-nums opacity-85">
+                    {openDocTaskCount.toLocaleString(locale)}
+                  </span>
+                ) : null}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDocTasksView(false)}
+                className="border-line-1 bg-surface text-ink-2 shadow-card ml-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-[12px] font-extrabold transition-transform active:scale-[0.97]"
+              >
+                <span>{activeGroupLabel}</span>
+              </button>
+            </>
+          )}
+        </div>
+      ) : null}
 
       {/* 已选筛选条 */}
-      {stateFilterActive ? (
+      {!docTasksView && !selectionMode && stateFilterActive ? (
         <div className="flex flex-wrap items-center gap-1.5 px-4 pb-2">
           {store.filters.overdue === true ? (
             <button
@@ -1229,6 +1239,18 @@ export function TodoPage({
         ) : (
           <div className="text-ink-3 py-3 text-[12.5px]">{translate("group.none")}</div>
         )}
+        <button
+          type="button"
+          onClick={() => {
+            setGroupPickerOpen(false);
+            setNewGroupTitle("");
+            setGroupSheetOpen(true);
+          }}
+          className="border-line-1 bg-surface text-accent-text active:bg-hover mt-3 flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-dashed text-[13px] font-extrabold transition-colors"
+        >
+          <FolderPlus size={16} />
+          <span>{translate("action.group")}</span>
+        </button>
       </BottomSheet>
 
       {/* 筛选 Sheet：状态 + 优先级多选 + 标签多选 */}
@@ -1544,13 +1566,6 @@ export function TodoPage({
           onClick: () => setNewType(t),
         }))}
         onClose={() => setTypeSheetOpen(false)}
-      />
-
-      {/* + ActionSheet */}
-      <ActionSheet
-        open={plusSheetOpen}
-        items={plusSheetItems}
-        onClose={() => setPlusSheetOpen(false)}
       />
 
       {/* 任务操作 ActionSheet */}

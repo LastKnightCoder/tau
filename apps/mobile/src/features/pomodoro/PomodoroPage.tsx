@@ -286,12 +286,13 @@ export function PomodoroPage({
         actions={
           <>
             <PageHeaderButton
-              icon={<Clock size={17} strokeWidth={2} />}
+              variant="paper"
+              icon={<Clock size={18} strokeWidth={2.2} />}
               aria-label={pomoText("ui.focusHistory")}
               onClick={onOpenHistory}
             />
             <PageHeaderButton
-              icon={<Plus size={18} strokeWidth={2.6} />}
+              icon={<Plus size={19} strokeWidth={2.4} />}
               variant="brand"
               aria-label={pomoText("ui.newPreset")}
               onClick={onCreatePreset}

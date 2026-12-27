@@ -615,18 +615,20 @@ export function EbooksPage({ onBack, onOpenBook }: EbooksPageProps) {
               )}
             </div>
             <PageHeaderButton
+              variant="paper"
               icon={viewMode === "grid" ? <List /> : <LayoutGrid />}
               onClick={() => setViewMode(prev => (prev === "grid" ? "list" : "grid"))}
               aria-label={ebooksT("view.toggle")}
             />
             <PageHeaderButton
+              variant="paper"
               icon={<CheckSquare />}
               onClick={() => setSelecting(true)}
               aria-label={ebooksT("batch.select")}
             />
             <PageHeaderButton
               variant="brand"
-              icon={<Plus size={20} strokeWidth={2.5} />}
+              icon={<Plus size={19} strokeWidth={2.4} />}
               onClick={() => setImportOpen(true)}
               aria-label={t("import.title")}
             />
