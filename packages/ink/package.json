@@ -5,7 +5,7 @@
   "type": "module",
   "sideEffects": false,
   "scripts": {
-    "build:wasm": "cargo build --locked -p tau-ink-wasm --target wasm32-unknown-unknown --release",
+    "build:wasm": "node ../../scripts/build-ink-wasm.mjs",
     "test": "pnpm build:wasm && node --test tests/*.test.mjs"
   },
   "exports": {

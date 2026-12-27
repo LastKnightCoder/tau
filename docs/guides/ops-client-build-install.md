@@ -14,7 +14,9 @@
 
 ## 桌面白板手写引擎
 
-开发机和构建机首次使用时执行 `rustup target add wasm32-unknown-unknown`。桌面与移动端的开发服务和生产构建使用同一[构建插件](/scripts/vite-ink-wasm.mjs)，由 Cargo 按锁文件编译 `tau-ink-wasm`，不启用实验传输功能。安装后的客户端无需安装 Rust。
+开发机和构建机使用 rustup 管理 Rust 稳定版。桌面与移动端的开发服务、生产构建和 `pnpm --filter @tau/ink build:wasm` 共用[构建脚本](/scripts/build-ink-wasm.mjs)，由 Cargo 按锁文件编译 `tau-ink-wasm`，不启用实验传输功能。安装后的客户端无需安装 Rust。
+
+构建时自动补装缺少的 `wasm32-unknown-unknown` 目标。如果宿主工具链缺少 `rust-lld` 且未通过环境变量指定 Wasm 链接器，脚本会在 Cargo 输出目录的 `ink-rustup` 下缓存同版本的独立工具链，仅供手写引擎构建使用。首次补装需要联网，后续可复用缓存。若安装后链接器仍缺失，检查安全软件的隔离记录。
 
 ## 桌面生产启动检查
 
