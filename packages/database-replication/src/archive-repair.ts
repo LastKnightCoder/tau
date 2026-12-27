@@ -25,6 +25,7 @@ export async function repairReplicaArchiveInputs({
   rollup,
   check,
   yieldToSync,
+  onCheckpointParts,
   onUploaded,
 }: {
   provider: ReplicaObjectProvider;
@@ -34,6 +35,7 @@ export async function repairReplicaArchiveInputs({
   rollup?: string;
   check(): void;
   yieldToSync?(): Promise<void>;
+  onCheckpointParts?(names: ReadonlySet<string>): void;
   onUploaded?(files: number): void;
 }) {
   const target = provider.targetIdentity;
@@ -76,6 +78,10 @@ export async function repairReplicaArchiveInputs({
     canonicalJson(baseline.header) !== canonicalJson(anchor.header)
   )
     invalid();
+  current();
+  onCheckpointParts?.(
+    new Set(anchor.parts.map(part => prefix + "checkpoint-parts/" + part.hash + ".bin"))
+  );
   const list = createReplicaList(provider);
   const guarded: ReplicaObjectProvider = {
     ...reader,

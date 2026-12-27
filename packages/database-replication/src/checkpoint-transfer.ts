@@ -261,7 +261,7 @@ export async function readReplicaCheckpointHeader(
   const manifest = readManifest(bytes),
     header = { ...readReplicaCheckpointIdentity(encode(manifest.header)), rows: [] };
   if (canonicalJson(header) !== canonicalJson(manifest.header)) throw new Error("检查点清单头无效");
-  return { header, rowCount: manifest.rowCount };
+  return { header, rowCount: manifest.rowCount, parts: manifest.parts };
 }
 
 export async function readReplicaCheckpointPartNames(

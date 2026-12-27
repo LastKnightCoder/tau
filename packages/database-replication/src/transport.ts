@@ -486,6 +486,7 @@ export class AutomaticReplicaSync {
   #schemaHistoryUploaded = false;
   #schemaHistoryDigest?: string;
   #archivePreparation?: ReplicationStatus["archivePreparation"];
+  #repairParts?: { target?: string; names: ReadonlySet<string> };
   #enrolling = false;
   #nextEnrollment = 0;
   #recovery = new ReplicaSchemaRecovery();
@@ -1173,6 +1174,9 @@ export class AutomaticReplicaSync {
         dataScope: this.dataScope,
         check: checkRepair,
         yieldToSync: context.yieldToSync,
+        onCheckpointParts: names => {
+          this.#repairParts = { target, names };
+        },
         onUploaded: files => {
           const now = Date.now();
           if (files !== 1 && now - reported < 500) return;
@@ -1199,6 +1203,7 @@ export class AutomaticReplicaSync {
       }
       throw error;
     } finally {
+      this.#repairParts = undefined;
       this.#archivePreparation = undefined;
       if (this.#running) this.statusChanged(this.#status);
     }
@@ -2307,6 +2312,7 @@ export class AutomaticReplicaSync {
     this.#collectionSeen = undefined;
     this.#restoreReceipt = false;
     this.#providerGeneration++;
+    this.#repairParts = undefined;
     if (providerChanged) {
       this.#peerView = undefined;
       this.#deleteForbidden = false;
@@ -2717,15 +2723,20 @@ export class AutomaticReplicaSync {
       if (cursor) this.resetBinding();
       return;
     }
+    // 旧服务也会推送补传中的分片。已核对清单内的分片不改变起点，重建游标会撤销正在进行的补传。
+    const repair = this.#repairParts;
+    const parts =
+      repair && repair.target === this.provider.targetIdentity && !this.provider.archive
+        ? repair.names
+        : undefined;
     if (
       !index.baseline &&
-      index.names.some(name =>
-        [
-          "schema/",
-          "profiles/",
-          "schema-history/",
-          this.dataRoot.slice(this.libraryRoot.length),
-        ].some(prefix => name.startsWith(this.libraryRoot + prefix))
+      index.names.some(
+        name =>
+          (name.startsWith(this.dataRoot) && !parts?.has(name)) ||
+          ["schema/", "profiles/", "schema-history/"].some(prefix =>
+            name.startsWith(this.libraryRoot + prefix)
+          )
       )
     ) {
       index = await read(undefined, true);

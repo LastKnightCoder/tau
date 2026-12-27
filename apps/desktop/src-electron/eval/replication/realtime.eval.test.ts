@@ -26,7 +26,8 @@ afterEach(async () => {
 async function setup(
   autoSyncEnabled = true,
   project?: () => void,
-  resources?: ConstructorParameters<typeof AutomaticReplicaSync>[4]
+  resources?: ConstructorParameters<typeof AutomaticReplicaSync>[4],
+  initialize?: NonNullable<Parameters<typeof peer>[3]>["initialize"]
 ) {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const options: Parameters<typeof peer>[3] = project
@@ -34,7 +35,7 @@ async function setup(
         initialize: db => db.exec("CREATE TABLE folder_projection(id INTEGER PRIMARY KEY)"),
         policies: { ...policies, folder_projection: { scope: "projection" } },
       }
-    : undefined;
+    : initialize && { initialize };
   const source = await peer(undefined, ":memory:", undefined, options),
     target = await peer(
       source.checkpoint(),
@@ -165,6 +166,88 @@ it("云端登记仍在核验时，手动同步、本机发件和推送收件均�
   }
   await vi.waitFor(() => expect(f.sync.status.archivePreparation).toBeUndefined());
 });
+
+it.each(["普通修改", "清单变更", "切换目标"])(
+  "补传检查点时分片推送让出收发，仅原目标和清单不变时续传（%s）",
+  async change => {
+    const f = await setup(true, undefined, undefined, db =>
+      db.exec(`WITH RECURSIVE seed(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seed WHERE n<501)
+        INSERT INTO opaque(wide) SELECT n FROM seed`)
+    );
+    f.source.write(db => db.exec("INSERT INTO folders(title) VALUES('archived')"));
+    const publisher = new AutomaticReplicaSync(f.source, { ...f.provider, watch: undefined }, 1);
+    try {
+      await publisher.start();
+    } finally {
+      await publisher.stop();
+    }
+    const rollup = await publishReplicaRollup(
+      f.provider,
+      await prepareReplicaRollupSource(f.source, 1)
+    );
+    const changed: string[] = [];
+    Object.assign(f.provider, { targetIdentity: "storage-A" });
+    f.provider.index = async (_, cursor) => ({
+      binding: "a".repeat(64),
+      baseline: !cursor,
+      names: cursor ? changed.slice(Number(cursor.cursor)) : [...f.objects.keys()],
+      cursor: String(changed.length),
+    });
+    await f.sync.syncNow();
+    const parts = new Map(
+      [...f.objects].filter(([name]) => name.startsWith(f.sync.dataRoot + "checkpoint-parts/"))
+    );
+    expect(parts.size).toBeGreaterThan(1);
+    for (const name of parts.keys()) f.objects.delete(name);
+    const held = Promise.withResolvers<void>();
+    const written: string[] = [];
+    const put = f.provider.putImmutable.bind(f.provider);
+    f.provider.putImmutable = async (name, bytes) => {
+      await put(name, bytes);
+      if (!parts.has(name)) return;
+      written.push(name);
+      changed.push(name);
+      // 旧服务在分片写入后推送，上传者还未收到成功回执。
+      f.changed();
+      if (written.length === 1) await held.promise;
+    };
+    let repairRequested = false;
+    f.provider.enrollArchive = async () => {
+      if (repairRequested) return { active: false };
+      repairRequested = true;
+      return { active: false, repair: true, rollup: rollup.id };
+    };
+    try {
+      await f.sync.syncNow();
+      await vi.waitFor(() => expect(written).toHaveLength(1));
+      if (change === "切换目标") Object.assign(f.provider, { targetIdentity: "storage-B" });
+      else if (change === "清单变更") {
+        const name = f.sync.dataRoot + "checkpoint.json";
+        changed.push(name);
+        f.objects.set(name, new Uint8Array([0]));
+      } else {
+        f.source.write(db => db.exec("INSERT INTO folders(title) VALUES('remote')"));
+        f.remote();
+        changed.push(f.sync.eventsRoot + bytesHash(f.source.frames().at(-1)!) + ".bin");
+        f.target.write(db => db.exec("INSERT INTO folders(title) VALUES('local')"));
+        const frame = f.target.frames().at(-1)!;
+        await vi.waitFor(() => expect(f.visible()).toEqual(["archived", "local", "remote"]));
+        const stored = f.objects.get(f.sync.eventsRoot + bytesHash(frame) + ".bin");
+        expect(stored && Buffer.from(stored)).toEqual(Buffer.from(frame));
+      }
+      if (change === "清单变更") await vi.waitFor(() => expect(f.sync.status.phase).toBe("error"));
+      expect(written).toHaveLength(1);
+    } finally {
+      held.resolve();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() => expect(f.sync.status.archivePreparation).toBeUndefined());
+    if (change === "普通修改") {
+      expect(written).toHaveLength(parts.size);
+      for (const [name, bytes] of parts) expect(f.objects.get(name)).toEqual(bytes);
+    } else expect(written).toHaveLength(1);
+  }
+);
 
 it("停止调度不等待云端核验，上一轮的接管响应不能让重开后的调度重传", async () => {
   const f = await setup();
