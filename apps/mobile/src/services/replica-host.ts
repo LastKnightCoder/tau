@@ -28,6 +28,7 @@ import {
 } from "@tau/database-replication/schedule";
 import {
   AutomaticReplicaSync,
+  runReplicaCollectionControl,
   type ReplicaDataScope,
   type ReplicaObjectProvider,
   type ReplicationStatus,
@@ -986,10 +987,7 @@ export class MobileReplicaHost {
           this.diagnostics,
           undefined,
           (collection || historyCollection) &&
-            (async context => {
-              await collection?.run(context);
-              await historyCollection?.run(context);
-            }),
+            (context => runReplicaCollectionControl(context, collection, historyCollection)),
           this.configuration,
           undefined,
           worker.rollupPages,

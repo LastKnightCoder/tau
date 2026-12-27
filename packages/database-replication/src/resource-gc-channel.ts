@@ -715,7 +715,7 @@ export class ReplicaResourceGcChannel {
     this.report(probe, "done");
     await this.release(context, bytes);
   }
-  async run(context: ReplicaMaintenanceContext): Promise<void> {
+  async run(context: ReplicaMaintenanceContext): Promise<"idle" | void> {
     if (this.generation !== context.generation) {
       if (this.generation !== undefined) this.cancellations.clear();
       this.generation = context.generation;
@@ -723,15 +723,17 @@ export class ReplicaResourceGcChannel {
       this.progress.clear();
       this.settled.clear();
     }
-    if (!this.active && Date.now() < this.next) return;
-    this.next = Date.now() + this.intervalMs;
+    const throttled = !this.active && Date.now() < this.next;
+    if (throttled && !context.noRemoteCollection) return;
     context.check();
-    for (const [id, { waitingActors, ...progress }] of this.progress)
-      if (waitingActors) this.progress.set(id, progress);
     const local = new Map<string, ReplicaLocalResourceGcPlan>();
     for await (const plan of this.ports.local()) local.set(plan.id, plan);
     this.active = [...local.values()].some(plan => plan.phase === "held");
-    if (context.noRemoteCollection && !local.size) return;
+    if (context.noRemoteCollection && !local.size) return "idle";
+    if (throttled && !this.active) return;
+    this.next = Date.now() + this.intervalMs;
+    for (const [id, { waitingActors, ...progress }] of this.progress)
+      if (waitingActors) this.progress.set(id, progress);
     const lifecycle = await loadReplicaResourceLifecycle(
       this.provider,
       this.ports.scope,
@@ -739,7 +741,7 @@ export class ReplicaResourceGcChannel {
       local.values()
     );
     try {
-      await this.process(context, local, lifecycle);
+      return await this.process(context, local, lifecycle);
     } catch (error) {
       context.check();
       if (
@@ -760,7 +762,7 @@ export class ReplicaResourceGcChannel {
     context: ReplicaMaintenanceContext,
     local: Map<string, ReplicaLocalResourceGcPlan>,
     lifecycle: ReplicaResourceLifecycle
-  ): Promise<void> {
+  ): Promise<"idle" | void> {
     const pending = lifecycle.marks.filter(mark => !local.has(mark.id));
     while (pending.length) {
       let progressed = false;
@@ -785,6 +787,7 @@ export class ReplicaResourceGcChannel {
     }
     const marked = new Set(lifecycle.marks.map(mark => mark.mark.nonce)),
       prefix = `${libraryObjectRoot(this.ports.scope.source, this.ports.scope.epoch)}resources/gc/probes/`;
+    let idle = !local.size && !lifecycle.marks.length;
     for await (const name of replicaResourceGcNames(this.provider, prefix, context.check)) {
       const id = /^([a-f0-9]{64})\.json$/.exec(name.slice(prefix.length))?.[1];
       if (!id) return invalid();
@@ -794,11 +797,13 @@ export class ReplicaResourceGcChannel {
       const probe = readReplicaResourceGcProbe(bytes, this.ports.scope, id);
       this.report(probe, "waiting");
       await this.probe(context, probe, marked.has(id));
+      if (!this.settled.has(id)) idle = false;
     }
     for (const verified of lifecycle.marks) {
       const plan = local.get(verified.id);
       if (!plan) return invalid();
       await this.mark(context, verified, plan.bytes, plan.phase);
     }
+    if (idle) return "idle";
   }
 }

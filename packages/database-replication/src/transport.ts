@@ -60,7 +60,7 @@ import {
   type ReplicaDiagnosticPhase,
   type ReplicaDiagnosticDetail,
 } from "./diagnostics";
-import type { ReplicaFactGcProgress } from "./fact-gc-channel";
+import type { ReplicaFactGcChannel, ReplicaFactGcProgress } from "./fact-gc-channel";
 import type { ReplicaFramePage } from "./frame-pages";
 import { replicaFieldRoots } from "./large-field";
 import {
@@ -85,7 +85,7 @@ import { ReplicaPeerChannel, supportsReplicaPeers } from "./peer-transport";
 import type { ReplicaPeerEndpoint, ReplicaPeerView } from "./peers";
 import { replicaReadProtocolEpochs } from "./protocol-epochs";
 import type { PublicationFlushResult } from "./publication-queue";
-import type { ReplicaResourceGcProgress } from "./resource-gc-channel";
+import type { ReplicaResourceGcChannel, ReplicaResourceGcProgress } from "./resource-gc-channel";
 import type {
   ReplicaRollupEndpoint,
   ReplicaRollupWitness,
@@ -360,6 +360,16 @@ export interface ReplicaMaintenanceContext {
   onRollupWait?(peers: ReplicaPeerView, actors: readonly string[]): void;
   publishAdmitted?(request: unknown): Promise<string>;
 }
+export async function runReplicaCollectionControl(
+  context: ReplicaMaintenanceContext,
+  resources: ReplicaResourceGcChannel | undefined,
+  history: ReplicaFactGcChannel | undefined
+): Promise<"idle" | void> {
+  const files = await resources?.run(context);
+  const facts = await history?.run(context);
+  if (files === "idle" && (!history || facts === "idle")) return "idle";
+}
+
 type Trigger = NonNullable<ReplicaDiagnosticDetail["trigger"]>;
 type SyncStep = NonNullable<ReplicaDiagnosticDetail["step"]>;
 type PayloadKind = Exclude<ReplicaDiagnosticDetail["payloadKind"], "check" | undefined>;
@@ -513,6 +523,7 @@ export class AutomaticReplicaSync {
   #discovery?: RoundIndex;
   #skippedRollup = false;
   #collectionSeen?: boolean;
+  #idleCollection?: ReplicaIndexCursor;
   #savedReceipt?: ReplicaTransferReceipt;
   #restoreReceipt = true;
   #frameCursor: string | undefined;
@@ -527,6 +538,7 @@ export class AutomaticReplicaSync {
   #pendingWatermark?: { due: number; deadline: number };
   #interruptPeerRead?: () => void;
   #earlyIndex?: {
+    trigger: Trigger;
     receipt: ReplicaTransferReceipt;
     target: string;
     wake: number;
@@ -600,7 +612,7 @@ export class AutomaticReplicaSync {
     dataScope?: ReplicaDataScope,
     readonly diagnostics: ReplicaDiagnostics = new ReplicaDiagnostics(endpoint.configuration),
     private readonly maintenance?: (context: ReplicaMaintenanceContext) => Promise<void>,
-    private readonly control?: (context: ReplicaMaintenanceContext) => Promise<void>,
+    private readonly control?: (context: ReplicaMaintenanceContext) => Promise<"idle" | void>,
     configuration: ReplicaSyncConfiguration = defaultReplicaSyncConfiguration,
     private readonly encodeCheckpointPart?: CheckpointPartEncoder,
     private readonly resumePages?: ReplicaJoinPageCache & { clear(): Promise<void> },
@@ -1458,6 +1470,7 @@ export class AutomaticReplicaSync {
         if (await this.startCollection({ ...idle, check: available }, this.#peerView)) {
           check();
           this.#collectionSeen = true;
+          this.#idleCollection = undefined;
           this.statusChanged(this.#status);
           this.schedule("push");
         }
@@ -1702,6 +1715,7 @@ export class AutomaticReplicaSync {
           )
             return;
           this.#pushAvailable = state !== "unsupported";
+          if (state !== "connected") this.#earlyIndex = undefined;
           if (
             this.#backgroundUntil !== undefined &&
             (state === "disconnected" || state === "reconnecting")
@@ -2310,6 +2324,7 @@ export class AutomaticReplicaSync {
     this.#discovery = undefined;
     this.#skippedRollup = false;
     this.#collectionSeen = undefined;
+    this.#idleCollection = undefined;
     this.#restoreReceipt = false;
     this.#providerGeneration++;
     this.#repairParts = undefined;
@@ -2590,12 +2605,51 @@ export class AutomaticReplicaSync {
       (this.#earlyIndex && Date.now() - this.#earlyIndex.started < 2000)
     )
       return;
+    await this.prefetchIndex("local", receipt, target);
+  }
+  private async prefetchIndex(trigger: Trigger, receipt: ReplicaTransferReceipt, target: string) {
+    if (!this.provider.index) return;
     const started = Date.now(),
       wake = this.#remoteWake;
     const task = this.provider.index(this.indexScope(), receipt, this.indexPrefixes());
     // 会话可能在正文准备完成前关闭。只有正式轮次消费的请求才报告错误和退避。
-    this.#earlyIndex = { receipt, target, wake, started, task };
+    this.#earlyIndex = { trigger, receipt, target, wake, started, task };
     await task;
+  }
+  private async prepareRoundIndex() {
+    const receipt = this.#receipt;
+    const target = this.provider.targetIdentity;
+    const trigger = this.#activeTrigger;
+    if (
+      !receipt ||
+      receipt.archive ||
+      !target ||
+      !this.provider.archive ||
+      !this.provider.prepareArchiveActor ||
+      !this.#configuration.autoSyncEnabled ||
+      this.#watchState !== "connected" ||
+      (trigger !== "poll" && trigger !== "foreground") ||
+      this.#backgroundUntil !== undefined ||
+      this.#idleMaintenance ||
+      this.#restoreReceipt ||
+      this.#discovery ||
+      this.#pendingPrune ||
+      this.#idleCollection?.binding !== receipt.binding ||
+      this.#idleCollection.cursor !== receipt.cursor
+    )
+      return this.prepareArchiveActor();
+
+    // 已登记的连接只预读目录。核验失败时不接纳目录，也不让预读错误遮盖退役结果。
+    const verified = this.prepareArchiveActor();
+    void this.prefetchIndex(trigger, receipt, target).catch(() => undefined);
+    try {
+      await verified;
+      if (target !== this.provider.targetIdentity || this.provider.isCurrent?.() === false)
+        throw new ReplicaProviderSessionChanged("核验期间目标已改变");
+    } catch (error) {
+      this.#earlyIndex = undefined;
+      throw error;
+    }
   }
   private async archivedDeletes(receipt: ReplicaIndexCursor, names: readonly string[]) {
     const archive = this.#receipt?.archive;
@@ -2665,28 +2719,44 @@ export class AutomaticReplicaSync {
     const scope = this.indexScope();
     const prefixes = this.indexPrefixes();
     const early = this.#earlyIndex;
-    this.#earlyIndex = undefined;
     const read = async (receipt?: ReplicaIndexCursor, changedSchema = false) => {
       const reuse =
         early &&
+        this.#earlyIndex === early &&
         receipt === early.receipt &&
-        this.#activeTrigger === "local" &&
+        this.#activeTrigger === early.trigger &&
         this.#remoteWake === early.wake &&
         early.target === this.provider.targetIdentity &&
         this.#watchState === "connected" &&
         Date.now() - early.started < 2000 &&
         !this.#pendingPrune;
       const started = reuse ? early.started : Date.now();
-      const result = await (reuse
-        ? early.task
-        : this.provider.index?.(
-            scope,
-            receipt,
-            prefixes,
-            receipt && this.#receipt?.archive && receipt === this.#receipt
-              ? names => this.archivedDeletes(receipt, names)
-              : undefined
-          ));
+      const fresh = () =>
+        this.provider.index?.(
+          scope,
+          receipt,
+          prefixes,
+          receipt && this.#receipt?.archive && receipt === this.#receipt
+            ? names => this.archivedDeletes(receipt, names)
+            : undefined
+        );
+      let result: ReplicaIndex | undefined;
+      try {
+        if (reuse) {
+          result = await early.task;
+          if (
+            !this.#running ||
+            early.receipt !== this.#receipt ||
+            early.target !== this.provider.targetIdentity ||
+            this.provider.isCurrent?.() === false
+          )
+            throw new ReplicaProviderSessionChanged("目录预读期间连接已改变");
+          // 等待预读时可能收到推送，或断开后又重新连上。按原游标重新读一次。
+          if (this.#earlyIndex !== early || this.#remoteWake !== early.wake) result = await fresh();
+        } else result = await fresh();
+      } finally {
+        if (this.#earlyIndex === early) this.#earlyIndex = undefined;
+      }
       const durationMs = Date.now() - started;
       if (result && (result.baseline || durationMs >= 500))
         this.diagnostics.emit("transport", "summary", {
@@ -2960,7 +3030,7 @@ export class AutomaticReplicaSync {
     try {
       if (!this.#captureFailure) {
         this.progress({ stage: "checking-remote", detail: "list-remote" });
-        await this.prepareArchiveActor();
+        await this.prepareRoundIndex();
         index = await this.observe("list", () => this.remoteIndex());
       }
     } finally {
@@ -3008,15 +3078,26 @@ export class AutomaticReplicaSync {
       this.#collectionSeen || Boolean(this.#receipt?.maintenance || rollupChanged);
     if (index && !local && !rollupChanged && !collection) await this.startPushReads(index);
     this.#activePhase = "capture";
+    // 旧探测仍在目录中。只有连续增量可复用空闲结论，不能改变持久回执或回收授权。
+    const reuseIdle =
+      index &&
+      !index.baseline &&
+      !collection &&
+      !this.#pendingPrune &&
+      this.#activeTrigger !== "manual" &&
+      this.#idleCollection?.binding === index.binding &&
+      this.#idleCollection.cursor === this.#receipt?.cursor;
+    this.#idleCollection = undefined;
     if (this.control && this.#running && this.#peers && (this.endpoint.protocolEpoch ?? 1) >= 1) {
       this.progress({ stage: "checking-remote", detail: "diff-local" });
       try {
-        await this.observe("collection-control", () =>
-          this.control?.({
-            ...this.maintenanceContext(),
-            noRemoteCollection: !this.#collectionSeen,
-          })
+        const context = this.maintenanceContext();
+        const result = await this.observe("collection-control", () =>
+          this.control?.({ ...context, noRemoteCollection: !this.#collectionSeen || reuseIdle })
         );
+        context.check();
+        if (result === "idle" && index && !this.#pendingPrune)
+          this.#idleCollection = { binding: index.binding, cursor: index.cursor };
       } catch (error) {
         if (
           pendingCapture(error) ||
@@ -3788,7 +3869,9 @@ export class AutomaticReplicaSync {
           },
           drain,
           publication: this.#resourcePublication,
-          noRemoteCollection: this.#collectionSeen === false && this.#activeTrigger !== "manual",
+          noRemoteCollection:
+            this.#activeTrigger !== "manual" &&
+            (this.#collectionSeen === false || !!this.#idleCollection),
           continuation: Number.isFinite(previousPending),
           // 订阅就绪仍要补拉，但只收到连接状态时先用完本页的一次性附件证明。
           shouldYield: work =>

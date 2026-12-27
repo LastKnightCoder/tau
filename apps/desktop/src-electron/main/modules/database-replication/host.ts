@@ -85,6 +85,7 @@ import {
 import {
   AutomaticReplicaSync,
   bytesHash,
+  runReplicaCollectionControl,
   type ReplicaDataScope,
   type ReplicaObjectProvider,
   type ReplicationStatus,
@@ -1153,9 +1154,9 @@ export class DesktopReplicaHost {
           (gc || historyGc) &&
             (async context => {
               controlGeneration = undefined;
-              await gc?.run(context);
-              await historyGc?.run(context);
+              const result = await runReplicaCollectionControl(context, gc, historyGc);
               controlGeneration = context.generation;
+              return result;
             }),
           this.configurations.get(key(name)) ?? defaultReplicaSyncConfiguration,
           process.type === "browser" ? encodeDesktopCheckpointPart : undefined,

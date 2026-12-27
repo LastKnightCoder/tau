@@ -726,7 +726,7 @@ export class ReplicaFactGcChannel {
       this.report(probe, "done");
     }
   }
-  async run(context: ReplicaMaintenanceContext) {
+  async run(context: ReplicaMaintenanceContext): Promise<"idle" | void> {
     context.check();
     if (this.running) return;
     if (this.generation !== context.generation) {
@@ -737,12 +737,10 @@ export class ReplicaFactGcChannel {
       this.settled.clear();
       this.acceptedReleasedSweeps.clear();
     }
-    if (!this.held && Date.now() < this.next) return;
+    const throttled = !this.held && Date.now() < this.next;
+    if (throttled && !context.noRemoteCollection) return;
     this.running = true;
-    this.next = Date.now() + this.intervalMs;
     try {
-      for (const [id, { waitingActors, ...progress }] of this.progress)
-        if (waitingActors) this.progress.set(id, progress);
       const local = new Map<string, ReplicaLocalResourceGcPlan>();
       let bytesRead = 0;
       for await (const plan of this.ports.local()) {
@@ -750,7 +748,12 @@ export class ReplicaFactGcChannel {
         if (mark.handler === this.ports.handler) local.set(plan.id, plan);
       }
       this.held = [...local.values()].some(plan => plan.phase === "held");
-      if (context.noRemoteCollection && !local.size) return;
+      if (context.noRemoteCollection && !local.size) return "idle";
+      if (throttled && !this.held) return;
+      this.next = Date.now() + this.intervalMs;
+      for (const [id, { waitingActors, ...progress }] of this.progress)
+        if (waitingActors) this.progress.set(id, progress);
+      let idle = !local.size;
       const root = factGcControlRoot(this.ports.scope),
         probes = new Map<string, Probe>();
       for await (const name of replicaResourceGcNames(
@@ -762,10 +765,14 @@ export class ReplicaFactGcChannel {
         if (!id || probes.size >= 4096) return invalid();
         const bytes = await this.provider.get(name);
         context.check();
-        if (!bytes) continue;
+        if (!bytes) {
+          idle = false;
+          continue;
+        }
         if ((bytesRead += bytes.length) > 16 * 1024 * 1024) return invalid();
         const probe = readReplicaFactGcProbe(bytes, this.ports.scope, id);
         if (probe.value.handler === this.ports.handler) probes.set(id, probe);
+        else idle = false;
       }
       for await (const name of replicaResourceGcNames(
         this.provider,
@@ -773,6 +780,7 @@ export class ReplicaFactGcChannel {
         context.check
       )) {
         const id = /^([a-f0-9]{64})\.json$/.exec(name.slice(`${root}plans/`.length))?.[1];
+        idle = false;
         if (!id || local.size >= 4096) return invalid();
         const bytes = await this.provider.get(name);
         context.check();
@@ -793,6 +801,7 @@ export class ReplicaFactGcChannel {
       for (const probe of probes.values()) {
         this.report(probe, "waiting");
         await this.probe(context, probe, marked.has(probe.id));
+        if (!this.settled.has(probe.id)) idle = false;
       }
       for (const plan of local.values()) {
         const { mark } = decodeReplicaFactGcMark(plan.bytes, { ...this.ports.scope, id: plan.id });
@@ -805,7 +814,11 @@ export class ReplicaFactGcChannel {
         await this.mark(context, plan, probe);
       }
       this.held = false;
-      for await (const plan of this.ports.local()) this.held ||= plan.phase === "held";
+      for await (const plan of this.ports.local()) {
+        this.held ||= plan.phase === "held";
+        idle = false;
+      }
+      if (idle) return "idle";
     } catch (error) {
       if (
         error instanceof Error &&
