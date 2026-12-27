@@ -1050,6 +1050,15 @@ it("旧库升级按摘要共享契约，保留正文身份、修订、时间与�
   expect(schema()).toEqual(repeat);
 });
 
+it("结构升级保留跨端写入的合规漫步牌堆原字节", () => {
+  db.exec(currentSchema);
+  // 重排 JSON 键也会被复制升级识别为改写旧业务值，阻断开库。
+  const items = '[ { "reason": {"days":3,"type":"stale"}, "ref": {"id":7,"kind":"card"} } ]';
+  db.prepare("INSERT INTO walk_daily_decks VALUES('2026-12-01',?,1,10,20)").run(items);
+  ensureMainSchema(db);
+  expect(db.prepare("SELECT items FROM walk_daily_decks").pluck().get()).toBe(items);
+});
+
 it("旧库契约摘要冲突时整个结构升级回滚", async () => {
   const contract = await prepareContentContract("tau.paragraph", {
     type: "paragraph",
