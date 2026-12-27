@@ -35,7 +35,7 @@ export function SyncActivityStrip(props: ReplicaActivityProps) {
       ? t("activity.currentStep", { step: view.stepIndex, total: view.pipeline.length })
       : undefined;
   const elapsed =
-    view.elapsedSeconds === undefined
+    view.archivePreparation || view.elapsedSeconds === undefined
       ? undefined
       : t("activity.roundElapsed", { time: formatElapsedClock(view.elapsedSeconds) });
   const dotClass =

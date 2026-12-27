@@ -24,6 +24,8 @@ export async function repairReplicaArchiveInputs({
   dataScope,
   rollup,
   check,
+  yieldToSync,
+  onUploaded,
 }: {
   provider: ReplicaObjectProvider;
   endpoint: ReplicaEndpoint;
@@ -31,6 +33,8 @@ export async function repairReplicaArchiveInputs({
   dataScope: ReplicaDataScope;
   rollup?: string;
   check(): void;
+  yieldToSync?(): Promise<void>;
+  onUploaded?(files: number): void;
 }) {
   const target = provider.targetIdentity;
   const current = () => {
@@ -52,8 +56,10 @@ export async function repairReplicaArchiveInputs({
   const root = libraryObjectRoot(source, epoch);
   const prefix = replicaCheckpointPrefix(root, dataScope, protocolEpoch);
   const baseline = await (endpoint.publicationCheckpointSource?.() ?? endpoint.checkpointSource());
+  let uploaded = 0;
   const reader = {
     get: async (name: string) => {
+      await yieldToSync?.();
       current();
       const bytes = await provider.get(name);
       current();
@@ -74,16 +80,19 @@ export async function repairReplicaArchiveInputs({
   const guarded: ReplicaObjectProvider = {
     ...reader,
     async list(name, after) {
+      await yieldToSync?.();
       current();
       const page = await list(name, after);
       current();
       return page;
     },
     async putImmutable(name, bytes) {
+      await yieldToSync?.();
       current();
       if (name === prefix + "checkpoint.json" || !name.startsWith(root)) invalid();
       await provider.putImmutable(name, bytes);
       current();
+      onUploaded?.(++uploaded);
     },
   };
   if (rollup !== undefined) {
@@ -128,6 +137,7 @@ export async function repairReplicaArchiveInputs({
     }
     let cursor: string | undefined;
     while (missing.size) {
+      await yieldToSync?.();
       current();
       const page = await endpoint.framesPage(cursor);
       if (page.restarted) invalid();

@@ -25,6 +25,37 @@ it("确认移除后立即隐藏目标，失败恢复原设备，已移除的旧�
   expect(visible()).toEqual(["here", "new", "other"]);
 });
 
+it("归档核验单独计时，不占用收发进度，传输和错误优先显示", () => {
+  const input = {
+    enabled: true,
+    registrationPhase: "active" as const,
+    autoSyncEnabled: true,
+    runtime: {
+      phase: "idle" as const,
+      lastCheckedAt: 1000,
+      archivePreparation: { stage: "verify" as const, startedAt: 2000 },
+    },
+  };
+  const state = initialReplicaPresentationState();
+  const { view } = stepReplicaPresentation(state, input, 9500);
+  expect(view).toMatchObject({
+    activityMode: "idle",
+    archivePreparation: { stage: "verify" },
+    elapsedSeconds: 7,
+    nextWakeAt: 10000,
+  });
+  expect(view.macroStep).toBeUndefined();
+  for (const phase of ["error", "syncing"] as const) {
+    const current = stepReplicaPresentation(
+      state,
+      { ...input, runtime: { ...input.runtime, phase, roundStartedAt: 2000 } },
+      9500
+    );
+    expect(current.view.archivePreparation).toBeUndefined();
+    expect(current.view.activityMode).not.toBe("idle");
+  }
+});
+
 describe("stepReplicaPresentation 防抖动呈现状态机", () => {
   it("400ms 内完成的后台静默检查完全静默，超时后才轻提示并在 3s 后显露真实耗时与进度", () => {
     const start = 10_000;

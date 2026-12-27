@@ -352,6 +352,7 @@ export async function startArchiveProvider(
     probedWithDevice: false,
     commands: [] as string[],
     repairRequested: false,
+    holdEnrollment: undefined as Promise<void> | undefined,
     writes: 0,
   };
   const tracked: typeof fetch = async (input, init) => {
@@ -362,6 +363,12 @@ export async function startArchiveProvider(
         : undefined;
     if (control) {
       network.commands.push(control.command);
+      if (control.command === "enroll" && network.holdEnrollment) {
+        const gate = network.holdEnrollment;
+        network.holdEnrollment = undefined;
+        await gate;
+        return Response.json({ pending: true }, { status: 202 });
+      }
       if (control.command === "capability" && new Headers(init?.headers).has("X-Tau-Device"))
         network.probedWithDevice = true;
     }

@@ -81,6 +81,7 @@ export interface ReplicaPresentationView {
   readonly progress?: ReplicaSyncProgress;
   readonly trigger?: ReplicaSyncTrigger;
   readonly elapsedSeconds?: number;
+  readonly archivePreparation?: ReplicationStatus["archivePreparation"];
   readonly trackMode: ReplicaTrackMode;
   readonly trackPercent: number;
   readonly pipeline: readonly ReplicaPipelineStep[];
@@ -387,6 +388,20 @@ export function stepReplicaPresentation(
     });
   }
   if (realtimeStatus === "reconnecting-grace") return result("reconnecting", state, "glide");
+  const preparation = runtime?.phase === "idle" && runtime.archivePreparation;
+  if (preparation) {
+    const elapsed = Math.max(0, now - preparation.startedAt);
+    if (elapsed < timing.quietEnterDelayMs)
+      nextWakeAt = earliest(nextWakeAt, preparation.startedAt + timing.quietEnterDelayMs);
+    else {
+      const elapsedSeconds = Math.floor(elapsed / 1000);
+      nextWakeAt = earliest(nextWakeAt, preparation.startedAt + (elapsedSeconds + 1) * 1000);
+      return result("idle", state, "none", {
+        archivePreparation: preparation,
+        elapsedSeconds,
+      });
+    }
+  }
   return result("idle", state, "none");
 }
 

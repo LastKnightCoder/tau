@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
+import { setImmediate as yieldTask } from "node:timers/promises";
 import { canonicalJson } from "@tau/db-schema/replication";
 import { writeArchiveDirectory } from "@tau/database-replication/archive-pages";
 import type { PluginReplicaProvider } from "@tau/database-replication/plugin-provider";
@@ -42,6 +43,18 @@ const cloudflare = process.env.TAU_CLOUDFLARE_ARCHIVE === "1";
 const go = process.env.TAU_ARCHIVE_PROVIDER === "1";
 const backends: ArchiveBackend[] = go || !cloudflare ? ["Go"] : [];
 if (cloudflare) backends.push("Cloudflare");
+
+// 普通收发先完成，模拟退出前让后台登记和接管后的重查各自结束。
+async function waitForEnrollment(round: AutomaticReplicaSync) {
+  await yieldTask();
+  await vi.waitFor(
+    () => {
+      expect(round.status.archivePreparation).toBeUndefined();
+      expect(round.status.phase).toBe("idle");
+    },
+    { timeout: 10000 }
+  );
+}
 
 async function existingLibrary(
   backend: ArchiveBackend,
@@ -302,7 +315,7 @@ it.runIf(go || cloudflare).for(backends)(
       const round = new AutomaticReplicaSync(store, provider, 1, 60000);
       try {
         await round.start();
-        expect(round.status.phase).toBe("idle");
+        await waitForEnrollment(round);
       } finally {
         await round.stop();
       }
@@ -320,10 +333,31 @@ it.runIf(go || cloudflare).for(backends)(
     const desktop = await server.connect("desktop");
     const prior = await server.connect("phone", true);
     const joining = await server.connect("new");
-    left.write(db => db.exec("UPDATE notes SET body='from desktop'"));
-    await sync(left, desktop);
+    // 旧插件在 HTTP 202 后会接着核对，期间同一连接必须仍能发布新的编辑。
+    let release!: () => void;
+    network.holdEnrollment = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const checking = new AutomaticReplicaSync(left, desktop, 1, 60000);
+    try {
+      await checking.start();
+      await vi.waitFor(() => expect(network.holdEnrollment).toBeUndefined());
+      expect(checking.status).toMatchObject({
+        phase: "idle",
+        archivePreparation: { stage: "verify" },
+      });
+      left.write(db => db.exec("UPDATE notes SET body='from desktop'"));
+      await checking.syncNow();
+      expect(checking.status.phase).toBe("idle");
+      expect(network.commands.filter(command => command === "enroll")).toHaveLength(1);
+      release();
+      await waitForEnrollment(checking);
+      expect(network.commands.filter(command => command === "enroll").length).toBeGreaterThan(1);
+    } finally {
+      release();
+      await checking.stop();
+    }
     expect(desktop.archive).toBeUndefined();
-    expect(network.commands).toContain("enroll");
     await oldSync(phone, prior);
     await sync(left, desktop);
     expect(left.logicalRows()).toEqual(phone.logicalRows());
@@ -559,8 +593,9 @@ async function transferRevision(
   });
   try {
     await round.start();
+    await waitForEnrollment(round);
     await round.flush();
-    expect(round.status.phase).toBe("idle");
+    await waitForEnrollment(round);
   } finally {
     await round.stop();
   }

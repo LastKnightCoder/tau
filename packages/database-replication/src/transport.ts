@@ -420,6 +420,7 @@ export type ReplicationStatus = {
   };
   readonly peers?: ReplicaPeerView;
   readonly archiveProgress?: ArchiveProgress;
+  readonly archivePreparation?: { stage: "verify" | "repair"; startedAt: number; files?: number };
   readonly rollupWaitingActors?: readonly string[];
   readonly phase: "stopped" | "idle" | "syncing" | "waiting" | "error";
   readonly error?: string;
@@ -484,7 +485,9 @@ export class AutomaticReplicaSync {
   #publication?: AbortController;
   #schemaHistoryUploaded = false;
   #schemaHistoryDigest?: string;
-  #repair?: { scope: ReplicaArchiveScope; rollup?: string };
+  #archivePreparation?: ReplicationStatus["archivePreparation"];
+  #enrolling = false;
+  #nextEnrollment = 0;
   #recovery = new ReplicaSchemaRecovery();
   #rollupUnion: Readonly<Record<string, string>> | undefined;
   #rollupNames: string | undefined;
@@ -726,6 +729,7 @@ export class AutomaticReplicaSync {
     if (!value.autoSyncEnabled) {
       if (this.#task && this.#backgroundUntil !== undefined) this.#deferredLocal = true;
       this.#maintenanceGeneration++;
+      this.#interruptIdleWait?.();
       this.#maintenancePending = false;
       this.#earlyIndex = undefined;
       this.#pendingWatermark = undefined;
@@ -1076,7 +1080,7 @@ export class AutomaticReplicaSync {
       },
     };
   }
-  private async enrollArchive() {
+  private async enrollArchive(context: ReplicaMaintenanceContext, interrupted: Promise<void>) {
     const peers = this.#peerView;
     const own = peers?.devices.find(device => device.current);
     if (
@@ -1085,13 +1089,11 @@ export class AutomaticReplicaSync {
       peers.localPending ||
       own?.state !== "active" ||
       !own.watermark?.settled ||
-      this.#repair ||
       this.#rollupScan ||
       this.#receivingCoverage ||
-      this.#rollupPending ||
-      this.#idleMaintenance
+      this.#rollupPending
     )
-      return;
+      return "legacy";
     const scope = replicaArchiveScope(own.watermark);
     if (
       scope.profile !== this.endpoint.profile.hash ||
@@ -1099,51 +1101,124 @@ export class AutomaticReplicaSync {
       scope.protocolEpoch !== 1 ||
       own.actor !== this.endpoint.configuration.actor
     )
-      return;
-    if (scope.profile !== this.dataScope.profile && !this.#schemaHistoryDigest) {
-      const history = await this.endpoint.schemaHistory?.();
-      if (!history) return;
-      this.#schemaHistoryDigest = bytesHash(history);
-    }
-    const { check } = this.maintenanceContext();
-    const result = await this.provider.enrollArchive({
-      scope,
-      actor: own.actor,
-      digest: bytesHash(encodeReplicaPeerRecord(own.watermark)),
-      members: peers.devices
-        .filter(device => device.state === "active")
-        .map(device => device.actor)
-        .sort(),
-      dataScope: this.dataScope,
-      ...(this.#schemaHistoryDigest ? { schemaHistory: this.#schemaHistoryDigest } : {}),
-    });
-    check();
-    if (result.active) {
-      this.resetBinding();
-      this.#dirty = true;
-    } else if (result.repair) this.#repair = { scope, rollup: result.rollup };
-  }
-  private startIdleMaintenance(collect = false): void {
-    if (this.#idleMaintenance) return;
-    const archive = this.provider.archive && this.archive;
-    const run = async (context: ReplicaMaintenanceContext) => {
-      if (this.#repair && !this.provider.archive) {
-        const repair = this.#repair;
-        try {
-          await repairReplicaArchiveInputs({
-            ...repair,
-            provider: this.provider,
-            endpoint: this.endpoint,
-            dataScope: this.dataScope,
-            check: context.check,
-          });
-          context.check();
-          this.schedule("push");
-        } finally {
-          if (this.#repair === repair) this.#repair = undefined;
-        }
+      return "legacy";
+    const target = this.provider.targetIdentity;
+    const check = () => {
+      context.check();
+      if (this.provider.isCurrent?.() === false || target !== this.provider.targetIdentity)
+        throw new ReplicaProviderSessionChanged();
+    };
+    const startedAt = Date.now();
+    this.#archivePreparation = { stage: "verify", startedAt };
+    this.statusChanged(this.#status);
+    try {
+      if (scope.profile !== this.dataScope.profile && !this.#schemaHistoryDigest) {
+        const history = await this.endpoint.schemaHistory?.();
+        check();
+        if (!history || context.shouldYield?.()) return;
+        this.#schemaHistoryDigest = bytesHash(history);
+      }
+      check();
+      if (this.provider.archive || context.shouldYield?.()) return;
+      // 旧插件会在一次调用内连续核验多批。撤销只中止等待，原请求结束前不再启动第二份。
+      const request = this.provider.enrollArchive({
+        scope,
+        actor: own.actor,
+        digest: bytesHash(encodeReplicaPeerRecord(own.watermark)),
+        members: peers.devices
+          .filter(device => device.state === "active")
+          .map(device => device.actor)
+          .sort(),
+        dataScope: this.dataScope,
+        ...(this.#schemaHistoryDigest ? { schemaHistory: this.#schemaHistoryDigest } : {}),
+      });
+      this.#enrolling = true;
+      const result = await Promise.race([
+        request.finally(() => {
+          this.#enrolling = false;
+        }),
+        interrupted,
+      ]);
+      check();
+      if (!result || this.provider.archive) return;
+      const durationMs = Date.now() - startedAt;
+      this.diagnostics.emit("transport", "summary", { step: "archive-enroll", durationMs });
+      if (result.active) {
+        // 下一轮先向服务重查身份和接管状态，不能在正在收发的轮次里切换目录。
+        this.schedule("push");
         return;
       }
+      if (!result.repair) {
+        // 耗时的登记未激活时，延后接续，防止高频推送密集触发核验。
+        if (durationMs >= 5000) this.deferEnrollment();
+        return "legacy";
+      }
+      await context.yieldToSync?.();
+      check();
+      if (this.provider.archive || this.#status.phase !== "idle") return;
+      const repairStarted = Date.now();
+      let reported = 0;
+      this.#archivePreparation = { stage: "repair", startedAt: repairStarted };
+      this.statusChanged(this.#status);
+      const checkRepair = () => {
+        check();
+        if (this.provider.archive || this.endpoint.configuration.actor !== own.actor)
+          throw new DOMException("归档补传的设备或空间已改变", "AbortError");
+      };
+      await repairReplicaArchiveInputs({
+        scope,
+        rollup: result.rollup,
+        provider: this.provider,
+        endpoint: this.endpoint,
+        dataScope: this.dataScope,
+        check: checkRepair,
+        yieldToSync: context.yieldToSync,
+        onUploaded: files => {
+          const now = Date.now();
+          if (files !== 1 && now - reported < 500) return;
+          reported = now;
+          this.#archivePreparation = { stage: "repair", startedAt: repairStarted, files };
+          if (!this.#task) this.statusChanged(this.#status);
+        },
+      });
+      checkRepair();
+      this.schedule("push");
+    } catch (error) {
+      check();
+      if (!(error instanceof DOMException && error.name === "AbortError")) {
+        this.deferEnrollment();
+        this.diagnostics.emit(
+          "transport",
+          "unconfirmed",
+          {
+            step: "archive-enroll",
+            durationMs: Date.now() - startedAt,
+          },
+          error
+        );
+      }
+      throw error;
+    } finally {
+      this.#archivePreparation = undefined;
+      if (this.#running) this.statusChanged(this.#status);
+    }
+  }
+  private deferEnrollment() {
+    this.#nextEnrollment = Date.now() + 60_000;
+    this.armTimer();
+  }
+  private startIdleMaintenance({
+    collect,
+    enroll,
+    maintain,
+  }: {
+    collect: boolean;
+    enroll: boolean;
+    maintain: boolean;
+  }): void {
+    if (this.#idleMaintenance || this.#enrolling) return;
+    const archive = this.provider.archive && this.archive;
+    const run = async (context: ReplicaMaintenanceContext) => {
       if (!archive) return this.provider.archive ? undefined : this.maintenance?.(context);
       const { source, epoch, actor } = this.endpoint.configuration;
       const peer = this.#peerView?.devices.find(d => d.current);
@@ -1352,6 +1427,14 @@ export class AutomaticReplicaSync {
             return inspectPeers(await this.names(this.libraryRoot + "peers/"));
           },
         };
+        if (enroll) {
+          if (Date.now() < this.#nextEnrollment) return;
+          this.#nextEnrollment = 0;
+          const result = await this.enrollArchive(idle, interrupted);
+          if (result !== "legacy" || shouldYield() || foreground() || this.#status.phase !== "idle")
+            return;
+        }
+        if (!maintain) return;
         await run(idle);
         if (!collect || !this.startCollection || !this.#peerView || shouldYield()) return;
         const available = () => {
@@ -1454,6 +1537,7 @@ export class AutomaticReplicaSync {
       progress: status.phase === "syncing" && !this.#quietCheck ? status.progress : undefined,
       deleteForbidden: this.#deleteForbidden || undefined,
       pendingLocal: this.#pendingLocal,
+      archivePreparation: status.phase === "idle" ? this.#archivePreparation : undefined,
       retryAt: this.#retryAt,
       retryError: status.phase === "syncing" ? this.#failureError : undefined,
       watchState: this.#watchState,
@@ -1561,6 +1645,7 @@ export class AutomaticReplicaSync {
         : Math.min(
             delay,
             this.#maintenancePending ? 60_000 : Infinity,
+            this.#nextEnrollment > Date.now() ? this.#nextEnrollment - Date.now() : Infinity,
             this.#pendingWatermark === undefined
               ? Infinity
               : Math.max(0, this.#pendingWatermark.due - Date.now())
@@ -2227,7 +2312,7 @@ export class AutomaticReplicaSync {
       this.#deleteForbidden = false;
       this.#schemaHistoryUploaded = false;
       this.#schemaHistoryDigest = undefined;
-      this.#repair = undefined;
+      this.#nextEnrollment = 0;
       this.#schemas.clear();
       this.#recovery = new ReplicaSchemaRecovery();
     }
@@ -3587,23 +3672,7 @@ export class AutomaticReplicaSync {
       this.#receipt = receipt;
       this.#discovery = undefined;
     }
-    if (
-      this.#running &&
-      this.#peers &&
-      !deferWatermark &&
-      publishedThrough !== undefined &&
-      fieldsReady &&
-      rollupReady &&
-      !this.#dirty &&
-      this.#backgroundUntil === undefined &&
-      this.provider.enrollArchive
-    ) {
-      await this.enrollArchive();
-      if (this.#repair) {
-        this.startIdleMaintenance();
-        return publishedThrough;
-      }
-    }
+    const enroll = publishedThrough !== undefined && rollupReady && !!this.provider.enrollArchive;
     if (this.provider.archive && !this.archive) return publishedThrough;
     if (
       this.#running &&
@@ -3615,7 +3684,7 @@ export class AutomaticReplicaSync {
       !this.#rollupScan &&
       fieldsReady &&
       this.#backgroundUntil === undefined &&
-      (this.maintenance || (this.archive && this.provider.archive))
+      (enroll || this.maintenance || (this.archive && this.provider.archive))
     ) {
       // 桌面滚动快照会重放历史，留给无业务收发的自动轮次。回收屏障和收发核验仍在每轮执行。
       this.#maintenancePending =
@@ -3625,18 +3694,24 @@ export class AutomaticReplicaSync {
           this.#roundUploaded > 0 ||
           this.#roundDownloaded > 0 ||
           this.#roundAttachmentChunks > 0);
+      const maintain =
+        !!(this.archive && this.provider.archive) ||
+        (this.maintenanceSchedule === "idle" && !this.#maintenancePending);
       if (
         (this.#configuration.autoSyncEnabled || this.#activeTrigger === "manual") &&
-        ((this.archive && this.provider.archive) ||
-          (this.maintenanceSchedule === "idle" && !this.#maintenancePending))
+        (enroll || maintain)
       )
-        this.startIdleMaintenance(
-          this.#configuration.autoSyncEnabled &&
+        this.startIdleMaintenance({
+          collect:
+            this.#configuration.autoSyncEnabled &&
             this.#activeTrigger === "poll" &&
             !this.#maintenancePending &&
-            !this.#resources?.pending
-        );
+            !this.#resources?.pending,
+          enroll,
+          maintain: maintain || this.maintenanceSchedule === "after-transfer",
+        });
       if (
+        enroll ||
         (this.archive && this.provider.archive) ||
         this.maintenanceSchedule === "idle" ||
         !this.maintenance
@@ -4300,6 +4375,7 @@ export class AutomaticReplicaSync {
   private halt(): void {
     this.#backgroundUntil = undefined;
     this.#running = false;
+    this.#interruptIdleWait?.();
     this.#interruptPeerRead?.();
     this.#peers?.resetReads();
     this.#earlyIndex = undefined;

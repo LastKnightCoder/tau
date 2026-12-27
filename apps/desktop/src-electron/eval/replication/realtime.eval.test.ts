@@ -134,6 +134,112 @@ async function setup(
   };
 }
 
+it("云端登记仍在核验时，手动同步、本机发件和推送收件均能完成且不重复登记", async () => {
+  const f = await setup();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  let started = 0;
+  f.provider.enrollArchive = async () => {
+    started++;
+    await held;
+    return { active: false };
+  };
+  try {
+    await f.sync.syncNow();
+    await vi.waitFor(() => expect(f.sync.status.archivePreparation?.stage).toBe("verify"));
+    expect(f.sync.status.phase).toBe("idle");
+    f.target.write(db => db.exec("INSERT INTO folders(title)VALUES('local')"));
+    const frame = f.target.frames().at(-1)!;
+    await f.sync.syncNow();
+    const sent = f.objects.get(f.sync.eventsRoot + bytesHash(frame) + ".bin");
+    expect(sent && Buffer.from(sent)).toEqual(Buffer.from(frame));
+    f.source.write(db => db.exec("INSERT INTO folders(title)VALUES('remote')"));
+    f.remote();
+    f.changed();
+    await vi.waitFor(() => expect(f.visible()).toEqual(["local", "remote"]));
+    expect(started).toBe(1);
+  } finally {
+    release();
+  }
+  await vi.waitFor(() => expect(f.sync.status.archivePreparation).toBeUndefined());
+});
+
+it("停止调度不等待云端核验，上一轮的接管响应不能让重开后的调度重传", async () => {
+  const f = await setup();
+  let release!: () => void;
+  const held = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  f.provider.enrollArchive = async () => {
+    await held;
+    return { active: true };
+  };
+  try {
+    await f.sync.syncNow();
+    await vi.waitFor(() => expect(f.sync.status.archivePreparation?.stage).toBe("verify"));
+    await f.sync.stop();
+    await f.sync.start({ foreground: false });
+    const checked = f.sync.status.lastCheckedAt;
+    release();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.sync.status.lastCheckedAt).toBe(checked);
+    expect(f.sync.status.archivePreparation).toBeUndefined();
+  } finally {
+    release();
+  }
+});
+
+it("暂停连接时排空在途登记，恢复后按新会话重新登记", async () => {
+  const f = await setup();
+  const held = Promise.withResolvers<void>();
+  let attempts = 0;
+  f.provider.enrollArchive = async () => {
+    if (++attempts === 1) {
+      await held.promise;
+      return { active: true };
+    }
+    return { active: false };
+  };
+  try {
+    await f.sync.syncNow();
+    await vi.waitFor(() => expect(attempts).toBe(1));
+    const stop = f.sync.stop();
+    const pause = f.session.pause();
+    const resume = f.session.resume();
+    await stop;
+    expect(f.session.isCurrent()).toBe(false);
+    held.resolve();
+    await Promise.all([pause, resume]);
+    await f.sync.start({ foreground: false });
+    await f.sync.syncNow();
+    await vi.waitFor(() => expect(attempts).toBe(2));
+    expect(f.sync.status.phase).toBe("idle");
+    expect(f.counts().connections).toBe(2);
+  } finally {
+    held.resolve();
+  }
+});
+
+it("登记失败不覆盖普通同步结果，自动轮询可接续，不被空推送反复唤醒", async () => {
+  const f = await setup();
+  let attempts = 0;
+  f.provider.enrollArchive = async () => {
+    if (++attempts === 1) throw new Error("SYNC_HTTP_503");
+    return { active: false };
+  };
+  await f.sync.syncNow();
+  await vi.waitFor(() => expect(attempts).toBe(1));
+  f.changed();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(f.sync.status.phase).toBe("idle");
+  expect(f.sync.status.retryAt).toBeUndefined();
+  expect(attempts).toBe(1);
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(attempts).toBe(2);
+});
+
 it.each([false, true])(
   "小批只剩一份慢原件时可以补读，迟到的响应不重复应用，损坏的补读拒绝安装 (%s)",
   async damaged => {

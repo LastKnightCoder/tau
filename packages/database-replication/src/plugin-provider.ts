@@ -207,10 +207,8 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
       )
         throw new Error("REPLICA_ARCHIVE_INVALID");
       if (!Reflect.get(reply, "accepted")) return { active: false };
-      if (Reflect.get(reply, "active")) {
-        this.enableArchive();
-        return { active: true };
-      }
+      // 登记可与普通收发并行，只有下一轮设备状态检查可以切换归档能力。
+      if (Reflect.get(reply, "active")) return { active: true };
       if (Reflect.get(reply, "repair") !== true) return { active: false };
       const rollup = Reflect.get(reply, "rollup");
       if (rollup !== undefined && (typeof rollup !== "string" || !/^[a-f0-9]{64}$/.test(rollup)))

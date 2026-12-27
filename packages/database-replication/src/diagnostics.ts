@@ -125,6 +125,7 @@ const steps = [
   "resource-sync",
   "confirm-transfer",
   "maintenance",
+  "archive-enroll",
   "rollup-manifest",
   "rollup-peers",
   "rollup-inventory",

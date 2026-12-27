@@ -14,6 +14,9 @@ type ActivityKey =
   | `activity.trigger.${ReplicaSyncTrigger}`
   | `activity.detail.${ReplicaCheckDetail}`
   | `progress.${ReplicaSyncProgress["stage"]}`
+  | "activity.archiveVerify"
+  | "activity.archiveRepair"
+  | "activity.archiveFiles"
   | "activity.checkedCount"
   | "activity.checkingMetric"
   | "activity.duration"
@@ -320,6 +323,19 @@ export function describeReplicaActivity(
         lead: t("activity.settled"),
         sub: formatRoundSummary(latestRound, t, formatBytes),
         metric: t("activity.duration", { time: formatDuration(latestRound.durationMs) }),
+        metricAccent: false,
+        tone: "ok",
+      };
+    }
+
+    if (view.archivePreparation) {
+      const { stage, files } = view.archivePreparation;
+      return {
+        lead: t("automatic.current"),
+        sub: files
+          ? t("activity.archiveFiles", { count: files })
+          : t(stage === "repair" ? "activity.archiveRepair" : "activity.archiveVerify"),
+        metric: view.elapsedSeconds ? t("activity.elapsed", { seconds: view.elapsedSeconds }) : "",
         metricAccent: false,
         tone: "ok",
       };
