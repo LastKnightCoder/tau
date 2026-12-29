@@ -3,6 +3,7 @@ import * as Y from "yjs";
 import { isDeepStrictEqual } from "node:util";
 import { canonicalJson } from "@tau/db-schema/replication";
 import type Database from "better-sqlite3";
+import type { HistoryProofInspection } from "@tau/database-replication/main/content-publication";
 import { activationDiagnostics } from "../database-replication/activation-diagnostics";
 import type { ContentSessionRuntime } from ".";
 import type { CollaborationLocalStore } from "../collaboration/local-store";
@@ -53,14 +54,12 @@ export function appendResourceCheckpoint(
   });
 }
 
-type Detail = Record<string, number | boolean>;
-
 function migrationSource(
   db: Database.Database,
   document: string,
   store: CollaborationLocalStore,
   history: string,
-  detail: Detail
+  { detail, heads: archived, mismatch }: HistoryProofInspection
 ):
   | { doc: Y.Doc; hash: string | null; predecessor: string; baseline?: HistoryResourceVersion }
   | undefined {
@@ -73,9 +72,9 @@ function migrationSource(
       AND NOT EXISTS(SELECT 1 FROM content_history_retirements WHERE version_id=v.id)
       AND NOT EXISTS(SELECT 1 FROM content_history_versions child WHERE child.previous_id=v.id
         AND child.retired=0 AND NOT EXISTS(SELECT 1 FROM content_history_retirements WHERE version_id=child.id))
-    LIMIT 2`)
+    LIMIT ?`)
     .pluck()
-    .all(document) as string[];
+    .all(document, archived ? archived.length + 1 : 2) as string[];
   detail.hasActiveHead = heads.length > 0;
   detail.multipleHeads = heads.length > 1;
   const head = cache
@@ -89,13 +88,24 @@ function migrationSource(
     if (Number.isSafeInteger(head.sequence)) detail.cacheSequence = head.sequence;
     if (Number.isSafeInteger(head.checkpoint)) detail.cacheCheckpoint = head.checkpoint;
   }
-  if (heads.length === 1) {
+  let archiveHead = heads[0];
+  if (archived) {
+    // 退役标记可能隐藏核验失败的分支，不能将剩余末端当作唯一前驱。
+    detail.activeHeadsMatch =
+      heads.length === archived.length && heads.every(id => archived.includes(id));
+    if (!detail.activeHeadsMatch) return;
+  }
+  if (heads.length > 1) {
+    if (!head || mismatch?.currentHeads.length !== 1) return;
+    archiveHead = mismatch.currentHeads[0];
+  }
+  if (archiveHead) {
     trace?.at("history-recovery-cache", detail);
     // 归档会复用同一操作编号，缓存分片可能已与归档不同，不能只信头部记录的摘要。
     const cached = head && store.history.replay(history, head.sequence);
     try {
       trace?.at("history-recovery-archive", detail);
-      const verified = new HistoryResourceSets(db).replayVerified(heads[0], history);
+      const verified = new HistoryResourceSets(db).replayVerified(archiveHead, history);
       if (cached && head) {
         detail.cacheRevisionMatches = head.revision === verified.hash;
         if (detail.cacheRevisionMatches)
@@ -113,10 +123,7 @@ function migrationSource(
       cached?.destroy();
     }
   }
-  if (
-    heads.length ||
-    db.prepare("SELECT 1 FROM content_history_versions WHERE document_id=?").get(document)
-  )
+  if (db.prepare("SELECT 1 FROM content_history_versions WHERE document_id=?").get(document))
     return;
   trace?.at("history-recovery-baseline", detail);
   // 独立基线只能来自同一缓存的唯一原件，不能把缺号分片拼成另一份证明。
@@ -165,11 +172,11 @@ function migrationSource(
   };
 }
 
-function recoveryStamp(db: Database.Database) {
+export function historyRecoveryStamp(db: Database.Database) {
   return db
     .prepare("SELECT json_array(total_changes(),data_version) FROM pragma_data_version")
     .pluck()
-    .get();
+    .get() as string;
 }
 
 export async function recoverResourceHistory(
@@ -181,9 +188,10 @@ export async function recoverResourceHistory(
   current: Y.Doc,
   prefix: ReturnType<typeof historyCachePrefix>,
   check: () => void,
-  detail: Detail,
-  mergedMismatch?: ContentDocumentState
+  inspection: HistoryProofInspection,
+  stamp: string
 ) {
+  const { detail, mismatch: mergedMismatch } = inspection;
   const trace = activationDiagnostics();
   trace?.at("history-recovery-source", detail);
   const source = session.info.source;
@@ -194,9 +202,8 @@ export async function recoverResourceHistory(
   )
     return false;
   const cache = runtime.store.db;
-  const stamp = recoveryStamp(db),
-    cacheStamp = recoveryStamp(cache);
-  const original = migrationSource(db, document, runtime.store, prefix.history, detail);
+  const cacheStamp = historyRecoveryStamp(cache);
+  const original = migrationSource(db, document, runtime.store, prefix.history, inspection);
   const assertCurrent = () => {
     check();
     if (session.info.source !== source || runtime.sessions.get(prefix.session) !== session)
@@ -280,7 +287,7 @@ export async function recoverResourceHistory(
     }
   };
   if (!original) {
-    // 多分支只试算资源替换能否解释差异，不能据此选择归档前驱。
+    // 没有唯一可信前驱时只做诊断试算。
     if (trace && detail.multipleHeads && mergedMismatch) {
       try {
         const merged = ContentDocumentStateTable.restore(mergedMismatch);
@@ -339,8 +346,8 @@ export async function recoverResourceHistory(
         detail[field] = true;
         return false;
       };
-      if (recoveryStamp(db) !== stamp) return changed("databaseChanged");
-      if (recoveryStamp(cache) !== cacheStamp) return changed("cacheChanged");
+      if (historyRecoveryStamp(db) !== stamp) return changed("databaseChanged");
+      if (historyRecoveryStamp(cache) !== cacheStamp) return changed("cacheChanged");
       if (!historyCheckpointCurrent(db, source.contentId, document, checkpoint.hash))
         return changed("checkpointChanged");
       if (historyCachePrefix(cache, prefix.session, prefix.history).stamp !== prefix.stamp)

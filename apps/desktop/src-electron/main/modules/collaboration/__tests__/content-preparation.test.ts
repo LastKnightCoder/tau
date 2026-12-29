@@ -326,7 +326,129 @@ async function legacyResourceFixture() {
   return { f, document, history, file, prepare, previousRelease, edited };
 }
 
+function archiveLegacyBranch(
+  f: Fixture,
+  document: string,
+  seed: ReturnType<typeof ContentDocumentStateTable.capture>,
+  edit: (doc: Y.Doc) => void,
+  source = document
+) {
+  const doc = ContentDocumentStateTable.restore(seed);
+  try {
+    edit(doc);
+    const { hash, state } = ContentDocumentStateTable.capture(doc);
+    const metadata = JSON.stringify({ kind: "baseline", time: 0 });
+    const key = "observed-base:" + JSON.stringify([source, hash, metadata]);
+    const id = JSON.stringify([document, key]);
+    f.db
+      .prepare(`INSERT INTO content_history_versions(id,document_id,sequence,version_key,checkpoint,metadata,state)
+      SELECT ?,?,coalesce(max(sequence),-1)+1,?,1,?,? FROM content_history_versions WHERE document_id=?`)
+      .run(id, document, key, metadata, state, document);
+    return { id, state };
+  } finally {
+    doc.destroy();
+  }
+}
+
 describe("旧正文资源迁移", () => {
+  it("多基线只合并当前基线全部编辑，不能忽略未覆盖的同基线分支", async () => {
+    const f = await setup();
+    const { doc } = f.sessionRuntime.requireSession(f.localId);
+    const document = readDocumentIdentity(doc).documentId;
+    doc.getMap("meta").set("documentId", "local:" + "a".repeat(64));
+    const seed = ContentDocumentStateTable.capture(doc);
+    const other = archiveLegacyBranch(f, document, seed, branch =>
+      branch.getMap("meta").set("baselineId", randomUUID())
+    );
+    for (const text of ["甲", "乙"]) {
+      const branch = archiveLegacyBranch(f, document, seed, fork =>
+        fork.getText("title").insert(0, text)
+      );
+      Y.applyUpdate(doc, branch.state);
+    }
+    f.localStore.compact(f.localId, doc);
+    const current = ContentDocumentStateTable.capture(doc);
+    f.db
+      .prepare("UPDATE content_document_states SET state=?,state_hash=? WHERE content_id=7")
+      .run(current.state, current.hash);
+    const prepare = async () =>
+      (await f.sessionRuntime.prepareContentPage(binding(f), { prepareResources: true }))
+        .results[0];
+    expect(await prepare()).toMatchObject({ status: "prepared", stateHash: current.hash });
+    const manifest = f.db
+      .prepare("SELECT data FROM content_history_resources WHERE version_id=?")
+      .pluck()
+      .get(other.id);
+    const replace = f.db.prepare("UPDATE content_history_resources SET data=? WHERE version_id=?");
+    replace.run(
+      JSON.stringify({ ...JSON.parse(String(manifest)), payloadHash: seed.hash }),
+      other.id
+    );
+    expect(await prepare()).toMatchObject({ status: "failed" });
+    replace.run(manifest, other.id);
+    archiveLegacyBranch(f, document, seed, branch => branch.getText("title").insert(0, "丙"));
+    expect(await prepare()).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("REPLICA_CONTENT_HISTORY_HASH_MISMATCH"),
+    });
+    expect(ContentDocumentStateTable.read(f.db, 7)?.hash).toBe(current.hash);
+    expect(
+      f.db.prepare("SELECT state FROM content_history_versions WHERE id=?").pluck().get(other.id)
+    ).toEqual(Buffer.from(other.state));
+  });
+
+  it("多基线中唯一当前分支能证明旧资源迁移时只接续该分支，重试保留旧基线", async () => {
+    const { f, document, edited, prepare, previousRelease } = await legacyResourceFixture();
+    const saved = await previousRelease();
+    // 模拟反馈中的四条历史末端，只有一条属于当前基线。
+    const previous = Array.from({ length: 3 }, () =>
+      archiveLegacyBranch(f, document, edited, branch =>
+        branch.getMap("meta").set("baselineId", randomUUID())
+      )
+    );
+    const restored = () =>
+      f.db
+        .prepare(`SELECT v.id, r.data ->> '$.stateHash' AS previousHash
+      FROM content_history_versions v JOIN content_history_resources r ON r.version_id=v.previous_id
+      JOIN content_history_resources current ON current.version_id=v.id
+      WHERE v.document_id=? AND current.data ->> '$.stateHash'=?`)
+        .all(document, saved.hash);
+    expect(await prepare()).toMatchObject({ status: "prepared", stateHash: saved.hash });
+    const first = restored();
+    expect(first).toEqual([{ id: expect.any(String), previousHash: edited.hash }]);
+    expect(await prepare()).toMatchObject({ status: "prepared", stateHash: saved.hash });
+    expect(restored()).toEqual(first);
+    const read = f.db.prepare("SELECT state FROM content_history_versions WHERE id=?").pluck();
+    for (const { id, state } of previous) expect(read.get(id)).toEqual(Buffer.from(state));
+  });
+
+  it.each([false, true])("多基线中异库旧分支不能为当前分支补证（退役标记 %s）", async retired => {
+    const { f, document, edited, prepare, previousRelease } = await legacyResourceFixture();
+    const saved = await previousRelease();
+    const other = archiveLegacyBranch(
+      f,
+      document,
+      edited,
+      branch => branch.getMap("meta").set("baselineId", randomUUID()),
+      JSON.stringify(["other-library", document])
+    );
+    if (retired)
+      f.db
+        .prepare(`INSERT INTO content_history_retirements(version_id,document_id,version_key)
+      SELECT id,document_id,version_key FROM content_history_versions WHERE id=?`)
+        .run(other.id);
+    expect(await prepare()).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("REPLICA_CONTENT_HISTORY_HASH_MISMATCH"),
+    });
+    expect(
+      f.db
+        .prepare("SELECT version_id FROM content_history_resources WHERE data ->> '$.stateHash'=?")
+        .get(saved.hash)
+    ).toBeUndefined();
+    expect(ContentDocumentStateTable.read(f.db, 7)?.hash).toBe(saved.hash);
+  });
+
   it("启用时保留原始编辑并能从历史完整回放清理后的检查点", async () => {
     const { f, document, prepare, edited } = await legacyResourceFixture();
     expect(await prepare()).toMatchObject({ status: "prepared", pending: false });

@@ -16,33 +16,35 @@ import { bytesHash } from "../objects";
 const maxBranches = 32;
 const maxBytes = 64 * 1024 * 1024;
 
-export interface HistoryProofDiagnostics {
+export interface HistoryProofInspection {
   detail: Record<string, number | boolean>;
+  heads?: string[];
   replayError?: Error;
-  // 完整状态仅供本机只读试算，不进入反馈明细。
-  mismatch?: { state: Uint8Array; hash: string };
+  // 仅在所有分支均已核验后交给本机恢复流程，原件和版本标识不进入反馈明细。
+  mismatch?: { state: Uint8Array; hash: string; currentHeads: string[] };
 }
 
-// 只在旧身份没有单一匹配清单时核验。取全部已封口分支，禁止挑选子集拼出目标。
+// 旧会话重建会更换基线。逐条核验全部末端，仅合并当前基线的全部分支。
 export function mergedHistoryProof(
   db: Database.Database,
   document: string,
   candidate: Y.Doc,
   hash: string,
-  diagnostics?: HistoryProofDiagnostics
+  inspection?: HistoryProofInspection
 ): string[] | undefined {
   const heads = db
     .prepare(`SELECT v.id FROM content_history_versions v
-    JOIN content_history_resources r ON r.version_id=v.id
-    WHERE v.document_id=? AND v.retired=0 AND v.state IS NOT NULL
+    WHERE v.document_id=? AND v.retired=0
       AND v.id NOT IN (SELECT child.previous_id FROM content_history_versions child
-        JOIN content_history_resources c ON c.version_id=child.id
         WHERE child.document_id=? AND child.previous_id IS NOT NULL AND child.retired=0)
     ORDER BY v.id LIMIT ?`)
     .pluck()
     .all(document, document, maxBranches + 1) as string[];
-  const detail = diagnostics?.detail;
-  if (detail) detail.mergeHeads = heads.length;
+  const detail = inspection?.detail;
+  if (inspection) {
+    inspection.heads = heads;
+    inspection.detail.mergeHeads = heads.length;
+  }
   if (heads.length < 2 || heads.length > maxBranches) return;
   const read = db
     .prepare(`SELECT id,document_id,version_key,previous_id,target_id,checkpoint,
@@ -73,6 +75,8 @@ export function mergedHistoryProof(
     return { ...row, state };
   };
   const identity = readDocumentIdentity(candidate);
+  const currentHeads: string[] = [];
+  let history: string | undefined;
   const merged = new Y.Doc({ gc: false });
   try {
     for (const [index, id] of heads.entries()) {
@@ -82,10 +86,21 @@ export function mergedHistoryProof(
       const chain = historyResourceChain(head, load);
       const branch = replayHistoryResourceChain(head, chain);
       try {
+        const root = chain[0].version_key;
+        if (root.startsWith("observed-base:")) {
+          const [source] = JSON.parse(root.slice("observed-base:".length));
+          history ??= db
+            .prepare("SELECT json_array(source_id,?) FROM library_identity WHERE id=1")
+            .pluck()
+            .get(document) as string | undefined;
+          if (source !== document && source !== history) {
+            if (detail) detail.mergeSourceMatches = false;
+            return;
+          }
+        }
         const current = readDocumentIdentity(branch);
         if (
           current.documentId !== identity.documentId ||
-          current.baselineId !== identity.baselineId ||
           current.epoch !== identity.epoch ||
           current.version !== identity.version
         ) {
@@ -121,12 +136,17 @@ export function mergedHistoryProof(
           }
           return;
         }
-        Y.applyUpdate(merged, update);
+        if (current.baselineId === identity.baselineId) {
+          currentHeads.push(id);
+          Y.applyUpdate(merged, update);
+        }
         if (detail) detail.mergeVerified = index + 1;
       } finally {
         branch.destroy();
       }
     }
+    if (detail) detail.mergeCurrentHeads = currentHeads.length;
+    if (!currentHeads.length) return;
     if (merged.store.pendingDs || merged.store.pendingStructs) {
       if (detail) {
         detail.mergePendingDeletes = !!merged.store.pendingDs;
@@ -138,7 +158,7 @@ export function mergedHistoryProof(
     const digest = bytesHash(reconstructed);
     if (detail) detail.mergeHashMatches = digest === hash;
     if (digest !== hash) {
-      if (diagnostics) diagnostics.mismatch = { state: reconstructed, hash: digest };
+      if (inspection) inspection.mismatch = { state: reconstructed, hash: digest, currentHeads };
       return;
     }
     const target = Y.encodeStateAsUpdate(candidate);
@@ -155,7 +175,7 @@ export function mergedHistoryProof(
       error instanceof HistoryBaselineRequired ||
       (error instanceof Error && "historyMismatch" in error)
     ) {
-      if (diagnostics) diagnostics.replayError = error;
+      if (inspection) inspection.replayError = error;
       return;
     }
     throw error;

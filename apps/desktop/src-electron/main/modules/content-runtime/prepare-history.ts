@@ -3,7 +3,7 @@ import * as Y from "yjs";
 import { setImmediate } from "node:timers/promises";
 import {
   preparedContentIdentityCheck,
-  type HistoryProofDiagnostics,
+  type HistoryProofInspection,
 } from "@tau/database-replication/main/content-publication";
 import type { ContentSessionRuntime, ContentDatabase } from ".";
 import type { ContentPreparationResult } from "./prepare";
@@ -19,7 +19,7 @@ import {
   historyCheckpointCurrent,
   historyCachePrefix,
 } from "./library-history";
-import { recoverResourceHistory } from "./resource-history";
+import { historyRecoveryStamp, recoverResourceHistory } from "./resource-history";
 import { HistoryResourceSets } from "./history-resources";
 import databaseModule from "../database";
 
@@ -145,12 +145,14 @@ export async function prepareContentHistory(
         Object.assign(detail, counts);
         trace.at("history-identity", detail);
       }
-      const diagnostics: HistoryProofDiagnostics | undefined = trace ? { detail } : undefined;
+      const inspection: HistoryProofInspection = { detail };
       const verify = preparedContentIdentityCheck(
         db,
         id => resources.verifyIdentity(id, history),
-        diagnostics
+        inspection
       );
+      // 恢复前驱取决于整组分支，提交水位必须覆盖第一次回放。
+      const stamp = historyRecoveryStamp(db);
       let issue = verify(current, documentId, checkpoint.hash);
       if (
         issue === "REPLICA_CONTENT_HISTORY_HASH_MISMATCH" ||
@@ -165,11 +167,11 @@ export async function prepareContentHistory(
           current,
           cachePrefix,
           checkActivation,
-          detail,
-          diagnostics?.mismatch
+          inspection,
+          stamp
         );
-        if (!recovered && diagnostics?.replayError && detail.multipleHeads)
-          trace?.at("history-merge-replay", detail, diagnostics.replayError);
+        if (!recovered && inspection.replayError && detail.multipleHeads)
+          trace?.at("history-merge-replay", detail, inspection.replayError);
         if (recovered) {
           trace?.at("history-recovery-verify", detail);
           checkActivation();
