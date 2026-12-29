@@ -5,6 +5,7 @@ import {
   motionBrush,
   type InkLasso,
   type InkCut,
+  type InkEngine,
   type InkPoint,
   type InkTool,
 } from "@tau/ink";
@@ -163,9 +164,10 @@ export class InkModel {
   }
   constructor(
     readonly binding: CanvasBinding,
-    module: WebAssembly.Module
+    module: WebAssembly.Module,
+    engine?: InkEngine
   ) {
-    this.engine = createWhiteboardInk(module);
+    this.engine = createWhiteboardInk(engine ?? module);
     this.preparation = new InkPreparation(module);
     this.blocks = new InkBlocks(
       binding.options.types,

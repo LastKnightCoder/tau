@@ -309,7 +309,35 @@ fn previous_exit(dir: &Path) -> Option<serde_json::Value> {
     let raw = read_tail(&dir.join("replica-exit.json"), 2048)?;
     let mut data = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
     let fields = data.as_object_mut()?;
+    let upgrading = matches!(
+        fields.get("stage").and_then(|value| value.as_str()),
+        Some(
+            "upgrade-checking"
+                | "upgrade-copying"
+                | "upgrade-verifying"
+                | "upgrade-preparing"
+                | "upgrade-installing"
+        )
+    );
     fields.retain(|key, value| match key.as_str() {
+        "elapsedMs" | "completed" | "total" | "samplePssKiB" => upgrading && value.is_u64(),
+        "task" => {
+            upgrading
+                && matches!(
+                    value.as_str(),
+                    Some(
+                        "batches"
+                            | "rewind"
+                            | "copy"
+                            | "records"
+                            | "read"
+                            | "replay"
+                            | "index"
+                            | "export"
+                            | "save"
+                    )
+                )
+        }
         "pid" | "stageTime" | "reason" | "status" | "time" | "importance" | "pssKiB" | "rssKiB" => {
             value.is_i64()
         }
@@ -319,23 +347,26 @@ fn previous_exit(dir: &Path) -> Option<serde_json::Value> {
                 && s.bytes()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
         }),
-        "stage" => matches!(
-            value.as_str(),
-            Some(
-                "start"
-                    | "transfer"
-                    | "audit"
-                    | "replay"
-                    | "projection"
-                    | "commit"
-                    | "attachments"
-                    | "idle"
-                    | "waiting"
-                    | "error"
-                    | "stopped"
-                    | "worker-error"
-            )
-        ),
+        "stage" => {
+            upgrading
+                || matches!(
+                    value.as_str(),
+                    Some(
+                        "start"
+                            | "transfer"
+                            | "audit"
+                            | "replay"
+                            | "projection"
+                            | "commit"
+                            | "attachments"
+                            | "idle"
+                            | "waiting"
+                            | "error"
+                            | "stopped"
+                            | "worker-error"
+                    )
+                )
+        }
         _ => false,
     });
     fields.contains_key("reason").then_some(data)
@@ -509,6 +540,25 @@ mod tests {
         let feedback = collect_text(&dir, &current);
         assert!(feedback.contains(r#""stage":"replay""#));
         assert!(!feedback.contains("private"));
+        fs::write(
+            dir.join("replica-exit.json"),
+            r#"{"reason":5,"stage":"upgrade-verifying","task":"replay","elapsedMs":92100,"completed":31,"total":61,"samplePssKiB":320000,"database":"private.db"}"#,
+        )
+        .unwrap();
+        let sample = previous_exit(&dir).unwrap();
+        assert_eq!(sample["stage"], "upgrade-verifying");
+        assert_eq!(sample["task"], "replay");
+        assert_eq!(sample["elapsedMs"], 92100);
+        assert_eq!(sample["completed"], 31);
+        assert_eq!(sample["total"], 61);
+        assert_eq!(sample["samplePssKiB"], 320000);
+        assert!(sample.get("database").is_none());
+        fs::write(
+            dir.join("replica-exit.json"),
+            r#"{"reason":5,"stage":"upgrade-private","task":"private","elapsedMs":-1,"completed":"private","total":false,"samplePssKiB":-2}"#,
+        )
+        .unwrap();
+        assert_eq!(previous_exit(&dir), Some(serde_json::json!({"reason": 5})));
         // 尾部截断丢掉首行残片
         assert_eq!(
             read_tail(&dir.join("session-2026-01-01_00-00-00-aaaa.log"), 12),

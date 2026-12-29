@@ -1,6 +1,7 @@
 import { mobilePluginState } from "../../../../app/plugins/content";
 import { mobileLocaleSource } from "../../../../services/i18n";
 import { RepairPanel } from "../CaptureRepair";
+import { AutomaticSyncSection } from "../AutomaticSyncSection";
 import { syncTranslator } from "../i18n";
 import { createStorageRuntime } from "../../__tests__/storageProviders";
 import { MobilePluginsContext } from "../../../../app/plugins/context";
@@ -374,6 +375,65 @@ describe("同步中心", () => {
     expect(input()).toBeNull();
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(retry).not.toHaveBeenCalled();
+  });
+
+  it("系统拒绝剪贴板写入后仍能手选当次摘要，读取失败时不显示诊断内容", async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const denied = async () => {
+      throw new DOMException("denied", "NotAllowedError");
+    };
+    // 部分 Android WebView 暴露写入接口，但在提交时拒绝写入。
+    vi.stubGlobal("ClipboardItem", class {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { write: denied, writeText: denied },
+    });
+    let read = 0;
+    const copy = () => click(findButton(syncTranslator.t("automatic.diagnostics"), host));
+    const manual = () => document.querySelector<HTMLTextAreaElement>("textarea[readonly]");
+    try {
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      const panel = createRoot(host);
+      root = panel;
+      await act(async () => {
+        panel.render(
+          <AutomaticSyncSection
+            busy={false}
+            loading={false}
+            ready
+            error="REPLICA_UPGRADE_REQUIRED"
+            onRead={() => undefined}
+            onSet={() => undefined}
+            onDiagnostics={async () => {
+              if (++read === 1) throw new Error("DATABASE_REPLACED");
+              return {
+                version: 1,
+                suppressed: 0,
+                recent: [],
+                state: {
+                  registered: false,
+                  queues: { inbox_received: String(read) },
+                  watermarks: [],
+                  watermarksTruncated: false,
+                },
+              };
+            }}
+          />
+        );
+      });
+      await copy();
+      expect(manual()).toBeNull();
+      await copy();
+      const text = manual()?.value;
+      if (!text) throw new Error("无法手选诊断摘要");
+      expect(JSON.parse(text).state.queues.inbox_received).toBe("2");
+      expect(toastSpies.success).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   it("已有自动同步登记时隐藏整库动作，服务缺失仍可暂停且保留原登记", async () => {

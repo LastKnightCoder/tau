@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import test from "node:test";
 import {
   createInkEngine,
+  createInkEngineAsync,
   createFixedStroke,
   prepareFixedStroke,
   createStroke,
@@ -52,6 +53,46 @@ test("交错预览、重放和取消后，续写的轮廓与一次落笔一致",
   assert.equal(actual.parts.join(""), svgPath(expected.rows, 2));
   pen.close();
   assert.throws(() => pen.update(ink));
+});
+
+test("禁止同步实例化时，跨画面交错续写、长笔重绘和重新落笔仍与原稿一致", async t => {
+  const module = await WebAssembly.compile(bytes);
+  const brush = motionBrush(4);
+  const points = Array.from({ length: 4200 }, (_, i) => [
+    i,
+    Math.abs((i % 50) - 25),
+    -1,
+    i * 4,
+  ]).flat();
+  const short = [90, 43, -1, 0, 84, 40, -1, 12, 76, 36, -1, 20, 72, 32, -1, 32];
+  const stroke = raw => ({ ...createStroke(raw, "pen", 0, 1, "test"), brush });
+  const reference = createInkEngine(module);
+  const expected = reference.geometry(stroke(points));
+  const shortPath = svgPath(reference.geometry(stroke(short)).rows, 2);
+
+  // Android WebView 114 即使已异步编译模块，也会拒绝主线程同步实例化。
+  t.mock.method(WebAssembly, "Instance", function () {
+    throw new RangeError("WebAssembly.Instance is disallowed on the main thread");
+  });
+  const first = await createInkEngineAsync(module);
+  const second = await createInkEngineAsync(module);
+  const pen = createSvgPreview(first, "pen", brush, 2);
+  pen.update(points.slice(0, 120));
+  const other = createSvgPreview(second, "pen", brush, 2);
+  other.update(short.slice(0, 8));
+  const cancelled = first.beginStroke("high", brush);
+  cancelled.append(short);
+  cancelled.close();
+  assert.deepEqual(first.geometry(stroke(points)).rows, expected.rows);
+  const actual = pen.update(points);
+  assert.deepEqual(actual.bounds, expected.bounds);
+  assert.equal(actual.parts.join(""), svgPath(expected.rows, 2));
+  pen.close();
+  assert.equal(other.update(short).parts.join(""), shortPath);
+  other.close();
+  const next = createSvgPreview(first, "pen", brush, 2);
+  assert.equal(next.update(short).parts.join(""), shortPath);
+  next.close();
 });
 
 test("跨过原点的长折线按短段预览与整笔重建在缓冲区交界处没有缺口", () => {

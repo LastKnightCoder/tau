@@ -1506,6 +1506,22 @@ export async function sampleReplicaDiagnosticState(
 }
 
 export interface ReplicaDiagnosticSummary {
+  readonly upgrade?: {
+    readonly stage: "checking" | "copying" | "verifying" | "preparing" | "installing";
+    readonly elapsedMs: number;
+    readonly task?:
+      | "batches"
+      | "rewind"
+      | "copy"
+      | "records"
+      | "read"
+      | "replay"
+      | "index"
+      | "export"
+      | "save";
+    readonly completed?: number;
+    readonly total?: number;
+  };
   readonly version: 1;
   readonly library?: string;
   readonly actor?: string;

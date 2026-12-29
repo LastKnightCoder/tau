@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { replicaRollupObjectRoot } from "@tau/database-replication/rollup-transfer";
+import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
 import { contentStateReplicationPolicy } from "@tau/db-schema/schema/main/11_content_contracts.replication.ts";
 import REPLICA_VERSION from "@tau/db-schema/schema/replication-version.json";
 import { invoke } from "@tauri-apps/api/core";
@@ -15,7 +16,10 @@ import {
 import { settleLibraryRequests } from "../ipc-requests";
 import { recordingDocumentKey, recoverRecording } from "../recording";
 import * as replicaUpgrade from "../replica-upgrade";
+import { readMobileReplicaDiagnostics } from "../replica-diagnostics";
 import {
+  beginBackgroundUpgrade,
+  readUpgradeDiagnostics,
   startupUpgrade,
   reportUpgradeStep,
   reportUpgradeProgress,
@@ -734,6 +738,55 @@ it("升级失败后清空启动进度，重试不沿用上轮计数或迟到的�
     expect(startupUpgrade.getState().current).toBeNull();
   }
   upgrade.mockRestore();
+});
+
+it("后台升级诊断只属于当前库和代次，同库重试后忽略旧轮的进度与结束通知", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
+  const context = { database: "private.db", generation: "private-generation", version: 0 };
+  setActiveDatabase(context.database);
+  const first = beginBackgroundUpgrade(context);
+  first.step("prepare-upgrade-file");
+  first.progress({ stage: "backing-up", completed: 1024, total: 2048 });
+  expect(readUpgradeDiagnostics(context)).toMatchObject({ completed: 1024 });
+  first.step("prepare-upgrade-file", "complete");
+  expect(readUpgradeDiagnostics(context)?.completed).toBeUndefined();
+  first.progress({ stage: "preparing-local", checked: 3, checkedTotal: 775 });
+  expect(readUpgradeDiagnostics(context)).toMatchObject({
+    task: "rewind",
+    completed: 3,
+    total: 775,
+  });
+  expect(readUpgradeDiagnostics({ ...context, generation: "other" })).toBeUndefined();
+  expect(readUpgradeDiagnostics({ ...context, database: "other.db" })).toBeUndefined();
+
+  const retry = beginBackgroundUpgrade(context);
+  cleanups.push(() => retry.finish());
+  expect(readUpgradeDiagnostics(context)?.completed).toBeUndefined();
+  retry.step("logical-storage-and-profile");
+  retry.progress({ stage: "applying", completed: 31, total: 61 });
+  vi.advanceTimersByTime(1250);
+  first.step("commit-upgrade-changes");
+  first.progress({ stage: "installing", completed: 2048, total: 2048 });
+  first.finish();
+  const summary = await readMobileReplicaDiagnostics(
+    context,
+    () => undefined,
+    async <T>() => ({ rows: [] }) as T
+  );
+  const expected = {
+    stage: "verifying",
+    task: "replay",
+    elapsedMs: 1250,
+    completed: 31,
+    total: 61,
+  };
+  expect(summary.upgrade).toMatchObject(expected);
+  const feedback = replicaFeedbackMessage("feedback", summary, 4000, "stopped");
+  expect(JSON.parse(feedback.split("\n")[1]).upgrade).toMatchObject(expected);
+  expect(JSON.stringify(summary)).not.toContain("private");
+  expect(feedback).not.toContain("private");
+  retry.finish();
+  expect(readUpgradeDiagnostics(context)).toBeUndefined();
 });
 
 it("同一构建重开故障库不重复长时间升级，切换失败保留原目标，成功后正常启动普通库", async () => {

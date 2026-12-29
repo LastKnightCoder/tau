@@ -14,6 +14,7 @@ import { upgradeMobileReplicaWorker } from "./replica-worker/endpoint";
 import { trackLibraryRequest } from "./ipc-requests";
 import type { TableDefinition, TablePolicy } from "@tau/db-schema/replication";
 import { confirmMobileReplicaActor } from "./replica-actor-replacement";
+import { beginBackgroundUpgrade } from "./replica-upgrade-progress";
 
 /** 本机结构迁移只依赖原生身份和捕获范围。安全登记、旧队列与规则核验在后台恢复。 */
 export async function prepareActiveMobileReplicaUpgrade(
@@ -167,10 +168,13 @@ export async function resumeMobileReplicaUpgrade(
   onPending();
   // 独立写连接或捕获轨迹超出预算时，旧水位不能安装，重新固定一次输入。
   for (let attempt = 0; ; attempt++) {
+    const diagnostics = beginBackgroundUpgrade(context);
     try {
       await prepareActiveMobileReplicaUpgrade({ context, check, signal, transport });
+      diagnostics.finish();
       return;
     } catch (error) {
+      diagnostics.finish(true);
       check();
       if (attempt || !String(error).includes("REPLICA_UPGRADE_STALE")) throw error;
     }

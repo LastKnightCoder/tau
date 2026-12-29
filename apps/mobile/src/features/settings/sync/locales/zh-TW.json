@@ -278,6 +278,7 @@
   "automatic.diagnostics": "複製診斷摘要",
   "automatic.diagnosticsCopied": "已複製診斷摘要",
   "automatic.diagnosticsFailed": "無法複製診斷摘要，請重試",
+  "automatic.diagnosticsManual": "自動複製失敗，請長按下方文字，選取診斷摘要並複製。",
   "automatic.removeDevice": "移除裝置",
   "automatic.removeDeviceDescription": "移除後，這台裝置會停止同步，本機資料仍會保留。重新配對時，雲端內容會取代這台裝置上的資料，未同步的修改將遺失。",
   "automatic.devices": "已同步裝置",

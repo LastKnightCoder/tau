@@ -81,8 +81,10 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
   @Command
   fun diagnose(invoke: Invoke) {
     val args = invoke.getArgs()
-    if (current.get() === this) ReplicaExit.record(activity, args.optString("stage"), args.optString("round"))
-    invoke.resolve()
+    if (current.get() !== this) return invoke.resolve()
+    ReplicaExit.record(activity, args.optString("stage"), args.optString("round"), args.optJSONObject("sample")) { pss ->
+      if (pss == null) invoke.resolve() else invoke.resolveObject(pss)
+    }
   }
 
   @Command

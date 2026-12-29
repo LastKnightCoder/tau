@@ -95,6 +95,7 @@ export interface InkPreview {
 }
 
 export function createInkEngine(source: WebAssembly.Module | BufferSource): InkEngine;
+export function createInkEngineAsync(module: WebAssembly.Module): Promise<InkEngine>;
 export function createStroke(
   rows: InkRows,
   tool: InkTool,

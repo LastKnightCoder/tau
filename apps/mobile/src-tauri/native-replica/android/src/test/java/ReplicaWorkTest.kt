@@ -3,6 +3,7 @@ package app.tauri.replica_work
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.os.Looper
+import android.os.Process
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.work.Configuration
@@ -11,6 +12,7 @@ import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import app.tauri.plugin.Invoke
 import com.fasterxml.jackson.databind.ObjectMapper
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -18,7 +20,10 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowActivityManager.ApplicationExitInfoBuilder
+import org.robolectric.shadows.ShadowProcess
 import org.robolectric.annotation.Config
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -38,6 +43,40 @@ class ReplicaWorkTest {
     assertFalse(result.has("pssKiB"))
     assertFalse(result.toString().contains("private"))
     assertEquals(ApplicationExitInfo.REASON_UNKNOWN, ReplicaExit.previousExit(app, 7, 160, 200, "previous").getInt("reason"))
+  }
+
+  @Test
+  fun `冷启动摘要保留同一升级阶段的最新进度，回到普通同步后清除样本`() {
+    val app = org.robolectric.RuntimeEnvironment.getApplication()
+    val pid = Process.myPid()
+    ShadowProcess.setPid(17)
+    fun record(stage: String, sample: JSONObject? = null): JSONObject {
+      val saved = CompletableFuture<Long?>()
+      ReplicaExit.record(app, stage, "local", sample) { saved.complete(it) }
+      val pss = saved.get(10, TimeUnit.SECONDS)
+      val report = requireNotNull(ReplicaExit.previousReport(app, System.currentTimeMillis()))
+      if (pss == null) assertFalse(report.has("samplePssKiB"))
+      else assertEquals(pss.toLong(), report.getLong("samplePssKiB"))
+      return report
+    }
+    try {
+      fun progress(count: Int) = JSONObject().put("task", "replay").put("completed", count)
+        .put("total", 61).put("database", "private.db").put("samplePssKiB", 9999999)
+      val stage = "upgrade-verifying"
+      assertEquals(1, record(stage, progress(1)).getInt("completed"))
+      val latest = record(stage, progress(31).put("elapsedMs", 92000))
+      assertEquals("replay", latest.getString("task"))
+      assertEquals(31, latest.getInt("completed"))
+      assertEquals(61, latest.getInt("total"))
+      assertEquals(92000, latest.getInt("elapsedMs"))
+      assertFalse(latest.toString().contains("private"))
+      val ordinary = record("idle")
+      assertEquals("idle", ordinary.getString("stage"))
+      for (field in listOf("task", "completed", "total", "elapsedMs")) assertFalse(ordinary.has(field))
+    } finally {
+      app.deleteSharedPreferences("replica-exit")
+      ShadowProcess.setPid(pid)
+    }
   }
 
   @Test

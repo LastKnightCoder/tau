@@ -23,7 +23,8 @@ export function replicaFeedbackMessage(
     intro +
     "\n" +
     JSON.stringify({
-      phase,
+      phase: summary.upgrade ? "upgrading" : phase,
+      upgrade: summary.upgrade,
       registered: state.registered,
       revision: state.revision,
       sampledAt: state.sampledAt,

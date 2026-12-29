@@ -1,12 +1,15 @@
 import { addPluginListener, invoke, type PluginListener } from "@tauri-apps/api/core";
 import { isMobileForeground, observeMobileLifecycle } from "./mobile-lifecycle";
 import type { MobileReplicaHost } from "./replica-host";
+import type { ReplicaDiagnosticSummary } from "@tau/database-replication/diagnostics";
 
 export type ReplicaWorkOutcome = "done" | "idle" | "retry" | "busy" | "stale";
 type Wake = { owner: string; id: string; upload: boolean };
 const plugin = "replica-work";
 
+type UpgradeSample = NonNullable<ReplicaDiagnosticSummary["upgrade"]>;
 type ExitStage =
+  | `upgrade-${UpgradeSample["stage"]}`
   | "transfer"
   | "audit"
   | "replay"
@@ -20,7 +23,7 @@ type ExitStage =
   | "worker-error";
 let previousStage: string | undefined;
 
-export function recordReplicaStage(stage: ExitStage, round = "local") {
+export function recordReplicaStage(stage: ExitStage, round = "local", sample?: UpgradeSample) {
   if (
     typeof navigator === "undefined" ||
     !/Android/i.test(navigator.userAgent) ||
@@ -28,12 +31,17 @@ export function recordReplicaStage(stage: ExitStage, round = "local") {
   )
     return;
   const key = round + "/" + stage;
-  if (previousStage === key) return;
+  if (!sample && previousStage === key) return;
   previousStage = key;
-  void invoke("plugin:replica-work|diagnose", { stage, round }).catch(() => {
-    if (previousStage === key) previousStage = undefined;
-    console.warn("[replica] 无法保存退出诊断阶段");
-  });
+  void invoke<number | null>("plugin:replica-work|diagnose", { stage, round, sample })
+    .then(pss => {
+      if (sample)
+        console.info("[replica:upgrade]", JSON.stringify({ ...sample, samplePssKiB: pss }));
+    })
+    .catch(() => {
+      if (previousStage === key) previousStage = undefined;
+      console.warn("[replica] 无法保存退出诊断阶段");
+    });
 }
 
 /** 任务只携带本次宿主身份，资料库和插件凭据仍由当前受管会话解析。 */

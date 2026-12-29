@@ -1,4 +1,5 @@
 import { createStore } from "zustand/vanilla";
+import { createInkEngineAsync } from "@tau/ink";
 import type { CanvasBinding } from "../collaboration/binding";
 import type { HandwriteSurface, HandwriteElement } from "../plugins/HandwritePlugin";
 import { InkModel } from "./model";
@@ -36,9 +37,19 @@ export interface InkWorkspace {
   keyDown?: (event: KeyboardEvent) => boolean;
 }
 
-export function createInkWorkspace(source: WebAssembly.Module, attachPen?: AttachPen) {
+export async function prepareInkWorkspace(module: WebAssembly.Module) {
+  return { module, engine: await createInkEngineAsync(module) };
+}
+
+export function createInkWorkspace(
+  source: WebAssembly.Module | Awaited<ReturnType<typeof prepareInkWorkspace>>,
+  attachPen?: AttachPen
+) {
   return (binding: CanvasBinding): InkWorkspace => {
-    const model = new InkModel(binding, source);
+    const model =
+      "engine" in source
+        ? new InkModel(binding, source.module, source.engine)
+        : new InkModel(binding, source);
     const preview = createStore<CutPreview>(() => null);
     const erasing = createStore<boolean>(() => false);
     const eligible = new WeakSet<BoardElement>();

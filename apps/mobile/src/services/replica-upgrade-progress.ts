@@ -1,5 +1,7 @@
 import { createStore } from "zustand/vanilla";
+import type { ReplicaDiagnosticSummary } from "@tau/database-replication/diagnostics";
 import type { ReplicaSyncProgress } from "@tau/database-replication/progress";
+import { recordReplicaStage } from "./replica-work";
 
 export const upgradeStages = [
   "checking",
@@ -82,27 +84,94 @@ export function reportUpgradeStep(reason: string | undefined) {
   });
 }
 
-export function reportUpgradeProgress({
-  stage,
-  completed,
-  total,
-  checked,
-  checkedTotal,
-}: ReplicaSyncProgress) {
-  const { current } = startupUpgrade.getState();
-  if (!current || !Object.hasOwn(tasks, stage)) return;
-  if (current.stage === "checking" && stage === "preparing-local" && checked !== undefined) {
-    startupUpgrade.setState({
-      current: { ...current, detail: { task: "rewind", completed: checked, total: checkedTotal } },
-    });
-    return;
+function upgradeDetail(
+  ownerStage: Stage,
+  { stage, completed, total, checked, checkedTotal }: ReplicaSyncProgress
+): Upgrade["detail"] {
+  if (!Object.hasOwn(tasks, stage)) return;
+  if (ownerStage === "checking" && stage === "preparing-local" && checked !== undefined) {
+    return { task: "rewind", completed: checked, total: checkedTotal };
   }
   if (completed === undefined) return;
   const [owner, task] = tasks[stage as keyof typeof tasks];
   if (
-    owner !== current.stage &&
-    !(current.stage === "checking" && (task === "copy" || task === "records"))
+    owner !== ownerStage &&
+    !(ownerStage === "checking" && (task === "copy" || task === "records"))
   )
     return;
-  startupUpgrade.setState({ current: { ...current, detail: { task, completed, total } } });
+  return { task, completed, total };
+}
+
+export function reportUpgradeProgress(progress: ReplicaSyncProgress) {
+  const { current } = startupUpgrade.getState();
+  if (!current) return;
+  const detail = upgradeDetail(current.stage, progress);
+  if (detail) startupUpgrade.setState({ current: { ...current, detail } });
+}
+
+type UpgradeContext = { database: string; generation: string };
+interface BackgroundUpgrade {
+  matches(context: UpgradeContext): boolean;
+  snapshot(): NonNullable<ReplicaDiagnosticSummary["upgrade"]>;
+  step(reason?: string, state?: string): void;
+  progress(progress: ReplicaSyncProgress): void;
+  finish(failed?: boolean): void;
+}
+let background: BackgroundUpgrade | undefined;
+
+export function readUpgradeDiagnostics(context: UpgradeContext) {
+  return backgroundUpgradeFor(context)?.snapshot();
+}
+
+export function backgroundUpgradeFor(context: UpgradeContext) {
+  return background?.matches(context) ? background : undefined;
+}
+
+// 后台核对发生在同步宿主创建前，不能依赖宿主的事件环或占用启动遮罩。
+export function beginBackgroundUpgrade(context: UpgradeContext) {
+  background?.finish();
+  let stage: Stage = "checking";
+  let since = performance.now();
+  let detail: Upgrade["detail"];
+  const snapshot = () => ({ stage, elapsedMs: Math.round(performance.now() - since), ...detail });
+  const sample = () => recordReplicaStage(`upgrade-${stage}`, "local", snapshot());
+  let timer = setInterval(sample, 15000);
+  const session: BackgroundUpgrade = {
+    matches: (other: UpgradeContext) =>
+      context.database === other.database && context.generation === other.generation,
+    snapshot,
+    step(reason, state = "requested") {
+      if (background !== session || !reason || !Object.hasOwn(stages, reason)) return;
+      // 副本就绪后仍须核对布局、逆放捕获队列，不能一直显示已复制的字节数。
+      const checking = reason === "prepare-upgrade-file" && state === "complete";
+      if (!checking && state !== "requested") return;
+      const next = checking ? "checking" : stages[reason];
+      if (next === stage) return;
+      sample();
+      stage = next;
+      since = performance.now();
+      detail = undefined;
+      clearInterval(timer);
+      timer = setInterval(sample, 15000);
+      sample();
+    },
+    progress(progress: ReplicaSyncProgress) {
+      if (background !== session) return;
+      const next = upgradeDetail(stage, progress);
+      if (!next) return;
+      const first = !detail;
+      detail = next;
+      if (first) sample();
+    },
+    finish(failed = false) {
+      if (background !== session) return;
+      clearInterval(timer);
+      sample();
+      background = undefined;
+      recordReplicaStage(failed ? "error" : "stopped");
+    },
+  };
+  background = session;
+  sample();
+  return session;
 }

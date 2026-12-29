@@ -278,6 +278,7 @@
   "automatic.diagnostics": "复制诊断摘要",
   "automatic.diagnosticsCopied": "已复制诊断摘要",
   "automatic.diagnosticsFailed": "无法复制诊断摘要，请重试",
+  "automatic.diagnosticsManual": "自动复制失败，请长按下方文字，选取诊断摘要并复制。",
   "automatic.removeDevice": "移除设备",
   "automatic.removeDeviceDescription": "移除后，这台设备会停止同步，本机资料仍保留。重新配对时，云端内容会替换这台设备上的资料，未同步的修改会丢失。",
   "automatic.devices": "已同步设备",

@@ -16,7 +16,11 @@ import { createReplicaList } from "@tau/database-replication/object-listing";
 import { needsOriginalVerification } from "./protocol";
 import { recordReplicaStage } from "../replica-work";
 import { observeMobileLifecycle, isMobileForeground } from "../mobile-lifecycle";
-import { reportUpgradeStep, reportUpgradeProgress } from "../replica-upgrade-progress";
+import {
+  backgroundUpgradeFor,
+  reportUpgradeStep,
+  reportUpgradeProgress,
+} from "../replica-upgrade-progress";
 import type { ReplicaProgressListener } from "@tau/database-replication/progress";
 import { readCaptureRegistration } from "@tau/database-replication/capture-registration";
 import { replicaCheckpointPrefix } from "@tau/database-replication/checkpoint-transfer";
@@ -115,9 +119,7 @@ async function createWorkerClient(
     epoch: scope.configuration.epoch,
     actor: scope.configuration.actor,
   }),
-  onProgress: ReplicaProgressListener | undefined = mode === "upgrade"
-    ? reportUpgradeProgress
-    : undefined,
+  onProgress?: ReplicaProgressListener,
   waitForContent?: () => Promise<boolean>,
   archiveOnly = false,
   publication?: ArchivePublication
@@ -125,6 +127,14 @@ async function createWorkerClient(
   check();
   if (signal?.aborted) throw new Error("REPLICA_CLOSED: 规划工作线程已取消");
   const frozen = structuredClone(scope);
+  const upgrade =
+    mode === "upgrade"
+      ? backgroundUpgradeFor({
+          database: scope.database,
+          generation: scope.configuration.generation,
+        })
+      : undefined;
+  if (mode === "upgrade") onProgress ??= upgrade?.progress ?? reportUpgradeProgress;
   const frozenOptions = structuredClone({
     ...options,
     ...mainReplicaProtocolOptions(),
@@ -313,8 +323,10 @@ async function createWorkerClient(
       return;
     }
     if (data.type === "diagnostic") {
-      if (mode === "upgrade" && data.event.action === "upgrade" && data.event.state === "requested")
-        reportUpgradeStep(data.event.reason);
+      if (mode === "upgrade" && data.event.action === "upgrade") {
+        if (upgrade) upgrade.step(data.event.reason, data.event.state);
+        else if (data.event.state === "requested") reportUpgradeStep(data.event.reason);
+      }
       if (data.event.phase === "capture" && data.event.action === "converted") {
         converted += data.event.count ?? 0;
         if (mode === "upgrade")
@@ -325,7 +337,14 @@ async function createWorkerClient(
         captureTotal = undefined;
       }
       if (data.event.phase === "plan" && data.event.role === "candidate") {
-        if (data.event.step === "fact-audit" && data.event.action === "start")
+        if (
+          upgrade &&
+          data.event.step === "replay" &&
+          data.event.action === "start" &&
+          data.event.reason === "publication-replay"
+        )
+          upgrade.step("logical-storage-and-profile");
+        if (!upgrade && data.event.step === "fact-audit" && data.event.action === "start")
           recordReplicaStage("audit", data.event.syncRound);
         const applyStep =
           data.event.step === "replay" && data.event.action === "start"

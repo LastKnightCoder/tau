@@ -76,6 +76,47 @@ function formatLastSynced(timestamp: number | undefined, locale: string): string
   });
 }
 
+async function copyDiagnostics(read: () => Promise<ReplicaDiagnosticSummary>) {
+  const text = read().then(summary => JSON.stringify(summary, null, 2));
+  if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+    // WebKit 要求在点击手势内发起写入，WebView 则可能在读取完成前拒绝写入。
+    const data = text.then(value => new Blob([value], { type: "text/plain" }));
+    void data.catch(() => undefined);
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": data })]);
+      return;
+    } catch {
+      // 复用同一次只读采样。
+    }
+  }
+  const value = await text;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch {
+      // Android WebView 可能拒绝两种异步写入。
+    }
+  }
+  let written = false;
+  const copy = (event: ClipboardEvent) => {
+    if (!event.clipboardData) return;
+    event.clipboardData.setData("text/plain", value);
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    written = true;
+  };
+  document.addEventListener("copy", copy, true);
+  try {
+    if (document.execCommand?.("copy") && written) return;
+  } catch {
+    // 仍可手动选择文本。
+  } finally {
+    document.removeEventListener("copy", copy, true);
+  }
+  return value;
+}
+
 export function AutomaticSyncSection(props: {
   readonly deviceName?: string;
   readonly status?: MainReplicaControlStatus;
@@ -102,6 +143,7 @@ export function AutomaticSyncSection(props: {
   const { locale } = useSyncI18n();
   const downloadModeName = useId();
   const [copying, setCopying] = useState(false);
+  const [manualCopy, setManualCopy] = useState<string>();
   const [retiring, setRetiring] = useState<string>();
   const [helpTopic, setHelpTopic] = useState<MobileSyncHelpTopic | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
@@ -222,20 +264,11 @@ export function AutomaticSyncSection(props: {
   const handleCopyDiagnostics = async () => {
     if (!props.onDiagnostics) return;
     setCopying(true);
+    setManualCopy(undefined);
     try {
-      const text = Promise.resolve()
-        .then(() => props.onDiagnostics?.())
-        .then(summary => JSON.stringify(summary, null, 2));
-      if (typeof ClipboardItem !== "undefined" && navigator.clipboard.write) {
-        await navigator.clipboard.write([
-          new ClipboardItem({
-            "text/plain": text.then(value => new Blob([value], { type: "text/plain" })),
-          }),
-        ]);
-      } else {
-        await navigator.clipboard.writeText(await text);
-      }
-      toast.success(syncTranslator.t("automatic.diagnosticsCopied"));
+      const remaining = await copyDiagnostics(props.onDiagnostics);
+      if (remaining !== undefined) setManualCopy(remaining);
+      else toast.success(syncTranslator.t("automatic.diagnosticsCopied"));
     } catch {
       toast.error(syncTranslator.t("automatic.diagnosticsFailed"));
     } finally {
@@ -244,6 +277,25 @@ export function AutomaticSyncSection(props: {
   };
 
   const hasCurrentPeer = orderedDevices.some(device => device.current);
+
+  const manualCopySheet = (
+    <BottomSheet
+      open={manualCopy !== undefined}
+      title={syncTranslator.t("automatic.diagnostics")}
+      onClose={() => setManualCopy(undefined)}
+    >
+      <label className="text-ink-2 text-tau-sm block space-y-2">
+        {syncTranslator.t("automatic.diagnosticsManual")}
+        <textarea
+          className="border-line-1 text-ink-1 block h-[40dvh] w-full resize-none rounded-lg border p-3 font-mono text-sm select-text"
+          readOnly
+          spellCheck={false}
+          value={manualCopy ?? ""}
+          onFocus={event => event.currentTarget.select()}
+        />
+      </label>
+    </BottomSheet>
+  );
 
   const replaceDraftDialog = (
     <MobileConfirmDialog
@@ -383,6 +435,7 @@ export function AutomaticSyncSection(props: {
           )}
         </section>
         {replaceDraftDialog}
+        {manualCopySheet}
         <SyncHelpSheet topic={helpTopic} onClose={() => setHelpTopic(null)} />
       </>
     );
@@ -1221,6 +1274,7 @@ export function AutomaticSyncSection(props: {
       )}
 
       {replaceDraftDialog}
+      {manualCopySheet}
 
       <MobileConfirmDialog
         open={Boolean(deviceToRemove)}

@@ -8,6 +8,7 @@ import {
   naturalBrush,
   svgPath,
   type InkBrush,
+  type InkEngine,
   type InkPreview,
   type InkRows,
   type InkPoint,
@@ -42,8 +43,8 @@ function relevant(points: InkPoint[], radius: number, width: number, height: num
 }
 
 // 宿主决定新笔颜色、选择范围和提交方式。几何以落笔点为原点，画板的平移不改变原笔。
-export function createWhiteboardInk(source: WebAssembly.Module | BufferSource) {
-  const engine = createInkEngine(source);
+export function createWhiteboardInk(source: WebAssembly.Module | BufferSource | InkEngine) {
+  const engine = "beginStroke" in source ? source : createInkEngine(source);
   const snapshots = new WeakMap<
     InkPreview,
     { rows: InkRows; length: number; tool: InkTool; brush: InkBrush }

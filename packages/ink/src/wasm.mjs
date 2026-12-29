@@ -1,7 +1,13 @@
 // prepare 后再取视图，避免内存增长使旧地址失效。
 export function createFilter(bytes) {
   const module = bytes instanceof WebAssembly.Module ? bytes : new WebAssembly.Module(bytes);
-  const engine = new WebAssembly.Instance(module).exports;
+  const filter = bindFilter(new WebAssembly.Instance(module));
+  filter.fork = () => createFilter(module);
+  return filter;
+}
+
+export function bindFilter(instance) {
+  const engine = instance.exports;
   const { memory, prepare, process, envelope, edge_ptr, shortened_line } = engine;
   const filter = (
     samples,
@@ -15,7 +21,6 @@ export function createFilter(bytes) {
     if (!process(mode, width, response, beta, reset, curve, 0)) throw Error("非法笔迹输入");
     return new Float32Array(memory.buffer, addr, samples.length).slice();
   };
-  filter.fork = () => createFilter(module);
   filter.shortenedLine = (samples, filtered, brush) => {
     if (samples.length < 8 || samples.length > 128 || samples.at(-2) !== 0) return false;
     filtered ??= filter(samples, brush);
@@ -44,9 +49,9 @@ export function createFilter(bytes) {
   };
   // 预览独占一个实例。保留已滤波的衔接点，只写入本批新增采样。
   // 返回的视图只在下一次调用 Wasm 之前有效，持久几何仍走上面的独立拷贝。
-  filter.preview = (raw, offset, brush, refine) => {
+  filter.preview = (raw, offset, brush, refine, end = raw.length) => {
     const { mode, width, response, beta, curve } = brush;
-    const count = raw.length - offset;
+    const count = end - offset;
     if (count <= 0 || count % 4 || offset < 0 || offset % 4) throw Error("预览采样不完整");
     const previous = Math.min(refine ? 4 : 1, offset / 4);
     const addr = prepare(count / 4, previous);

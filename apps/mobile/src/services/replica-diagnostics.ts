@@ -9,6 +9,7 @@ import {
 } from "@tau/database-replication/diagnostics";
 import { assertContentWriteContext, type ContentWriteContext } from "./content-write-context";
 import { mobileReplicaBackgroundDiagnostics } from "./replica-background";
+import { readUpgradeDiagnostics } from "./replica-upgrade-progress";
 import { trackLibraryRequest } from "./ipc-requests";
 import type { ReplicaInvoke } from "./replica-capture";
 
@@ -62,6 +63,7 @@ export async function readMobileReplicaDiagnostics(
   );
   return {
     state,
+    upgrade: readUpgradeDiagnostics(context),
     ...runtime,
     recent: [...runtimeEvents, ...retainedNative].sort((left, right) => left.time - right.time),
   };

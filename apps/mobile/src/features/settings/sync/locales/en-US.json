@@ -285,6 +285,7 @@
   "automatic.diagnostics": "Copy diagnostics",
   "automatic.diagnosticsCopied": "Diagnostics copied",
   "automatic.diagnosticsFailed": "Could not copy diagnostics. Try again.",
+  "automatic.diagnosticsManual": "Automatic copy failed. Touch and hold the text below to select and copy the diagnostics.",
   "automatic.removeDevice": "Remove device",
   "automatic.removeDeviceDescription": "This device will stop syncing and keep its local data. Pairing again will replace its library with the cloud copy and discard unsynced changes.",
   "automatic.devices": "Synced devices",

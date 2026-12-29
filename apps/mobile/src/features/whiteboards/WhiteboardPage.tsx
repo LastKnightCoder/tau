@@ -39,6 +39,7 @@ import Whiteboard, {
 } from "@tau/whiteboard";
 import {
   createInkWorkspace,
+  prepareInkWorkspace,
   createWhiteboardBinding,
   prepareBuiltinWhiteboardTypes,
   prepareWhiteboardTextContracts,
@@ -125,13 +126,16 @@ async function start(target: BoardTarget) {
     prepareBoardText(),
     mobileContentPlugins.prepareWhiteboardContracts(),
   ]);
-  const text = await prepareWhiteboardTextContracts(editor.dictionary);
+  const [text, ink] = await Promise.all([
+    prepareWhiteboardTextContracts(editor.dictionary),
+    prepareInkWorkspace(wasm),
+  ]);
   const session = await openWhiteboard(target);
   return {
     session,
     catalog,
     kit,
-    wasm,
+    ink,
     builtins: { ...builtins, editor, prepared: [...builtins.prepared, ...text] },
   };
 }
@@ -250,7 +254,7 @@ function boardExtensions(
 const emptySubscribe = () => () => undefined;
 const localStatus = () => undefined;
 
-function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
+function BoardView({ session, builtins, ink, catalog, kit }: Loaded) {
   const runtime = useMobilePlugins();
   const runtimeRef = useRef(runtime);
   runtimeRef.current = runtime;
@@ -374,7 +378,7 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
         },
         preparedContracts: builtins.prepared,
         editorVersions: builtins.editor,
-        ink: createInkWorkspace(wasm, pen.attach),
+        ink: createInkWorkspace(ink, pen.attach),
         touchControls: true,
         onOpenInsert: () => openInsertRef.current?.(),
         onToggleProperties: () => togglePropsRef.current?.(),
@@ -397,7 +401,7 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
         flushFragmentWrites: () => client.flush(),
         coalesceLocalGesture: () => true,
       }),
-    [client, session, builtins, wasm, invalidEnvelope, pen, access, catalog, room]
+    [client, session, builtins, ink, invalidEnvelope, pen, access, catalog, room]
   );
 
   // 订阅画布缩放与当前工具，驱动手机底岛与 iPad 缩放胶囊实时刷新
