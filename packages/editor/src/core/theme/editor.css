@@ -115,6 +115,14 @@
   pointer-events: none;
 }
 
+/* 手柄隐藏后仍让整块左侧的纵向拖动命中该块，正文内的分栏热区保持不变。 */
+.tau-editor[data-block-dragging="true"] .ed-block:has(> [data-drag-handle])::after {
+  content: "";
+  position: absolute;
+  inset: 0 100% 0 auto;
+  width: 1.5em;
+}
+
 /* 拖拽源块原位退隐 + 左侧细竖迹（仅源块应用，目标块保持清晰） */
 .ed-block-dragging {
   opacity: 0.3;

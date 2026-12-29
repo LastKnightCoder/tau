@@ -2,7 +2,7 @@ import { withNewUndoStep } from "../utils/undoStep";
 import { editorT, type EditorMessageKey } from "../../i18n-runtime";
 import { useState, useCallback, useEffect, useRef, type RefCallback } from "react";
 import { Editor, Element, Node, Path, Transforms } from "slate";
-import { useDrag, useDrop } from "react-dnd";
+import { useDrag, useDragDropManager, useDrop } from "react-dnd";
 import { getEmptyImage } from "react-dnd-html5-backend";
 import { ReactEditor, useSlateStatic, useReadOnly } from "slate-react";
 import type { DropTargetMonitor, XYCoord } from "react-dnd";
@@ -20,6 +20,7 @@ import {
   setActiveSideDrop,
   type BlockDragItem,
 } from "../components/BlockDrag/dragSession";
+import { bindBlockPointerDrag, bindBlockTarget } from "../components/BlockDrag/pointerDrag";
 import { resolveDragPreview } from "../components/BlockDrag/resolvePreview";
 import { contentFragmentTransferOf } from "../api/clipboardFragment";
 import { captureElementSubmission } from "../api/submission";
@@ -360,7 +361,8 @@ const useDragAndDrop = (params: IUseDragAndDropParams) => {
   }, [dragSpec, dragSpecs, editor, element, getCurrentElementPath, readOnly]);
 
   // 拖拽相关部分：接入空图禁用浏览器原生截屏，由 BlockDragLayer 统一渲染跟随卡
-  const [{ isDragging }, dragConnector, previewConnector] = useDrag(
+  const manager = useDragDropManager();
+  const [{ isDragging, source }, dragConnector, previewConnector] = useDrag(
     {
       type: EDITOR_DRAG_TYPE,
       item: () => {
@@ -386,6 +388,7 @@ const useDragAndDrop = (params: IUseDragAndDropParams) => {
       },
       canDrag: canDragFn,
       collect: monitor => ({
+        source: monitor,
         isDragging: monitor.isDragging(),
       }),
     },
@@ -435,7 +438,7 @@ const useDragAndDrop = (params: IUseDragAndDropParams) => {
       if (!monitor.canDrop()) {
         return;
       }
-      const offset = monitor.getClientOffset();
+      const offset = item.pointerOffset ?? monitor.getClientOffset();
       const dropPath = getCurrentElementPath();
       const sideMatch =
         dropPath && resolveSideDrop(editor, element, dropPath, item, offset, sideDropHandlers);
@@ -471,7 +474,7 @@ const useDragAndDrop = (params: IUseDragAndDropParams) => {
         clearActiveSideDrop(item.sourceEditor);
         sideDropSourceRef.current = null;
         const dropPath = getCurrentElementPath();
-        const offset = monitor.getClientOffset();
+        const offset = item.pointerOffset ?? monitor.getClientOffset();
         if (!dropPath) {
           return;
         }
@@ -522,10 +525,11 @@ const useDragAndDrop = (params: IUseDragAndDropParams) => {
   );
 
   // 放置相关部分
-  const [{ canDrop, isOverCurrent }, dropConnector] = useDrop<
+  const [{ canDrop, isOverCurrent, target }, dropConnector] = useDrop<
     IDragItem,
     void,
     {
+      target: DropTargetMonitor;
       isOverCurrent: boolean;
       canDrop: boolean;
     }
@@ -535,6 +539,7 @@ const useDragAndDrop = (params: IUseDragAndDropParams) => {
       canDrop: canDropFn,
       collect: monitor => {
         return {
+          target: monitor,
           isOverCurrent: monitor.isOver({ shallow: true }),
           canDrop: monitor.canDrop(),
         };
@@ -564,15 +569,27 @@ const useDragAndDrop = (params: IUseDragAndDropParams) => {
   const drag = useCallback<RefCallback<HTMLDivElement>>(
     node => {
       dragConnector(node);
+      if (!node) return;
+      const detach = bindBlockPointerDrag(node, source, manager);
+      return () => {
+        detach();
+        dragConnector(null);
+      };
     },
-    [dragConnector]
+    [dragConnector, source, manager]
   );
 
   const drop = useCallback<RefCallback<HTMLDivElement>>(
     node => {
       dropConnector(node);
+      if (!node) return;
+      const detach = bindBlockTarget(node, target);
+      return () => {
+        detach();
+        dropConnector(null);
+      };
     },
-    [dropConnector]
+    [dropConnector, target]
   );
   const path = getCurrentElementPath();
 

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import type { XYCoord } from "react-dnd";
 import type { Editor, Element, Path } from "slate";
 import type { BlockDropSide, DragPreviewData } from "../../api/drag";
 
@@ -9,6 +10,7 @@ export interface BlockDragItem {
   dragPath: Path;
   dragElementSnapshot: Element;
   preview: DragPreviewData;
+  pointerOffset?: XYCoord;
 }
 
 interface SideDropRecord {

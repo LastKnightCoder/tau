@@ -76,6 +76,42 @@ describe("拖拽声明 → 装配与 chrome", () => {
     services: [register => register(IEditorSlots, createDefaultEditorSlots())],
   };
 
+  it("鼠标拖动手柄可取消，重新拖动松手后只移动原块一次", async () => {
+    // Electron 可能在进入落点前结束原生拖放，手柄必须能仅凭指针事件完成移动。
+    const initial = [paragraph("甲"), paragraph("乙"), paragraph("丙")];
+    const host = await render(
+      <Editor kit={createEditorKit(kitOptions)} initValue={initial} readonly={false} />
+    );
+    const handle = host.querySelector<HTMLElement>("[data-drag-handle]");
+    if (!handle) throw new Error("未挂载拖拽手柄");
+    const paragraphs = () => [...host.querySelectorAll("p")].map(node => node.textContent);
+    const hit = host.querySelectorAll("p")[2];
+    const previous = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => hit });
+    const pointer = (type: string, clientY: number) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, buttons: 1, clientY });
+      handle.dispatchEvent(Object.assign(event, { pointerType: "mouse", pointerId: 1 }));
+    };
+    try {
+      await act(async () => {
+        pointer("pointerdown", 0);
+        pointer("pointermove", 50);
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+        pointer("pointerup", 50);
+      });
+      expect(paragraphs()).toEqual(["甲", "乙", "丙"]);
+      await act(async () => {
+        pointer("pointerdown", 0);
+        pointer("pointermove", 50);
+        pointer("pointerup", 50);
+      });
+      expect(paragraphs()).toEqual(["乙", "丙", "甲"]);
+    } finally {
+      if (previous) Object.defineProperty(document, "elementFromPoint", previous);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
+  });
+
   it("legacy dragSpec 与 v2 defineElement.drag 都进装配；未声明的类型没有 chrome", async () => {
     const kit = createEditorKit({
       ...kitOptions,
