@@ -302,7 +302,11 @@ export function createDesktopApp(databaseName: string): AppAdapter {
         return picked;
       };
       return new Promise((resolve, reject) => {
+        let done = false;
         const finish = (picked: PluginPickedEntity[]) => {
+          // 确认后弹窗还会触发关闭，不能让空选择抢在引用登记完成前返回。
+          if (done) return;
+          done = true;
           context.signal.removeEventListener("abort", abort);
           if (usePluginPickerUi.getState().request === request)
             usePluginPickerUi.setState({ request: null });

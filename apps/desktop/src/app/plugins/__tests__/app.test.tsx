@@ -134,6 +134,7 @@ vi.mock("@/features/chat/openInDock", () => ({ openChatInDock: mocks.dock }));
 
 import { createDesktopApp, usePluginPickerUi } from "../app";
 import { PluginEntityPickerHost } from "@/features/plugins/permissions/PluginEntityPickerHost";
+import { pluginControlsTranslator } from "@/features/plugins/controls.i18n";
 import { PluginContentActionHost } from "@/features/plugins/permissions/PluginContentActionHost";
 import { usePluginActionUi } from "../app";
 
@@ -276,6 +277,25 @@ describe("插件选择与打开", () => {
     expect(mocks.openEntity).not.toHaveBeenCalled();
   });
 
+  const mountPicker = async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const view = createRoot(host);
+    const client = new QueryClient();
+    await act(async () =>
+      view.render(
+        <QueryClientProvider client={client}>
+          <PluginEntityPickerHost />
+        </QueryClientProvider>
+      )
+    );
+    return () => {
+      act(() => view.unmount());
+      client.clear();
+      host.remove();
+    };
+  };
+
   it("选择弹窗返回与 context.data 一致的引用，关闭返回空选择", async () => {
     mocks.search.mockResolvedValue([
       {
@@ -289,16 +309,7 @@ describe("插件选择与打开", () => {
         time: 1,
       },
     ]);
-    const host = document.createElement("div");
-    document.body.append(host);
-    const view = createRoot(host);
-    await act(async () =>
-      view.render(
-        <QueryClientProvider client={new QueryClient()}>
-          <PluginEntityPickerHost />
-        </QueryClientProvider>
-      )
-    );
+    const unmount = await mountPicker();
     try {
       const app = createDesktopApp("data.db");
       const picking = app.pick(context(), plugin, {
@@ -306,12 +317,8 @@ describe("插件选择与打开", () => {
         multiple: false,
         title: "关联待办",
       });
-      await act(async () => new Promise(resolve => setTimeout(resolve, 300)));
-      expect(document.body.textContent).toContain("关联待办");
-      const row = [...document.querySelectorAll<HTMLElement>("[data-index]")].find(item =>
-        item.textContent?.includes("交周报")
-      );
-      await act(async () => row?.click());
+      const row = await waitForOption();
+      await act(async () => row.click());
       expect(await picking).toEqual([{ ref: { kind: "todo", id: "todo:4:9" }, title: "交周报" }]);
       // 用户选中的内容登记为该插件可读取标题的引用
       expect(mocks.grant).toHaveBeenCalledWith("data.db", plugin.id, [
@@ -328,8 +335,63 @@ describe("插件选择与打开", () => {
       expect(mocks.grant).toHaveBeenCalledTimes(1);
       expect(usePluginPickerUi.getState().request).toBeNull();
     } finally {
-      act(() => view.unmount());
-      host.remove();
+      unmount();
+    }
+  });
+
+  async function waitForOption() {
+    return vi.waitFor(() => {
+      const row = document.querySelector<HTMLButtonElement>('[role="option"]');
+      if (!row) throw new Error("搜索结果未显示");
+      return row;
+    });
+  }
+
+  it("搜索并确认一条对话后，弹窗自动关闭不会丢失正在登记的选择", async () => {
+    const grant = Promise.withResolvers<number>();
+    mocks.grant.mockReturnValueOnce(grant.promise);
+    const chat = {
+      kind: "chat-session",
+      id: 0,
+      sessionId: "s1",
+      contentId: null,
+      title: "读书笔记",
+      excerpt: "",
+      meta: "",
+      time: 1,
+    };
+    mocks.search.mockImplementation(async ({ keyword }) => (keyword === "读书" ? [chat] : []));
+    const unmount = await mountPicker();
+    try {
+      const picking = createDesktopApp("data.db").pick(context(), plugin, {
+        kinds: ["card", "chat-session"],
+        multiple: true,
+        title: "关联已有材料",
+      });
+      await act(async () => Promise.resolve());
+      const input = document.querySelector("input");
+      if (!input) throw new Error("搜索框未挂载");
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          input,
+          "读书"
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const row = await waitForOption();
+      await act(async () => row.click());
+      const confirm = [...document.querySelectorAll("button")].find(
+        button => button.textContent === pluginControlsTranslator.t("picker.select")
+      );
+      if (!confirm) throw new Error("确认入口未挂载");
+      await act(async () => confirm.click());
+      // 真实 IPC 在弹窗自动关闭后才返回。
+      grant.resolve(1);
+      expect(await picking).toEqual([
+        { ref: { kind: "chat-session", id: "s1" }, title: chat.title },
+      ]);
+    } finally {
+      unmount();
     }
   });
 

@@ -17,13 +17,15 @@ import { createDesktopRecords } from "@/app/plugins/records";
 import { createDesktopLinks } from "@/app/plugins/links";
 import { createDesktopTransaction } from "@/app/plugins/transaction";
 
-/** 空库：查询返回空页、计数为 0，新建的记录原样回写 */
+/** 空库：查询返回空页、计数为 0，新建时只返回持久化的记录字段 */
 const invoke = vi.hoisted(() =>
   vi.fn(async (channel: string, request?: Record<string, unknown>) => {
     if (channel.endsWith(":query")) return { items: [] };
     if (channel.endsWith(":count")) return 0;
-    if (channel === "plugin-records:insert")
-      return { ...request, revision: 1, createTime: 1, updateTime: 1 };
+    if (channel === "plugin-records:insert" && request) {
+      const { id, collection, data } = request;
+      return { id, collection, data, revision: "r1", createdAt: 1, updatedAt: 1 };
+    }
     return undefined;
   })
 );
