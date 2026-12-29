@@ -19,6 +19,8 @@ import type { ReplicaDiagnostics } from "./diagnostics";
 import { standaloneImage } from "./physical";
 import { installPageVfs, type ReplicaPageFile, type ReplicaPageSource } from "./page-vfs";
 
+const textEncoder = new TextEncoder();
+
 type RawColumns = {
   sqlite3_column_type(statement: number, column: number): number;
   sqlite3_column_int64(statement: number, column: number): bigint;
@@ -141,7 +143,14 @@ export class WasmReplicaRuntime {
         ? {
             open: name => new opfs.OpfsSAHPoolDb(name),
             async importDb(name, next) {
-              await opfs.importDb(name, next);
+              // OPFS 在索取下一块前已写完当前块，避免让旧 WebView 持有整份导入映像。
+              const block = new Uint8Array(REPLICA_STREAM_CHUNK_BYTES);
+              await opfs.importDb(name, async () => {
+                const bytes = await next();
+                if (!bytes) return;
+                block.set(bytes);
+                return bytes.length === block.length ? block : block.subarray(0, bytes.length);
+              });
             },
             unlink: name => {
               opfs.unlink(name);
@@ -161,11 +170,19 @@ export class WasmReplicaRuntime {
     return this.files.size;
   }
   releaseFile(name: string): Error | undefined {
-    const failure = this.pages?.failure(name);
-    if (this.pages?.has(name)) this.pages.unlink(name);
-    else this.storage?.unlink(name);
+    const pages = this.pages;
+    if (pages?.has(name)) {
+      const failure = pages.failure(name);
+      try {
+        pages.unlink(name);
+      } finally {
+        // 页 VFS 先解除挂载再关闭文件，关闭失败也不应留下虚假的活动连接。
+        if (!pages.has(name)) this.files.delete(name);
+      }
+      return failure;
+    }
+    this.storage?.unlink(name);
     this.files.delete(name);
-    return failure;
   }
   async closePlanningFiles(): Promise<void> {
     if (this.files.size) throw new Error("REPLICA_PLANNING_BUSY: 规划连接尚未关闭");
@@ -316,6 +333,7 @@ class WasmDatabase {
   private session = 0;
   private delta = 0;
   private streaming = false;
+  private textBuffer?: Uint8Array;
   private readonly idleStatements = new Map<string, PreparedStatement>();
   constructor(
     private readonly runtime: WasmReplicaRuntime,
@@ -1068,6 +1086,21 @@ class WasmDatabase {
     if (!pointer) throw new Error("WASM语句已结束");
     this.check(this.capi.sqlite3_bind_double(pointer, index, value));
   }
+  bindText(statement: PreparedStatement, index: number, value: string): void {
+    const pointer = statement.pointer;
+    if (!pointer) throw new Error("WASM语句已结束");
+    // 逐行绑定正文时复用编码缓冲，SQLITE_TRANSIENT 按实际字节数拷贝，保留内嵌 NUL。
+    const bytes = (this.textBuffer ??= new Uint8Array(REPLICA_STREAM_CHUNK_BYTES));
+    const { read, written } = textEncoder.encodeInto(value, bytes);
+    if (read !== value.length) {
+      statement.bind(index, value);
+      return;
+    }
+    const raw = this.wasm.exports as RawColumns;
+    this.input(bytes.subarray(0, written), data =>
+      this.check(raw.sqlite3_bind_text(pointer, index, data, written, -1))
+    );
+  }
   bindBytes(statement: PreparedStatement, index: number, value: Uint8Array): void {
     const pointer = statement.pointer;
     if (!pointer) throw new Error("WASM语句已结束");
@@ -1158,6 +1191,12 @@ class WasmStatement {
         // NativeScalar用bigint表达INTEGER，number即使无小数也必须保留REAL类型。
         if (typeof value === "number") this.database.bindReal(statement, index, value);
         else if (isReplicaBytes(value)) this.database.bindBytes(statement, index, value);
+        else if (
+          typeof value === "string" &&
+          value.length >= 8192 &&
+          value.length <= REPLICA_STREAM_CHUNK_BYTES
+        )
+          this.database.bindText(statement, index, value);
         else statement.bind(index, value as SqlValue);
       };
       const named = values.length === 1 ? values[0] : undefined;

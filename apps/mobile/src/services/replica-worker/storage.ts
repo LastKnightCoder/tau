@@ -41,20 +41,54 @@ function opfsOverlay(scope: MobileCaptureScope): OpenReplicaOverlay {
       ).createSyncAccessHandle();
       file.truncate(0);
     } catch (error) {
-      file?.close();
       active.delete(name);
+      try {
+        file?.close();
+      } catch {
+        // 保留首次打开或清空文件时的错误。
+      }
       throw error;
     }
     const handle = file;
+    // 旧 WebView 可能直到规划结束才释放传给 OPFS 的缓冲。常见页大小保持同一视图。
+    let block: Uint8Array | undefined;
+    let view: Uint8Array | undefined;
+    const transfer = (bytes: Uint8Array, at: number, write: boolean) => {
+      block ??= new Uint8Array(512 * 1024);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const length = Math.min(block.length, bytes.length - offset);
+        if (view?.length !== length) view = block.subarray(0, length);
+        if (write) view.set(bytes.subarray(offset, offset + length));
+        const options = { at: at + offset };
+        const n = write ? handle.write(view, options) : handle.read(view, options);
+        if (!write) bytes.set(view.subarray(0, n), offset);
+        offset += n;
+        if (n !== length) break;
+      }
+      return offset;
+    };
     let closed = false;
     return {
-      read: (bytes, options) => handle.read(bytes, options),
-      write: (bytes, options) => handle.write(bytes, options),
+      read: (bytes, { at }) => transfer(bytes, at, false),
+      write: (bytes, { at }) => transfer(bytes, at, true),
       close() {
         if (closed) return;
-        handle.close();
         closed = true;
+        // 下一个变化流仍使用同一配额，关闭独占句柄前归还临时空间。
+        let failure: unknown;
+        try {
+          handle.truncate(0);
+        } catch (error) {
+          failure = error;
+        }
+        try {
+          handle.close();
+        } catch (error) {
+          failure ??= error;
+        }
         active.delete(name);
+        if (failure) throw failure;
       },
     };
   };

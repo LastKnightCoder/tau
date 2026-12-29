@@ -9,7 +9,7 @@ import type { OpenReplicaOverlay } from "../replica-file-snapshot";
 
 type File = Awaited<ReturnType<OpenReplicaOverlay>>;
 const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
-const damaged = () => new Error("REPLICA_CHANGESET_DAMAGED: 升级临时文件不完整");
+const damaged = () => new Error("REPLICA_CHANGESET_DAMAGED: 回放临时文件不完整");
 
 function read(file: File, at: number, length: number) {
   const bytes = new Uint8Array(length);
@@ -43,8 +43,9 @@ export function tailSpool(file: File): ReplicaChangesetSpool {
 
 export class ReplayFields {
   private readonly offsets = new Map<string, { at: number; stored: number }>();
+  private readonly stagedScalars = new WeakSet<object>();
   private length = 0;
-  private failed = false;
+  private failure?: Error;
   private readonly recent = new Map<string, string>();
   private retained = 0;
   constructor(
@@ -52,10 +53,30 @@ export class ReplayFields {
     private readonly compress = false
   ) {}
 
+  private fail(error: unknown): never {
+    // 编解码器可能将读取失败转成冲突，仍须阻断提交并保留磁盘写满的原因。
+    const full =
+      (error instanceof DOMException && error.name === "QuotaExceededError") ||
+      (error instanceof Error && error.message.startsWith("REPLICA_STORAGE_FULL"));
+    this.failure ??= full
+      ? new Error("REPLICA_STORAGE_FULL: 临时存储空间不足，请释放空间后重试", { cause: error })
+      : damaged();
+    throw this.failure;
+  }
+
   private reader(value: string, blob: boolean) {
     const bytes = blob ? nativeValue({ kind: "blob", value }) : encodeUtf8(value);
     if (!(bytes instanceof Uint8Array)) throw damaged();
     return this.store(bytes, blob);
+  }
+
+  stagePages(bytes: Uint8Array) {
+    const load = this.store(bytes, "native");
+    return () => {
+      const block = load();
+      if (!(block instanceof Uint8Array)) throw damaged();
+      return block;
+    };
   }
 
   stageRow({
@@ -91,7 +112,11 @@ export class ReplayFields {
           : undefined;
       const stored = packed && packed.length < bytes.length ? packed : bytes;
       position = { at: this.length, stored: stored.length };
-      if (this.file.write(stored, { at: this.length }) !== stored.length) throw damaged();
+      try {
+        if (this.file.write(stored, { at: this.length }) !== stored.length) throw damaged();
+      } catch (error) {
+        this.fail(error);
+      }
       this.length += stored.length;
       this.offsets.set(key, position);
     }
@@ -129,33 +154,41 @@ export class ReplayFields {
         }
         return text;
       } catch (error) {
-        this.failed = true;
-        throw error;
+        this.fail(error);
       }
     };
   }
   private retain(field: FieldValue) {
     if (field.kind !== "values") return;
     for (const [index, scalar] of field.values.entries()) {
-      if ((scalar.kind !== "text" && scalar.kind !== "blob") || scalar.value.length < 8192)
+      if (
+        (scalar.kind !== "text" && scalar.kind !== "blob") ||
+        this.stagedScalars.has(scalar) ||
+        scalar.value.length < 8192
+      )
         continue;
       const value = Object.defineProperty({ kind: scalar.kind }, "value", {
         enumerable: true,
         configurable: true,
         get: this.reader(scalar.value, scalar.kind === "blob"),
       });
+      this.stagedScalars.add(value);
       Object.defineProperty(field.values, index, { value });
     }
   }
   stage(input: ReplicaEvent | LogicalRow) {
-    if ("mutations" in input) {
-      for (const mutation of input.mutations)
-        if (mutation.kind !== "delete")
-          for (const field of Object.values(mutation.fields)) this.retain(field);
-    } else for (const field of Object.values(input.fields)) this.retain(field.value);
+    try {
+      if ("mutations" in input) {
+        for (const mutation of input.mutations)
+          if (mutation.kind !== "delete")
+            for (const field of Object.values(mutation.fields)) this.retain(field);
+      } else for (const field of Object.values(input.fields)) this.retain(field.value);
+    } catch (error) {
+      this.fail(error);
+    }
   }
   check() {
-    if (this.failed) throw damaged();
+    if (this.failure) throw this.failure;
   }
 }
 

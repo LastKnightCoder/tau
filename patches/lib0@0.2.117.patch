@@ -17,7 +17,24 @@ diff --git a/encoding.js b/encoding.js
 diff --git a/decoding.js b/decoding.js
 --- a/decoding.js
 +++ b/decoding.js
-@@ -374,8 +374,18 @@
+@@ -372,10 +372,47 @@
++// Older WebViews may keep every distinct ArrayBuffer and view passed to decode.
++const _stringScratch = new Uint8Array(65536)
++const _stringViews = new Map()
++
++/** @param {Uint8Array} bytes */
++const _stringView = bytes => {
++  let view = _stringViews.get(bytes.length)
++  if (!view) {
++    view = _stringScratch.subarray(0, bytes.length)
++    _stringViews.set(bytes.length, view)
++  }
++  view.set(bytes)
++  return view
++}
++
+ /**
+  * @function
   * @param {Decoder} decoder
   * @return {String} The read String
   */
@@ -28,12 +45,24 @@ diff --git a/decoding.js b/decoding.js
 +  if (bytes.length <= 16) {
 +    let ascii = ''
 +    for (let i = 0; i < bytes.length; i++) {
-+      if (bytes[i] >= 128) return /** @type any */ (string.utf8TextDecoder).decode(bytes)
++      if (bytes[i] >= 128) break
 +      ascii += String.fromCharCode(bytes[i])
 +    }
-+    return ascii
++    if (ascii.length === bytes.length) return ascii
 +  }
-+  return /** @type any */ (string.utf8TextDecoder).decode(bytes)
++  const length = bytes.length
++  if (length > _stringScratch.length) {
++    // Keep streaming state private, including on invalid UTF-8.
++    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
++    let result = ''
++    for (let offset = 0; offset < length; offset += _stringScratch.length) {
++      const part = bytes.subarray(offset, offset + _stringScratch.length)
++      const more = offset + part.length < length
++      result += text.decode(_stringView(part), { stream: more })
++    }
++    return result
++  }
++  return /** @type any */ (string.utf8TextDecoder).decode(_stringView(bytes))
 +}
  
  /**

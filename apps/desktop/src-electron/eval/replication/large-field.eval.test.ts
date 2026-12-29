@@ -24,31 +24,70 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import { build } from "esbuild";
 import { expect, it } from "vitest";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
 
 const sha = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const mb = 1024 * 1024;
+
+async function replicaValuesScript() {
+  const bundle = await build({
+    entryPoints: [
+      fileURLToPath(
+        new URL("../../../../../packages/db-schema/src/replication/value.ts", import.meta.url)
+      ),
+    ],
+    bundle: true,
+    write: false,
+    format: "iife",
+    globalName: "replicaValues",
+    target: "es2022",
+  });
+  const [script] = bundle.outputFiles;
+  if (!script) throw new Error("未生成复制字段编解码脚本");
+  return script.text;
+}
+
+it("旧 WebView 连续编码长短二进制子视图时只写入视图内字节，并能按规范小写往返", async () => {
+  const { sqlValue, readSqlValue, nativeValue, Bytes } = runInNewContext(
+    `Uint8Array.prototype.toHex = Uint8Array.fromHex = undefined;
+${await replicaValuesScript()}
+({ ...replicaValues, Bytes: Uint8Array })`,
+    { TextDecoder, Buffer: undefined }
+  ) as Pick<
+    typeof import("@tau/db-schema/replication"),
+    "sqlValue" | "readSqlValue" | "nativeValue"
+  > & {
+    Bytes: Uint8ArrayConstructor;
+  };
+  const bytes = Bytes.from({ length: 197033 }, (_, i) => i ^ (i >>> 8) ^ (i >>> 16));
+  for (const view of [
+    bytes.subarray(3, -9),
+    bytes.subarray(17, 22),
+    bytes.subarray(4, 4),
+    bytes.subarray(1051, -71),
+  ]) {
+    const original = Buffer.from(view);
+    const encoded = sqlValue(view);
+    expect(encoded).toEqual({ kind: "blob", value: original.toString("hex") });
+    const decoded = nativeValue(readSqlValue(encoded));
+    if (!(decoded instanceof Bytes)) throw new Error("二进制字段未还原为字节");
+    expect(original.equals(decoded)).toBe(true);
+  }
+  const upper = { kind: "blob" as const, value: Buffer.from(bytes).toString("hex") + "AF" };
+  expect(() => readSqlValue(upper)).toThrow();
+  expect(() => nativeValue(upper)).toThrow();
+});
+
 it.runIf(process.platform === "darwin" && process.env.TAU_REPLICA_JSC_STRESS === "1")(
   "JavaScriptCore 接收分片还原的大二进制字段，不把合法十六进制误判为损坏",
   async () => {
-    const bundle = await build({
-      entryPoints: [
-        fileURLToPath(
-          new URL("../../../../../packages/db-schema/src/replication/value.ts", import.meta.url)
-        ),
-      ],
-      bundle: true,
-      write: false,
-      format: "iife",
-      globalName: "replicaValues",
-      target: "es2022",
-    });
     // 真机曾将 2.6 MB 正文对应的合法 BLOB 拒为损坏；JXA 复现相同引擎的正则栈限制。
     const result = spawnSync("osascript", ["-l", "JavaScript"], {
       input: `var TextDecoder = class { decode() { throw new Error("unexpected text decoding"); } };
-${bundle.outputFiles[0]!.text}
+${await replicaValuesScript()}
 var encoded = "00a57fff".repeat(650000);
 var bytes = replicaValues.nativeValue(replicaValues.readSqlValue({kind:"blob",value:encoded}));
 var expected = [0,165,127,255];

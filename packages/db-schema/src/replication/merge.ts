@@ -135,6 +135,7 @@ function applyEvent(
     state: Map<string, LogicalRow>;
     before: Map<string, LogicalRow>;
     touched: Set<string>;
+    copyMerged: boolean;
   }
 ): Map<string, LogicalRow> {
   const next = journal?.state ?? new Map(state);
@@ -226,7 +227,11 @@ function applyEvent(
           const causal = sources.every(id => event.dependencies.includes(id));
           const newer = !previous || compareStamp(event, previous.stamp) > 0;
           fields[id] = {
-            value: merged,
+            // 暂存会替换标量，不能改写编解码器冻结或跨次复用的结果。
+            value:
+              journal?.copyMerged && previous && merged.kind === "values"
+                ? { ...merged, values: [...merged.values] }
+                : merged,
             stamp: newer ? stamp : previous.stamp,
             event: newer ? event.id : previous.event,
             sources: causal ? [event.id] : [...new Set([...sources, event.id])].sort(compareText),
@@ -379,6 +384,8 @@ interface UnitValidation {
   };
   baseline: ValidateRows;
   changes: ValidateRows;
+  /** 仅在整组通过约束后暂存本轮的合并结果。 */
+  stage?: (row: LogicalRow) => void;
   /** 只交付本组涉及行的前值，新建行在前值中不存在。 */
   accepted?(events: readonly ReplicaEvent[], before: ReadonlyMap<string, LogicalRow>): void;
 }
@@ -428,8 +435,9 @@ function incrementalUnits(
     const before = new Map<string, LogicalRow>();
     const touched = new Set<string>();
     try {
+      const unit = { state, before, touched, copyMerged: !!validation.stage };
       for (const event of events)
-        applyEvent(profile, state, event, codecs, decisions, births, { state, before, touched });
+        applyEvent(profile, state, event, codecs, decisions, births, unit);
       const changes: LogicalRow[] = [];
       for (const key of [...touched].sort(compareText)) {
         const row = state.get(key);
@@ -437,6 +445,7 @@ function incrementalUnits(
       }
       const issue = validation.changes(changes);
       if (issue) throw new MergeConflict(issue.code);
+      if (validation.stage) for (const row of changes) validation.stage(row);
       if (recording) journal?.record(events, changes);
     } catch (error) {
       recording = false;

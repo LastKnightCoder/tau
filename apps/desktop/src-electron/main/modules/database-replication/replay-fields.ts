@@ -22,6 +22,7 @@ export class ReplayFields {
   private failure?: unknown;
   private readonly spools: ReplicaChangesetSpool[] = [];
   private readonly positions = new Map<string, number>();
+  private readonly stagedScalars = new WeakSet<object>();
 
   constructor(private readonly file: string) {}
 
@@ -76,7 +77,11 @@ export class ReplayFields {
   private retain(field: FieldValue) {
     if (field.kind !== "values") return;
     for (const [index, scalar] of field.values.entries()) {
-      if ((scalar.kind !== "text" && scalar.kind !== "blob") || scalar.value.length < 32768)
+      if (
+        (scalar.kind !== "text" && scalar.kind !== "blob") ||
+        this.stagedScalars.has(scalar) ||
+        scalar.value.length < 32768
+      )
         continue;
       // 原标量仍是二进制校验缓存的键，原地改写 getter 会让缓存一直保留正文。
       const staged = Object.defineProperty({ kind: scalar.kind }, "value", {
@@ -84,6 +89,7 @@ export class ReplayFields {
         configurable: true,
         get: this.store(scalar.value, scalar.kind === "blob" ? "hex" : "utf8"),
       });
+      this.stagedScalars.add(staged);
       Object.defineProperty(field.values, index, { value: staged });
     }
   }
@@ -158,11 +164,16 @@ export class ReplayFields {
     };
   }
   stage(input: ReplicaEvent | LogicalRow) {
-    if ("mutations" in input) {
-      for (const mutation of input.mutations)
-        if (mutation.kind !== "delete")
-          for (const field of Object.values(mutation.fields)) this.retain(field);
-    } else for (const field of Object.values(input.fields)) this.retain(field.value);
+    try {
+      if ("mutations" in input) {
+        for (const mutation of input.mutations)
+          if (mutation.kind !== "delete")
+            for (const field of Object.values(mutation.fields)) this.retain(field);
+      } else for (const field of Object.values(input.fields)) this.retain(field.value);
+    } catch (error) {
+      this.failure = error;
+      throw error;
+    }
   }
   check() {
     if (this.failure) throw this.failure;

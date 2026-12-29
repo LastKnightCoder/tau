@@ -32,7 +32,6 @@ export function valueReferences(value: FieldValue): readonly ValueReference[] {
 
 export const MAX_COUNTER = 9223372036854775807n;
 const MIN_INTEGER = -9223372036854775808n;
-const binaryText = new TextDecoder();
 const nativeBuffer = (
   globalThis as {
     Buffer?: {
@@ -50,18 +49,20 @@ for (let index = 0; index < 6; index++) hexDigits[index + 97] = index + 10;
 
 const typedHex = (Uint8Array.prototype as { toHex?: (this: Uint8Array) => string }).toHex;
 const bytesFromHex = (Uint8Array as { fromHex?: (text: string) => Uint8Array }).fromHex;
+const hexPairs = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, "0"));
 function hex(value: Uint8Array): string {
   if (typedHex && value.length >= 1024) return typedHex.call(value);
   if (nativeBuffer && value.byteLength >= 1024) return nativeBuffer.from(value).toString("hex");
-  const encoded = new Uint8Array(value.byteLength * 2);
-  for (let index = 0; index < value.byteLength; index++) {
-    const byte = value[index],
-      high = byte >>> 4,
-      low = byte & 15;
-    encoded[index * 2] = high < 10 ? high + 48 : high + 87;
-    encoded[index * 2 + 1] = low < 10 ? low + 48 : low + 87;
+  // 旧版 WebView 在长时间回放时可能保留 TextDecoder 的临时缓冲，分段查表限制额外空间。
+  const parts: string[] = [];
+  const pairs = new Array<string>(Math.min(8192, value.length));
+  for (let offset = 0; offset < value.length; offset += pairs.length) {
+    pairs.length = Math.min(pairs.length, value.length - offset);
+    for (let index = 0; index < pairs.length; index++)
+      pairs[index] = hexPairs[value[offset + index]];
+    parts.push(pairs.join(""));
   }
-  return binaryText.decode(encoded);
+  return parts.join("");
 }
 
 function unicodeText(value: string): string {

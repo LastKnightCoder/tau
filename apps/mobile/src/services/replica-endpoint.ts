@@ -17,7 +17,11 @@ import {
   type ReplicaInvoke,
 } from "./replica-capture";
 import { createMobileDeltaSpool, transferMobileReplicaChanges } from "./replica-changeset-transfer";
-import { mobileHistoryFailure, openMobileReplicaFileSnapshot } from "./replica-file-snapshot";
+import {
+  mobileHistoryFailure,
+  openMobileReplicaFileSnapshot,
+  stageMobileReplayPages,
+} from "./replica-file-snapshot";
 import {
   prepareMobileReplicaRetention,
   type MobileReplicaRetentionPorts,
@@ -83,6 +87,23 @@ export async function createMobileReplicaEndpoint(
         : {}),
       ...(overlay
         ? {
+            async openReplayFields(driver) {
+              // 旧登记预检已有覆盖整个快照的字段文件，由端点统一释放。
+              const scratch = file ?? (await overlay("capture"));
+              const replay = fields ?? new ReplayFields(scratch, true);
+              const pages = stageMobileReplayPages(driver, bytes => replay.stagePages(bytes));
+              return {
+                stage(row) {
+                  pages?.check();
+                  replay.stage(row);
+                },
+                check: () => replay.check(),
+                close() {
+                  pages?.close();
+                  if (scratch !== file) scratch.close();
+                },
+              };
+            },
             async openSnapshot() {
               if (verifyOnly && !fields) {
                 file = await overlay("capture");
@@ -156,7 +177,14 @@ export async function createMobileReplicaEndpoint(
       fields?.check();
     } else await endpoint.initialize();
   } catch (error) {
-    await close();
+    await close().catch(cause =>
+      options.storeOptions?.diagnostics?.emit(
+        "plan",
+        "stop",
+        { reason: "storage-cleanup", outcome: "error" },
+        cause
+      )
+    );
     throw error;
   }
   return {

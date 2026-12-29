@@ -8,7 +8,7 @@ import {
   decodeReplicaSchemaHistory,
   encodeReplicaSchemaHistory,
 } from "@tau/database-replication/schema-history";
-import { ReplicaStore } from "@tau/database-replication/store";
+import { ReplicaStore, type ReplicaStoreOptions } from "@tau/database-replication/store";
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import {
   auditMainReplicationCatalog,
@@ -37,9 +37,11 @@ import {
 import Database from "better-sqlite3";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
+import { ReplayFields } from "../../main/modules/database-replication/replay-fields";
 
 const digest = async (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const fresh =
@@ -1311,6 +1313,29 @@ it("增列升级保留已核验的 JSON 原文，真正脱离同步的修改仍�
   }
 });
 
+async function upgradeWithPendingInbox(
+  open: (options: ReplicaStoreOptions) => Promise<ReplicaStore>
+) {
+  const file = join(tmpdir(), `tau-upgrade-${randomUUID()}.fields`);
+  const fields = new ReplayFields(file);
+  let store: ReplicaStore | undefined;
+  try {
+    store = await open({
+      upgradeOnly: true,
+      eventWindow: false,
+      stageReplayFields: input => fields.stage(input),
+      stageInstall: driver => fields.install(driver, file),
+      onUpgradeVerified() {
+        throw new Error("待收件尚未合并，升级不能签发事实回执");
+      },
+    });
+    fields.check();
+  } finally {
+    store?.close({ keepDatabase: true });
+    fields.close();
+  }
+}
+
 it.each(["node", "wasm"] as const)(
   "%s 移动升级保留已收到但尚未应用的事件，正式重开后才写入业务行",
   async backend => {
@@ -1343,25 +1368,35 @@ it.each(["node", "wasm"] as const)(
       phone.close({ keepDatabase: true });
       target.db.exec("ALTER TABLE cards ADD COLUMN note TEXT");
       const options = { initialization: "resume" as const, previousProfiles: [previous] };
-      target.startDelta(["cards", "replica_rows", "replica_state"]);
-      const upgraded = await ReplicaStore.open(
-        target,
-        identity,
-        {},
-        undefined,
-        undefined,
-        {},
-        { ...options, upgradeOnly: true }
+      const pending = () =>
+        target.db
+          .prepare("SELECT event_id FROM replica_inbox WHERE status='received' ORDER BY event_id")
+          .pluck()
+          .all();
+      const queued = pending();
+      expect(queued.length).toBeGreaterThan(0);
+      target.startDelta(["cards", "replica_rows", "replica_state", "replica_applications"]);
+      await upgradeWithPendingInbox(upgrade =>
+        ReplicaStore.open(
+          target,
+          identity,
+          {},
+          undefined,
+          undefined,
+          {},
+          { ...options, ...upgrade }
+        )
       );
       const changes = target.inspect(target.takeDelta());
       target.stopDelta();
       expect(changes.map(change => change.table)).not.toContain("cards");
+      expect(changes.map(change => change.table)).not.toContain("replica_applications");
+      expect(pending()).toEqual(queued);
       expect(
         changes.some(change => change.table === "replica_rows" && change.operation === "insert")
       ).toBe(false);
       expect(rows()).toEqual(["original"]);
       expect(packets()).toEqual(original);
-      upgraded.close({ keepDatabase: true });
       const reopened = await ReplicaStore.open(
         target,
         identity,
@@ -1374,6 +1409,7 @@ it.each(["node", "wasm"] as const)(
       reopened.reconcile();
       expect(rows()).toEqual(["changed", "incoming"]);
       expect(packets()).toEqual(original);
+      expect(pending()).toEqual([]);
       reopened.close({ keepDatabase: true });
     } finally {
       source.close();
@@ -1396,7 +1432,7 @@ it.each(["node", "wasm"] as const)(
     const options = { protocolEpoch: 1 };
     const policies = { notes: { codecs: { payload: "json-value@1" } }, cards: {} };
     const codecs = { "json-value@1": jsonValueReplicaCodec() };
-    const raw = '{ "b": 2, "a": 1 }';
+    const raw = `{ "b": 2, "a": 1, "body": "${"本机正文".repeat(9000)}" }`;
     sender.db.exec(sql + ";INSERT INTO notes(title,payload)VALUES('before','{}')");
     target.db.exec(sql);
     try {
@@ -1456,26 +1492,36 @@ it.each(["node", "wasm"] as const)(
           .all();
       const inbox = () =>
         target.db.prepare("SELECT event_id,status FROM replica_inbox ORDER BY event_id").all();
+      const originals = () => ({
+        events: target.db
+          .prepare("SELECT id,hex(payload) AS payload FROM replica_events ORDER BY id")
+          .all(),
+        outbox: target.db.prepare("SELECT * FROM replica_outbox ORDER BY rowid").all(),
+      });
       const before = receipts(),
-        queued = inbox();
+        queued = inbox(),
+        packets = originals();
       old.close({ keepDatabase: true });
       target.db.exec(addition);
-      const upgraded = await ReplicaStore.open(
-        target,
-        phone,
-        policies,
-        undefined,
-        undefined,
-        codecs,
-        { ...resume, upgradeOnly: true }
+      target.startDelta(["notes", "cards"]);
+      await upgradeWithPendingInbox(upgrade =>
+        ReplicaStore.open(target, phone, policies, undefined, undefined, codecs, {
+          ...resume,
+          ...upgrade,
+        })
       );
+      const changes = target.inspect(target.takeDelta());
+      target.stopDelta();
+      expect(
+        changes.map(({ table, operation, newValues }) => [table, operation, newValues])
+      ).toEqual([["notes", "update", [undefined, undefined, undefined, "saved"]]]);
       expect(target.db.prepare("SELECT payload FROM notes").pluck().get()).toBe(raw);
       expect(target.db.prepare("SELECT extra FROM notes").pluck().get()).toBe("saved");
       expect(target.db.prepare("SELECT field_id FROM replica_unknown_state").all()).toEqual([]);
       expect(target.db.prepare("SELECT label FROM cards").all()).toEqual([]);
       expect(receipts()).toEqual(before);
       expect(inbox()).toEqual(queued);
-      upgraded.close({ keepDatabase: true });
+      expect(originals()).toEqual(packets);
       const reopened = await ReplicaStore.open(
         target,
         phone,
@@ -1488,6 +1534,7 @@ it.each(["node", "wasm"] as const)(
       reopened.reconcile();
       expect(target.db.prepare("SELECT label FROM cards").pluck().all()).toEqual(["pending"]);
       expect(target.db.prepare("SELECT extra FROM notes").pluck().get()).toBe("saved");
+      expect(originals()).toEqual(packets);
       reopened.close({ keepDatabase: true });
       current.close({ keepDatabase: true });
     } finally {

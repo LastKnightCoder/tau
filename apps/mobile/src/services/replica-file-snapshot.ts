@@ -54,6 +54,43 @@ export function pageReads(driver: ReplicaDriver) {
   const stats = reads.get(driver.pages?.lease ?? driver);
   return stats && { ...stats };
 }
+
+type StagePages = (bytes: Uint8Array) => () => Uint8Array;
+type ReadPages = (first: number, count: number) => Uint8Array;
+const pageStaging = new WeakMap<object, (stage: StagePages) => { check(): void; close(): void }>();
+
+export function stageMobileReplayPages(driver: ReplicaDriver, stage: StagePages) {
+  return pageStaging.get(driver.pages?.lease ?? driver)?.(stage);
+}
+
+// 完整回放会反复扫描同一批原页。按租约暂存读到的块，避免旧 WebView 累积每次请求的响应。
+function stagedPageReader(pageSize: number, pages: number, read: ReadPages, stage: StagePages) {
+  const width = (64 * 1024) / pageSize;
+  const blocks = new Map<number, () => Uint8Array>();
+  let recent: { start: number; bytes: Uint8Array } | undefined;
+  return (first: number, count: number) => {
+    const result = new Uint8Array(count * pageSize);
+    for (let offset = 0; offset < count;) {
+      const page = first - 1 + offset;
+      const start = page - (page % width);
+      if (recent?.start !== start) {
+        const load = blocks.get(start);
+        const bytes = load ? load() : read(start + 1, Math.min(width, pages - start));
+        if (!load) blocks.set(start, stage(bytes));
+        recent = { start, bytes };
+      }
+      const from = page - start;
+      const take = Math.min(count - offset, width - from);
+      result.set(
+        recent.bytes.subarray(from * pageSize, (from + take) * pageSize),
+        offset * pageSize
+      );
+      offset += take;
+    }
+    return result;
+  };
+}
+
 const pageHints = new WeakMap<WasmReplicaRuntime, { scope: string; numbers: Set<number> }>();
 
 // 只记页号，历史租约的任何字节都不能进入新快照。命中提示后按历史访问顺序合并离散读取。
@@ -422,9 +459,11 @@ export async function openMobileReplicaFileSnapshot(
     let stale = false;
     const usage = { count: 0, bytes: 0, durationMs: 0 };
     const hints = lease.scatter ? pageReadAhead(runtime, frozen, pageSize, pages) : undefined;
+    // 同一租约串行读取，复用请求以便 WebView 在下次 open 时释放上个响应。
+    const xhr = new XMLHttpRequest();
+    let lastRead = performance.now();
     const read = (first: number, count: number, scatter?: readonly number[]) => {
       if (stale || closed) throw new Error("REPLICA_PAGES_STALE");
-      const xhr = new XMLHttpRequest();
       xhr.open("GET", url, false);
       xhr.responseType = "arraybuffer";
       xhr.timeout = 15000;
@@ -443,6 +482,7 @@ export async function openMobileReplicaFileSnapshot(
         usage.durationMs += performance.now() - started;
       }
       if (xhr.status === 409) stale = true;
+      if (xhr.status === 200) lastRead = performance.now();
       if (xhr.status === 400) throw new Error("REPLICA_PAGES_INVALID");
       if (xhr.status === 500 && xhr.response instanceof ArrayBuffer) {
         const reason = new TextDecoder().decode(xhr.response);
@@ -458,6 +498,7 @@ export async function openMobileReplicaFileSnapshot(
       return new Uint8Array(xhr.response);
     };
     const initial = read(1, length / pageSize);
+    let staged: ReadPages | undefined;
     const driver = runtime.openPages(
       {
         compactCache: purpose === "capture",
@@ -466,10 +507,11 @@ export async function openMobileReplicaFileSnapshot(
         read(first, count) {
           if (count && (first + count - 1) * pageSize <= length)
             return initial.slice((first - 1) * pageSize, (first + count - 1) * pageSize);
-          return read(first, count);
+          return (staged ?? read)(first, count);
         },
         accessed: hints?.accessed,
         readAhead(number, cached) {
+          if (staged) return;
           const numbers = hints?.take(number, cached);
           if (numbers) return { numbers, bytes: read(number, numbers.length, numbers) };
         },
@@ -488,6 +530,24 @@ export async function openMobileReplicaFileSnapshot(
       file
     );
     reads.set(driver.pages?.lease ?? driver, usage);
+    if (purpose === "receive")
+      pageStaging.set(driver.pages?.lease ?? driver, stage => {
+        const cached = stagedPageReader(pageSize, pages, read, stage);
+        // 命中临时文件时也须复核原生租约，不能让活跃回放被当作空闲快照清理。
+        const check = () => {
+          if (performance.now() - lastRead >= 30000) read(1, 0);
+        };
+        staged = (first, count) => {
+          check();
+          return cached(first, count);
+        };
+        return {
+          check,
+          close() {
+            staged = undefined;
+          },
+        };
+      });
     if (lease.receipt) {
       const port: ReceiptPort = async (expected, context, save, partial, blocked) => {
         check();
@@ -550,9 +610,14 @@ export async function openMobileReplicaFileSnapshot(
   }
 }
 
-function readUpgradeChunk(url: string, id: string, offset: number, length: number) {
+function readUpgradeChunk(
+  xhr: XMLHttpRequest,
+  url: string,
+  id: string,
+  offset: number,
+  length: number
+) {
   return new Promise<Uint8Array | undefined>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
     xhr.open("GET", url);
     xhr.responseType = "arraybuffer";
     xhr.timeout = 15000;
@@ -660,19 +725,20 @@ export async function observeMobileReplicaFileSnapshot(
     const chunks = async function* () {
       const nativeCopy = purpose !== "archive" && !!runtime.storage?.importSnapshot;
       const consume = !nativeCopy && (purpose === "upgrade" || purpose === "upgradeCapture");
-      let url = consume ? result.url : undefined;
+      let bridge =
+        consume && result.url ? { url: result.url, xhr: new XMLHttpRequest() } : undefined;
       const sizeAt = (offset: number) =>
         Math.min(nativeCopy ? 100 : 512 * 1024, result.bytes - offset);
       const readPart = async (offset: number) => {
         const length = sizeAt(offset);
         if (purpose === "archive") await waitForForeground?.();
-        if (url) {
+        if (bridge) {
           await waitForForeground?.();
           check();
-          const bytes = await readUpgradeChunk(url, result.id, offset, length);
+          const bytes = await readUpgradeChunk(bridge.xhr, bridge.url, result.id, offset, length);
           check();
           if (bytes) return bytes;
-          url = undefined;
+          bridge = undefined;
         }
         const part = await request<{ offset: number; bytes: string }>("replica_snapshot_read", {
           scope: frozen,

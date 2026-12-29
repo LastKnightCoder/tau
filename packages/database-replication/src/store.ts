@@ -456,6 +456,10 @@ export interface ReplicaUpgradeFacts {
   zone: number;
   excluded: string[];
 }
+interface FullReplayOptions {
+  beforeFull?: () => void;
+  fields?: () => (row: LogicalRow) => void;
+}
 export interface ReplicaStoreOptions {
   readonly stageInstall?: (driver: ReplicaDriver) => Buffer | ReplicaStreamedInstall;
   readonly stageReplayEvent?: (event: ReplicaEvent) => (() => ReplicaEvent) | undefined;
@@ -5268,10 +5272,13 @@ export class ReplicaStore {
     }
   }
   prepare(beforeFull?: () => void): PreparedReplicaPlan {
+    return this.prepareReplay({ beforeFull });
+  }
+  private prepareReplay(full: FullReplayOptions): PreparedReplicaPlan {
     this.requireLocalPlanning();
     if (!this.driver.db.readonly) this.ensureReferenceIndex();
     if (
-      !beforeFull &&
+      !full.beforeFull &&
       this.#localReplayBaseline &&
       this.#publicationReplayRequired &&
       this.driver.db.prepare("SELECT 1 FROM replica_publications LIMIT 1").get() &&
@@ -5289,14 +5296,14 @@ export class ReplicaStore {
     }
     const prepare = () => {
       try {
-        return this.prepareOnce(true, undefined, false, beforeFull);
+        return this.prepareOnce(true, undefined, false, full);
       } catch (error) {
         if (error instanceof FactCaptureRequired)
-          return this.prepareOnce(false, undefined, false, beforeFull);
+          return this.prepareOnce(false, undefined, false, full);
         if (!(error instanceof EventWindowFallback)) throw error;
         this.#eventWindow?.clear();
         this.#replay.fallbacks++;
-        return this.prepareOnce(false, undefined, false, beforeFull);
+        return this.prepareOnce(false, undefined, false, full);
       }
     };
     try {
@@ -5304,7 +5311,7 @@ export class ReplicaStore {
     } catch (error) {
       if (!(error instanceof LocalAdoptionRequired)) throw error;
       this.#eventWindow?.clear();
-      return this.prepareOnce(false, error.adoption, false, beforeFull);
+      return this.prepareOnce(false, error.adoption, false, full);
     }
   }
   get pageContextChanged() {
@@ -5999,10 +6006,11 @@ export class ReplicaStore {
       this.state().profile_hash !== this.profile.hash
     )
       throw new Error("REPLICA_UPGRADE_STALE: 升级副本已变化");
-    // 含事实写入、局部窗口或本机接管的计划依赖原镜像，必须在目标连接重新规划。
+    // 依赖原镜像或预检临时文件的计划必须在目标连接重新规划。
     if (
       session &&
       !session.installing &&
+      !this.#stageReplayFields &&
       key &&
       data &&
       !hasPhysicalChanges(data) &&
@@ -6958,7 +6966,7 @@ export class ReplicaStore {
     allowWindow: boolean,
     adoption?: LocalAdoption,
     forceFull = false,
-    beforeFull?: () => void,
+    full?: FullReplayOptions,
     pendingRepairEvents?: ReadonlySet<string>,
     prefix?: RollupReplayPrefix | LocalReplayPrefix,
     build?: {
@@ -7006,6 +7014,7 @@ export class ReplicaStore {
         : 0;
       let completed = 0;
       progress?.({ stage: "scanning", completed, total });
+      let stageFullRow: ((row: LogicalRow) => void) | undefined;
       const inputs = readReplicaInputs(
         this.driver.db,
         this.profile,
@@ -7054,6 +7063,7 @@ export class ReplicaStore {
           return event;
         },
         reason => {
+          stageFullRow = full?.fields?.();
           this.diagnostics.emit("plan", "start", {
             step: "replay",
             mode: "full",
@@ -7065,7 +7075,7 @@ export class ReplicaStore {
                   ? "publication-replay"
                   : reason,
           });
-          beforeFull?.();
+          full?.beforeFull?.();
         },
         allowWindow && this.#lateEventPolicy && this.#eventWindow
           ? {
@@ -7143,7 +7153,7 @@ export class ReplicaStore {
             )
           ),
         verified && state.profile_hash === this.profile.hash,
-        this.#stageReplayFields,
+        stageFullRow ?? this.#stageReplayFields,
         deferredCurrent
       );
       if (build)
@@ -7213,6 +7223,7 @@ export class ReplicaStore {
         ...inputs,
         relevant,
         deferredCurrent,
+        stageFullRow,
         publications: build
           ? this.publicationsFor(inputs.decoded)
           : prefix && "applied" in prefix
@@ -7345,18 +7356,20 @@ export class ReplicaStore {
         stageLocalOriginals(mirror, this.profile, adoption.rows);
       }
       // 同版本发布组完整回放可直接暂存安装差异，避免发现物理变化后再重放一遍。
+      const upgrading = state.profile_hash !== this.profile.hash;
       const capturePublication =
-        this.#stageInstall &&
-        state.profile_hash === this.profile.hash &&
-        data.hasPublications &&
-        this.#publicationReplayRequired;
+        this.#stageInstall && !upgrading && data.hasPublications && this.#publicationReplayRequired;
+      // 升级已延后未接纳事件。即使有待收件，也可先核对私有镜像首尾，差异仍须完整捕获。
       const originalFacts =
         allowWindow &&
         data.deferredCurrent &&
         !capturePublication &&
         !this.#applyingMaintenance &&
         !mirror.pages &&
-        !this.driver.db.prepare("SELECT 1 FROM replica_inbox WHERE status='received' LIMIT 1").get()
+        (upgrading ||
+          !this.driver.db
+            .prepare("SELECT 1 FROM replica_inbox WHERE status='received' LIMIT 1")
+            .get())
           ? factMirrorDigest(mirror.db, this.profile)
           : undefined;
       if (!originalFacts) {
@@ -7374,12 +7387,12 @@ export class ReplicaStore {
             : relevant.baseline,
       };
       const progress = this.#upgradeProgress ?? this.#openingProgress;
+      const stageMerged =
+        upgrading && data.deferredCurrent ? this.#stageReplayFields : data.stageFullRow;
       const journal =
         this.#replayCheckpoint &&
-        this.#stageReplayFields &&
-        data.deferredCurrent &&
+        stageMerged &&
         allowWindow &&
-        state.profile_hash !== this.profile.hash &&
         !adoption &&
         !quarantined.length &&
         !deferredEvents.size
@@ -7388,7 +7401,7 @@ export class ReplicaStore {
               this.profile,
               bindings,
               ref => this.rowStorage.current(ref),
-              this.#stageReplayFields,
+              stageMerged,
               count =>
                 this.diagnostics.emit("plan", "summary", {
                   reason: "replay-resumed",
@@ -7442,6 +7455,7 @@ export class ReplicaStore {
         {
           baseline: validate,
           replay: journal,
+          stage: stageMerged,
           changes: rows => validate(rows, true),
           accepted:
             progress ||
@@ -7548,7 +7562,7 @@ export class ReplicaStore {
         throw new FactCaptureRequired();
       let staged = originalFacts ? Buffer.alloc(0) : capture();
       if (
-        state.profile_hash !== this.profile.hash &&
+        upgrading &&
         !adoption &&
         staged.byteLength &&
         preserveUpgradeEncoding(
@@ -7590,7 +7604,6 @@ export class ReplicaStore {
         }),
       };
       const token: PreparedReplicaPlan = Object.freeze({ prepared: true });
-      const upgrading = state.profile_hash !== this.profile.hash;
       const compact =
         this.#diagnosticRole === "candidate" &&
         !upgrading &&
@@ -7681,6 +7694,7 @@ export class ReplicaStore {
       if (
         upgrading &&
         originalFacts &&
+        !pending &&
         !rowsChanged &&
         !outcomesChanged &&
         !plan.reordered &&
@@ -7722,7 +7736,11 @@ export class ReplicaStore {
               : "replace",
         scope: noInstall ? new Set() : install.scope,
         ancestors: noInstall ? undefined : relevant.ancestors,
-        window: nextWindow,
+        // 仅复制已通过预算的尾段，不能让下一轮回读已经关闭的临时文件。
+        window:
+          data.stageFullRow && nextWindow
+            ? ReplicaEventWindow.restore(structuredClone(nextWindow.snapshot()))
+            : nextWindow,
         windowed: Boolean(window),
         independentWindow: window?.previousEvents?.length === 0 && !window.waitingForMembers?.size,
         reordered: plan.reordered,
@@ -8441,6 +8459,9 @@ export class ReplicaStore {
       });
   }
   reconcile(): void {
+    this.reconcileWithReplayFields();
+  }
+  reconcileWithReplayFields(fields?: FullReplayOptions["fields"]): void {
     this.assertActive();
     this.requireCapturedPrefix();
     if (this.#preparingApply) return;
@@ -8456,7 +8477,11 @@ export class ReplicaStore {
     if (!newlyAdmitted && !this.#verifiedFactsStamp && this.verifiedImage("read")) return;
     for (let attempt = 0; attempt < 3; attempt++) {
       const profile = this.state().profile_hash;
-      if (this.commit(this.prepare()) !== "stale" && this.state().profile_hash === profile) return;
+      if (
+        this.commit(this.prepareReplay({ fields })) !== "stale" &&
+        this.state().profile_hash === profile
+      )
+        return;
     }
     throw new Error("复制数据持续变化，原输入已保留，请稍后重试");
   }

@@ -227,6 +227,16 @@ it("私有行和身份紧凑编码保留旧逻辑版本与SQL类型，损坏字�
     encodeStoredKey([{ kind: "real", value: 1 }])
   );
   expect(() => decodeStoredKey(encodeStoredKey(originalKey).subarray(0, -1))).toThrow();
+  const labels = ["English title", "\ufeff中文😀", "", "尾"].map(sqlValue);
+  const packed = encodeStoredKey(labels);
+  const view = new Uint8Array(100000).fill(0xff).subarray(7, 7 + packed.length);
+  view.set(packed);
+  expect(decodeStoredKey(view)).toEqual(labels);
+  expect(decodeStoredNativeValues(view).map(sqlValue)).toEqual(labels);
+  // 只损坏末字的续字节，保持字段长度和其余记录有效。
+  view[view.length - 1] = 0xff;
+  expect(() => decodeStoredKey(view)).toThrow();
+  expect(() => decodeStoredNativeValues(view)).toThrow();
   const blob = Buffer.alloc(20000);
   let state = 7;
   for (let index = 0; index < blob.length; index++) {
@@ -335,7 +345,10 @@ it("私有行和身份紧凑编码保留旧逻辑版本与SQL类型，损坏字�
             text: {
               stamp: initial,
               event: "checkpoint",
-              value: { kind: "values", values: [{ kind: "text", value: "文".repeat(400000) }] },
+              value: {
+                kind: "values",
+                values: [{ kind: "text", value: "文".repeat(400000) }, ...labels],
+              },
             },
           },
         };
@@ -755,6 +768,12 @@ it("WASM重复和重入读取保持独立游标，提前结束后不残留参数
       outer.return?.();
     }
     const values = db.prepare("SELECT ?,?").raw();
+    const body = "\ufeff" + "正文🌱".repeat(5000) + "\0结尾";
+    const title = "abc".repeat(4000) + "\0副标题";
+    // 字符数能放入临时区而 UTF-8 字节超出时，也须保留整列和下一列的值。
+    const long = "汉字".repeat(100000) + "\0末尾😀";
+    expect(values.get(body, title)).toEqual([body, title]);
+    expect(values.get(long, body)).toEqual([long, body]);
     expect(values.get("旧参数", 7n)).toEqual(["旧参数", 7n]);
     expect(values.get("新参数")).toEqual(["新参数", null]);
     expect(() => values.get({ invalid: true })).toThrow("命名参数缺失");

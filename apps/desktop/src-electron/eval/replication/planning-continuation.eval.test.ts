@@ -10,7 +10,11 @@ import { contentCaptureGroupEnds } from "@tau/database-replication/main/content-
 import { previewMobileRepairSnapshot } from "../../../../mobile/src/services/replica-worker/repair";
 import { mobileReplicaCodecs } from "../../../../mobile/src/services/replica-codecs";
 import { mobileContentReplicaProjection } from "../../../../mobile/src/services/replica-content-projection";
-import { jsonValueReplicaCodec, standardReplicaCodecs } from "@tau/collaboration/replication";
+import {
+  jsonValueReplicaCodec,
+  standardReplicaCodecs,
+  yjsTextReplicaCodec,
+} from "@tau/collaboration/replication";
 import {
   CapturedSourcePlanner,
   type CapturedSourceAccess,
@@ -46,8 +50,12 @@ import {
   type TablePolicy,
 } from "@tau/db-schema/replication";
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, truncateSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
+import { ReplayFields } from "../../main/modules/database-replication/replay-fields";
 
 const schema =
   "CREATE TABLE facts(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,score INTEGER NOT NULL);";
@@ -177,6 +185,139 @@ it("连续本机提交使收件安装耗尽重试时保留原包，写入静默�
     { title: "local", score: 3n },
     { title: "remote", score: 1n },
   ]);
+  await f.replay();
+});
+
+it.each(["吞掉短读错误", "把短读归为历史损坏"])(
+  "分页完整重放时上层%s，仍保留待收原件并允许同一水位重试",
+  async handling => {
+    const runtime = await WasmReplicaRuntime.create();
+    owned.push(() => runtime.closePlanningFiles());
+    const initial = "编辑🌱".repeat(4096);
+    const middle = initial + "第一笔";
+    const final = middle + "第二笔";
+    let corrupt = true,
+      active = false;
+    let historyFailure: string | undefined;
+    const f = await fixture(
+      64,
+      driver => driver.db.prepare("INSERT INTO facts VALUES(1,?,0)").run(initial),
+      {
+        policies: { facts: { codecs: { title: "yjs-text@2" } } },
+        codecs: { "yjs-text@2": yjsTextReplicaCodec },
+        createDriver: image => pageCandidate(runtime, image),
+        async historyFailure(_driver, _token, _context, save) {
+          if (save !== undefined) historyFailure = save;
+          return historyFailure;
+        },
+        async openReplayFields() {
+          if (active) throw new Error("上轮文件未释放");
+          active = true;
+          const file = join(tmpdir(), `tau-inbox-${randomUUID()}.fields`);
+          const fields = new ReplayFields(file);
+          return {
+            stage(row) {
+              fields.stage(row);
+              if (!corrupt) return;
+              const [title] = yjsTextReplicaCodec.toSql(row.fields.title.value);
+              if (title.kind !== "text" || title.value !== middle) return;
+              // 持续损坏会被后续核验再次发现，单次短读才会暴露上层吞掉异常的风险。
+              const contents = readFileSync(file);
+              truncateSync(file);
+              try {
+                yjsTextReplicaCodec.toSql(row.fields.title.value);
+              } catch (cause) {
+                if (handling === "把短读归为历史损坏")
+                  throw new Error("REPLICA_CONTENT_HISTORY_HASH_MISMATCH", { cause });
+              } finally {
+                writeFileSync(file, contents);
+              }
+            },
+            check: () => fields.check(),
+            close() {
+              fields.close();
+              active = false;
+            },
+          };
+        },
+      }
+    );
+    const author = await f.peer("author");
+    author.write(db => db.prepare("UPDATE facts SET title=?").run(middle));
+    author.registerPublication({ id: "first", events: ["author#1"] });
+    author.write(db => db.prepare("UPDATE facts SET title=?").run(final));
+    const frames = author.frames();
+    await f.endpoint.receiveBatch(frames, 1);
+    const inbox = (status: string) =>
+      f.native.db
+        .prepare("SELECT event_id,payload FROM replica_inbox WHERE status=? ORDER BY event_id")
+        .all(status);
+    const queued = inbox("received");
+    expect(queued.length).toBeGreaterThan(0);
+    const before = f.native.stamp();
+    await expect(f.endpoint.reconcile()).rejects.toThrow(/REPLICA_CHANGESET_DAMAGED/);
+    expect(active).toBe(false);
+    expect(historyFailure).toBeUndefined();
+    expect(f.native.stamp()).toBe(before);
+    expect(inbox("received")).toEqual(queued);
+    expect(f.native.db.prepare("SELECT title FROM facts").pluck().get()).toBe(initial);
+    expect(f.native.db.prepare("SELECT event_id FROM replica_applications").all()).toEqual([]);
+    corrupt = false;
+    await f.endpoint.reconcile();
+    expect(active).toBe(false);
+    expect(inbox("known")).toEqual(queued);
+    expect(f.native.db.prepare("SELECT title FROM facts").pluck().get()).toBe(final);
+    await f.replay();
+  }
+);
+
+it.each(["连续窗口", "迟到提示"])("分页完整重放关闭文件后，%s仍能撤回整组大字段", async path => {
+  const runtime = await WasmReplicaRuntime.create();
+  owned.push(() => runtime.closePlanningFiles());
+  let available = false;
+  const f = await fixture(
+    64,
+    driver => driver.db.prepare("INSERT INTO facts VALUES(1,?,0)").run("原文".repeat(18000)),
+    {
+      createDriver: image => pageCandidate(runtime, image),
+      async openReplayFields() {
+        if (!available) throw new Error("本轮没有可用的回放文件");
+        return new ReplayFields(join(tmpdir(), `tau-window-${randomUUID()}.fields`));
+      },
+    }
+  );
+  const receiver = await f.openEndpoint(
+    path === "连续窗口"
+      ? {}
+      : {
+          eventWindow: { maxTransactions: 2 },
+          lateEventPolicy: event =>
+            event.mutations.every(m => m.kind === "create") ? "independent" : "edit",
+        }
+  );
+  const author = await f.peer("author");
+  const late = await f.peer("late");
+  author.write(db => db.prepare("UPDATE facts SET title=?").run("新内容".repeat(12000)));
+  author.write(db => db.exec("UPDATE facts SET score=7"));
+  author.registerPublication({ id: "editor", events: ["author#1", "author#2"] });
+  late.write(db => db.exec("UPDATE facts SET title='late'"));
+  await receiver.receiveBatch(author.frames(), 1);
+  available = true;
+  await receiver.reconcile();
+  expect(receiver.replayDiagnostics?.mode).toBe("full");
+  available = false;
+  // 独立事务将旧组挤出较短的连续窗口，迟到提示仍须保留组前值。
+  author.write(db => db.exec("INSERT INTO facts(title,score) VALUES('independent',0)"));
+  await receiver.receiveBatch(author.frames().slice(-1), 1);
+  await receiver.reconcile();
+  expect(receiver.replayDiagnostics?.mode).toBe("append");
+  await receiver.receiveBatch(late.frames(), 1);
+  await receiver.reconcile();
+  expect(receiver.replayDiagnostics?.mode).toBe("window");
+  expect(f.native.db.prepare("SELECT title,score FROM facts WHERE id=1").get()).toEqual({
+    title: "late",
+    score: 7n,
+  });
   await f.replay();
 });
 
@@ -363,6 +504,8 @@ async function fixture(
     saveAtCommit?: (token: string, receipt: { context: string; material: string }) => void;
     captureOptions?: Pick<ReplicaStoreOptions, "verificationScope" | "projector">;
     checksPendingOnRead?: boolean;
+    openReplayFields?: PlannedReplicaAccess["openReplayFields"];
+    historyFailure?: PlannedReplicaAccess["historyFailure"];
     openSnapshot?: PlannedReplicaAccess["createDriver"];
     policies?: Record<string, TablePolicy>;
     publicationPolicy?: ReplicaStoreOptions["publicationPolicy"];
@@ -558,6 +701,8 @@ async function fixture(
     const endpoint = new PlannedReplicaEndpoint(
       {
         retention,
+        openReplayFields: rules.openReplayFields,
+        historyFailure: rules.historyFailure,
         check() {
           if (!native.db.open) throw new Error("native closed");
         },

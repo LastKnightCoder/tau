@@ -20,7 +20,7 @@ patchedDependencies:
   '@embedpdf/plugin-annotation@3.5.0': ada4d06c60f3c25d734b4f401585c29d958c3b34b96fa59a23928dd98f94c0c0
   '@embedpdf/plugin-render@3.5.0': fd2979d7e3ba903ea06ce907fe6d3437ce86124421ea71b0f464ede6f6136bcb
   better-sqlite3@13.2.0: 8c856012d8abedf9bdf2c4867ad94271d1971833d820b64b00bc12db8ae8c77c
-  lib0@0.2.117: 7018d9bf0b5dff72f694c40dc271b56dd065de05ab53005bc64a1a309b2d0199
+  lib0@0.2.117: d1527ac9a3c73122fe3353171154b5086eae2365db3072ffefa41528bc42016d
   slate-dom@0.126.0: 14d4506500ba5a5aae47f8aa880d9b0262a6cb1f1057a01bf913c3e0005ebd14
   slate-react@0.126.4: 8b19b73a1dff38040f2b952b5b597934040cda22b14957410898b9fce8790062
 
@@ -2145,7 +2145,7 @@ importers:
         version: 0.8.3
       lib0:
         specifier: 0.2.117
-        version: 0.2.117(patch_hash=7018d9bf0b5dff72f694c40dc271b56dd065de05ab53005bc64a1a309b2d0199)
+        version: 0.2.117(patch_hash=d1527ac9a3c73122fe3353171154b5086eae2365db3072ffefa41528bc42016d)
       yjs:
         specifier: 13.6.32
         version: 13.6.32
@@ -15877,13 +15877,13 @@ snapshots:
 
   '@hocuspocus/common@4.6.0':
     dependencies:
-      lib0: 0.2.117(patch_hash=7018d9bf0b5dff72f694c40dc271b56dd065de05ab53005bc64a1a309b2d0199)
+      lib0: 0.2.117(patch_hash=d1527ac9a3c73122fe3353171154b5086eae2365db3072ffefa41528bc42016d)
 
   '@hocuspocus/provider@4.6.0(y-protocols@1.0.7(yjs@13.6.32))(yjs@13.6.32)':
     dependencies:
       '@hocuspocus/common': 4.6.0
       '@lifeomic/attempt': 3.1.0
-      lib0: 0.2.117(patch_hash=7018d9bf0b5dff72f694c40dc271b56dd065de05ab53005bc64a1a309b2d0199)
+      lib0: 0.2.117(patch_hash=d1527ac9a3c73122fe3353171154b5086eae2365db3072ffefa41528bc42016d)
       y-protocols: 1.0.7(yjs@13.6.32)
       yjs: 13.6.32
 
@@ -15893,7 +15893,7 @@ snapshots:
       async-mutex: 0.5.0
       crossws: 0.4.12
       kleur: 4.1.5
-      lib0: 0.2.117(patch_hash=7018d9bf0b5dff72f694c40dc271b56dd065de05ab53005bc64a1a309b2d0199)
+      lib0: 0.2.117(patch_hash=d1527ac9a3c73122fe3353171154b5086eae2365db3072ffefa41528bc42016d)
       y-protocols: 1.0.7(yjs@13.6.32)
       yjs: 13.6.32
     transitivePeerDependencies:
@@ -21920,7 +21920,7 @@ snapshots:
       type-check: 0.4.0
     optional: true
 
-  lib0@0.2.117(patch_hash=7018d9bf0b5dff72f694c40dc271b56dd065de05ab53005bc64a1a309b2d0199):
+  lib0@0.2.117(patch_hash=d1527ac9a3c73122fe3353171154b5086eae2365db3072ffefa41528bc42016d):
     dependencies:
       isomorphic.js: 0.2.5
 
@@ -26372,7 +26372,7 @@ snapshots:
 
   y-protocols@1.0.7(yjs@13.6.32):
     dependencies:
-      lib0: 0.2.117(patch_hash=7018d9bf0b5dff72f694c40dc271b56dd065de05ab53005bc64a1a309b2d0199)
+      lib0: 0.2.117(patch_hash=d1527ac9a3c73122fe3353171154b5086eae2365db3072ffefa41528bc42016d)
       yjs: 13.6.32
 
   y18n@5.0.8: {}
@@ -26419,7 +26419,7 @@ snapshots:
 
   yjs@13.6.32:
     dependencies:
-      lib0: 0.2.117(patch_hash=7018d9bf0b5dff72f694c40dc271b56dd065de05ab53005bc64a1a309b2d0199)
+      lib0: 0.2.117(patch_hash=d1527ac9a3c73122fe3353171154b5086eae2365db3072ffefa41528bc42016d)
 
   yocto-queue@0.1.0: {}
 

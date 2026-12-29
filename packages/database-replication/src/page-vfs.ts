@@ -135,6 +135,9 @@ class Arena {
     return page;
   }
   private fail(error: unknown): never {
+    const code = error instanceof Error ? error.message.split(":")[0] : undefined;
+    if (code === "REPLICA_STORAGE_FULL" || code === "REPLICA_CHANGESET_DAMAGED")
+      this.failure ??= new Error(code);
     this.failure ??=
       error instanceof Error && /^REPLICA_PAGES_(STALE|INVALID|IO(:[0-9]+)?)$/.test(error.message)
         ? error
@@ -319,7 +322,9 @@ export function installPageVfs(sqlite: Sqlite3Static) {
       return body();
     } catch (error) {
       return error instanceof Error &&
-        (error.message === "REPLICA_PAGES_FULL" || error.name === "QuotaExceededError")
+        (error.message === "REPLICA_PAGES_FULL" ||
+          error.message.startsWith("REPLICA_STORAGE_FULL") ||
+          error.name === "QuotaExceededError")
         ? capi.SQLITE_FULL
         : capi.SQLITE_IOERR;
     }

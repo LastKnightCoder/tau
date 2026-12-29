@@ -1,6 +1,6 @@
 import { Unzlib, unzlibSync, zlibSync } from "fflate";
 import * as encoding from "lib0/encoding";
-import { Buffer, decodeUtf8, encodeUtf8, isReplicaBytes } from "./bytes";
+import { Buffer, encodeUtf8, isReplicaBytes } from "./bytes";
 import { StoredValueReader, damagedReplicaStorage } from "./stored-values";
 import { REPLICA_ROW_WITNESS_PREFIX } from "./row-witness";
 
@@ -86,7 +86,8 @@ export function decodeStoredPayload(
     throw damagedReplicaStorage();
   const end = bytes.subarray(prefix.length, prefix.length + lengthBytes).indexOf(124);
   if (end < 1) throw damagedReplicaStorage();
-  const length = decodeUtf8(bytes.subarray(prefix.length, prefix.length + end));
+  // 长度头只有十个以内的 ASCII 数字，避免为读头把整块压缩行交给解码器。
+  const length = String.fromCharCode(...bytes.subarray(prefix.length, prefix.length + end));
   if (!/^[1-9]\d{0,9}$/.test(length)) throw damagedReplicaStorage();
   const logicalByteLength = Number(length);
   const reader = new StoredValueReader(bytes.subarray(prefix.length + end + 1));

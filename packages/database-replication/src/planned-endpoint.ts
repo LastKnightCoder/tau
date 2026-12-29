@@ -9,6 +9,7 @@ import {
   smallPeerBytes,
 } from "./receive-window";
 import type {
+  LogicalRow,
   ReplicaCheckpoint,
   ReplicaCheckpointSource,
   ReplicaCodecs,
@@ -109,6 +110,11 @@ export interface PlannedReplicaCommit {
   readonly verification?: ReplicaCommitVerification;
 }
 export interface PlannedReplicaAccess {
+  openReplayFields?(driver: ReplicaDriver): Promise<{
+    stage(row: LogicalRow): void;
+    check(): void;
+    close(): void;
+  }>;
   historyFailure?(
     driver: ReplicaDriver,
     token: string,
@@ -260,11 +266,25 @@ export class PlannedReplicaEndpoint {
     this.#cache = undefined;
     if (cache?.driver.db.open) cache.store.close();
   }
+  private closeDiscarded(close: () => void) {
+    try {
+      close();
+    } catch (error) {
+      // 已失效的分支共用页文件，清理失败不能覆盖原始错误或阻止按新水位重试。
+      this.#trace.changed("commit", "rollback", { role: "candidate" }, error);
+    }
+  }
+  private discardInvalidCache(driver?: ReplicaDriver) {
+    this.closeDiscarded(() => {
+      if (this.#cache) this.discardCache();
+      else if (driver?.db.open) driver.close();
+    });
+  }
   private advanceCaptured = (input: CapturedSourceCommit): boolean => {
     const cache = this.#cache;
     if (!cache || cache.isolated) return false;
     if (cache.token !== input.expected || (cache.driver.pages && !cache.driver.pages.valid())) {
-      this.discardCache();
+      this.discardInvalidCache();
       return false;
     }
     try {
@@ -310,7 +330,7 @@ export class PlannedReplicaEndpoint {
       this.#captures++;
       return true;
     } catch (error) {
-      this.discardCache();
+      this.discardInvalidCache();
       this.#trace.changed("plan", "stale", { role: "candidate" }, error);
       return false;
     }
@@ -323,7 +343,7 @@ export class PlannedReplicaEndpoint {
         step: "fact-receipt",
         reason: "receipt-context-changed",
       });
-      this.discardCache();
+      this.discardInvalidCache();
       this.#receiptAttempt = undefined;
     }
     // 原生同一快照已核对身份、配置和待发队列，不另做一次跨线程观察。
@@ -374,7 +394,7 @@ export class PlannedReplicaEndpoint {
           (this.#cache.token !== Reflect.get(current, "token") ||
             (this.#cache.driver.pages && !this.#cache.driver.pages.valid()))
         )
-          this.discardCache();
+          this.discardInvalidCache();
         // 已在同一原生水位失败时，不再为一次空探测打开或分叉规划副本。
         const blocked = this.#blocked;
         if (
@@ -393,6 +413,11 @@ export class PlannedReplicaEndpoint {
         let release: (() => Promise<void>) | undefined;
         let attempted = false,
           acknowledged = false;
+        let discarding = false;
+        const discard = () => {
+          discarding = true;
+          this.discardInvalidCache(driver);
+        };
         try {
           let originalSequences: Record<string, string>;
           if (!this.#cache) {
@@ -504,7 +529,7 @@ export class PlannedReplicaEndpoint {
             return result;
           }
           if (driver.pages && !driver.pages.valid()) {
-            this.discardCache();
+            discard();
             continue;
           }
           progress?.({ stage: "writing-changes" });
@@ -601,7 +626,7 @@ export class PlannedReplicaEndpoint {
             }
           }
           if (committedToken === null) {
-            this.discardCache();
+            discard();
             if (prior?.driver.pages?.valid()) {
               const original = await ReplicaStore.open(
                 prior.driver,
@@ -691,13 +716,16 @@ export class PlannedReplicaEndpoint {
               },
               error
             );
-          if (this.#cache) this.discardCache();
-          else if (driver?.db.open) driver.close();
+          discard();
           if (stale) continue;
           throw error;
         } finally {
           try {
-            if (prior?.driver.db.open) prior.driver.close();
+            const original = prior?.driver;
+            if (original?.db.open) {
+              if (discarding) this.closeDiscarded(() => original.close());
+              else original.close();
+            }
             effects?.discard();
             stopNotices?.();
             if (driver?.db.open) driver.stopDelta();
@@ -971,6 +999,38 @@ export class PlannedReplicaEndpoint {
     this.#trace.changed("plan", "skip", { reason: "replay-unchanged" }, error);
     throw error;
   }
+  private async reconcileHistory(store: ReplicaStore) {
+    const { driver } = store;
+    if (!this.access.openReplayFields || !driver.pages) return store.reconcile();
+    // 只有完整重放需要临时文件。先退出同步读事务，再异步打开文件并重验分页水位。
+    const required = new Error("REPLICA_REPLAY_FIELDS_REQUIRED");
+    try {
+      return store.reconcileWithReplayFields(() => {
+        throw required;
+      });
+    } catch (error) {
+      if (error !== required) throw error;
+    }
+    const fields = await this.access.openReplayFields(driver);
+    try {
+      try {
+        this.access.check();
+        if (!driver.pages.valid()) throw new Error("REPLICA_PAGES_STALE");
+        store.reconcileWithReplayFields(() => row => fields.stage(row));
+      } finally {
+        // 即使业务校验转换了异常，也不能把临时文件故障记作永久历史拒绝。
+        fields.check();
+      }
+    } catch (error) {
+      try {
+        fields.close();
+      } catch {
+        // 清理失败不能覆盖原先的回放或水位错误。
+      }
+      throw error;
+    }
+    fields.close();
+  }
   reconcile(
     progress?: ReplicaProgressListener,
     replay?: { force: boolean; target: string }
@@ -1011,7 +1071,7 @@ export class PlannedReplicaEndpoint {
         progress?.({ stage: "applying" });
         const started = Date.now();
         try {
-          store.reconcile();
+          await this.reconcileHistory(store);
         } catch (error) {
           const failure = replicaDiagnosticError(error);
           if (historyReplayBlocked(failure)) {
@@ -1144,7 +1204,7 @@ export class PlannedReplicaEndpoint {
     const checked = await this.mutate(async store => {
       if (!this.#cache?.isolated && store.projectionsPending) {
         await store.preparePageFacts();
-        store.reconcile();
+        await this.reconcileHistory(store);
       }
       return {
         store,
@@ -1200,7 +1260,7 @@ export class PlannedReplicaEndpoint {
           return;
         await store.preparePageFacts();
         this.access.check();
-        store.reconcile();
+        await this.reconcileHistory(store);
       },
       { verifyOnly: true }
     );

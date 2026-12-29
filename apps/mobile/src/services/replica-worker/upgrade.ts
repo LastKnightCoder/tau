@@ -166,6 +166,14 @@ export async function upgradeMobileReplica(
     return;
   const storage = await openPlanningStorage(scope, transport, diagnostics);
   const runtime = storage.runtime;
+  const discardFile = (file?: Awaited<ReturnType<typeof storage.overlay>>) => {
+    try {
+      file?.close();
+    } catch (error) {
+      // 只丢弃本轮私有材料，清理失败不能改写升级结果或阻断其他句柄的释放。
+      diagnostics.emit("plan", "stop", { reason: "storage-cleanup", outcome: "error" }, error);
+    }
+  };
   const openPages = () =>
     openMobileReplicaFileSnapshot(
       scope,
@@ -303,7 +311,7 @@ export async function upgradeMobileReplica(
       });
     } finally {
       await capture.planner.close();
-      captureFile.close();
+      discardFile(captureFile);
       captureFile = undefined;
     }
     // 旧队尾是冻结时的编号。原件确认完成后，磁盘回放会从新快照复核实际队首。
@@ -677,15 +685,15 @@ export async function upgradeMobileReplica(
         throw new Error("REPLICA_UPGRADE_STALE", { cause: error });
       throw error;
     } finally {
-      scratch?.close();
+      discardFile(scratch);
       await captureCheckpoint?.close(completed);
       await checkpoint?.close(completed);
       await replayCheckpoint?.close(completed);
       if (driver.db.open) driver.close();
     }
   } finally {
-    captureFile?.close();
-    batchFile?.close();
+    discardFile(captureFile);
+    discardFile(batchFile);
     await spools.close();
     await runtime.closePlanningFiles();
   }

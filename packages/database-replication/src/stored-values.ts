@@ -13,6 +13,8 @@ import { Buffer, decodeUtf8, encodeUtf8, isReplicaBytes } from "./bytes";
 const keyPrefix = Buffer.from([0xa1, 1]);
 const referencePrefix = Buffer.from([0xb1, 2]);
 const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const textScratch = new Uint8Array(64 * 1024);
+const textViews = new Map<number, Uint8Array>();
 export const damagedReplicaStorage = () =>
   new Error("REPLICA_STORAGE_DAMAGED: 复制私有存储格式损坏，原材料保留");
 
@@ -107,7 +109,16 @@ export class StoredValueReader {
     return decoding.readUint8Array(this.decoder, length);
   }
   string(): string {
-    return text.decode(this.data());
+    const bytes = this.data();
+    if (bytes.length > textScratch.length) return text.decode(bytes);
+    // 旧 WebView 会持有传给解码器的视图及其整块原件，短字段按长度复用视图。
+    let view = textViews.get(bytes.length);
+    if (!view) {
+      view = textScratch.subarray(0, bytes.length);
+      textViews.set(bytes.length, view);
+    }
+    view.set(bytes);
+    return text.decode(view);
   }
   sql(): SqlValue {
     const value = this.readSql();
