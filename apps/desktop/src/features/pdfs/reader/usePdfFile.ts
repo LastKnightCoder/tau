@@ -17,7 +17,9 @@ export interface PdfFileSource {
   bytes: Uint8Array | null;
   resolvedPath: string | null;
   error: Error | null;
-  recovery?: { retry(): void; chooseFile(): void; mismatch: boolean };
+  recovery?:
+    | { kind: "syncPaused"; retry(): void }
+    | { kind: "original"; retry(): void; chooseFile(): void; mismatch: boolean };
 }
 
 class PdfMismatchError extends Error {}
@@ -99,6 +101,7 @@ export function usePdfFile(pdf: Pdf, fallbackPath?: string): PdfFileSource {
     recovery:
       pdf.originalUnavailable && error
         ? {
+            kind: "original",
             retry: () => {
               local.reset();
               void query.refetch();
@@ -106,6 +109,8 @@ export function usePdfFile(pdf: Pdf, fallbackPath?: string): PdfFileSource {
             chooseFile: () => local.mutate(),
             mismatch: error instanceof PdfMismatchError,
           }
-        : undefined,
+        : error instanceof Error && error.message.includes("REPLICA_REGISTRATION_PAUSED")
+          ? { kind: "syncPaused", retry: () => void query.refetch() }
+          : undefined,
   };
 }

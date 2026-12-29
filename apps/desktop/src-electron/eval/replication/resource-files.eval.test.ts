@@ -821,6 +821,14 @@ it("正式宿主通过实际 HTTP 自动同步清单与文件，重开从同一�
   );
   const output = await receiver.resolveResource("library", reference);
   if (!output) throw new Error("HTTP资源缺失");
+  // 暂停时打开尚未下载的 PDF 曾把已关闭会话的 AbortError 透传给阅读器。
+  await receiver.pause("library");
+  expect(await receiver.resolveResource("library", reference)).toBe(output);
+  await expect(receiver.resolveResource("library", previous)).rejects.toThrow(
+    /REPLICA_REGISTRATION_PAUSED/
+  );
+  expect(receiver.status("library").phase).toBe("stopped");
+  await receiver.start("library");
   const received = await receiver.resolveResource("library", previous);
   if (!received) throw new Error("增量同步遗漏了从未打开的覆盖同步原件");
   expect(readFileSync(received)).toEqual(readFileSync(incoming));

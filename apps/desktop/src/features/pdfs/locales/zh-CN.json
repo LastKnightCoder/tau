@@ -196,6 +196,8 @@
   "find.keyword": "关键词",
   "find.semantic": "按意思找",
   "reader.openFailed": "PDF 打开失败",
+  "reader.syncPausedHint": "这份 PDF 尚未完整下载。请在「设置 › 同步」中点「恢复同步」，然后重试。",
+  "reader.retry": "重试",
   "reader.localFailedHint": "文件可能已被移动或删除，可以在 PDF 列表里重新定位。",
   "reader.recoverHint": "无法从原链接恢复。请重试或选择本地 PDF，原记录和笔记已保留。",
   "reader.hashMismatch": "文件与原件不一致，请选择原来的 PDF。原记录和笔记已保留。",

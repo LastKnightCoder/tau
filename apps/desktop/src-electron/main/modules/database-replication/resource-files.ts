@@ -133,7 +133,8 @@ export class ReplicaResourceFiles {
     private readonly localChanged?: (blobId: string) => void,
     private readonly quotaBytes = 512 * 1024 * 1024,
     private readonly canIdlePrefetch: () => boolean = () => true,
-    policy?: ReplicaUploadPolicy
+    policy?: ReplicaUploadPolicy,
+    private readonly checkDownload?: Check
   ) {
     this.uploads = new ReplicaResourceUploads(policy);
     if (!isAbsolute(directory)) throw new Error("资源缓存目录必须是绝对路径");
@@ -669,13 +670,13 @@ export class ReplicaResourceFiles {
           verified = await measureResource("assemble", () => this.assembleChunks(manifest, check));
         else await this.forget(id, check);
       }
-      if (
-        !verified &&
-        (!foreground ||
-          !this.provider ||
-          !(await measureResource("transfer", () => this.transfer(reference, check, foreground))))
-      )
-        return;
+      if (!verified) {
+        if (!foreground || !this.provider) return;
+        this.checked(check);
+        this.checkDownload?.();
+        if (!(await measureResource("transfer", () => this.transfer(reference, check, foreground))))
+          return;
+      }
       this.checked(check);
       await measureResource("remember", () => this.remember(manifest, check));
       if (foreground) {

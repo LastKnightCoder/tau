@@ -204,6 +204,8 @@
   "reader.navigation": "PDF 導航",
   "reader.night": "夜間頁面（反色）",
   "reader.openFailed": "PDF 打開失敗",
+  "reader.syncPausedHint": "這份 PDF 尚未完整下載。請在「設定 › 同步」中點選「恢復同步」，然後重試。",
+  "reader.retry": "重試",
   "reader.recoverHint": "無法從原連結復原。請重試或選擇本機 PDF，原紀錄和筆記已保留。",
   "reader.hashMismatch": "檔案與原件不符，請選擇原來的 PDF。原紀錄和筆記已保留。",
   "reader.retryLink": "重試原連結",

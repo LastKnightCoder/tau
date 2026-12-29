@@ -891,7 +891,11 @@ export class DesktopReplicaHost {
               id => notifyProjection("resource_local_files", id),
               undefined,
               registration.canIdlePrefetch,
-              registration.uploadPolicy
+              registration.uploadPolicy,
+              () => {
+                if (!session.wanted && session.generation > 0 && !this.optimizing.has(key(name)))
+                  throw new Error("REPLICA_REGISTRATION_PAUSED: 本机附件不完整，请恢复同步后重试");
+              }
             )
           : undefined;
       retentionResources = resources;

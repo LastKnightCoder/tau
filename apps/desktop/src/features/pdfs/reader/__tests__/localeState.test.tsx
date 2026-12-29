@@ -163,6 +163,34 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+it("同步暂停时未下载的 PDF 可在恢复后原页重试，取到原件才打开阅读器", async () => {
+  boundary.resolve.mockRejectedValueOnce(
+    new Error(
+      "Error invoking remote method 'library-storage:resolve-resource': REPLICA_REGISTRATION_PAUSED"
+    )
+  );
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={client}>
+        <PdfReader pdf={pdf} />
+      </QueryClientProvider>
+    )
+  );
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  const retry = host.querySelector<HTMLButtonElement>('[role="alert"] button');
+  if (!retry) throw new Error("未提供恢复同步后的重试入口");
+  expect(boundary.open).not.toHaveBeenCalled();
+  await act(async () => {
+    retry.click();
+  });
+  await act(async () => {
+    await vi.waitFor(() => expect(boundary.open).toHaveBeenCalledTimes(1));
+  });
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
 it("换语不重读文件、重建注册或重启索引，保留外部阅读实例的页码", async () => {
   await act(async () =>
     root.render(

@@ -194,6 +194,8 @@
   "find.keyword": "Keywords",
   "find.semantic": "By meaning",
   "reader.openFailed": "Could not open PDF",
+  "reader.syncPausedHint": "This PDF hasn’t finished downloading. Select “Resume sync” in Settings › Sync, then try again.",
+  "reader.retry": "Retry",
   "reader.localFailedHint": "The file may have been moved or deleted. Locate it again from the PDF list.",
   "reader.recoverHint": "Could not restore the PDF from its link. Retry or choose a local PDF. Your record and notes are safe.",
   "reader.hashMismatch": "This file differs from the original. Choose the original PDF. Your record and notes are safe.",

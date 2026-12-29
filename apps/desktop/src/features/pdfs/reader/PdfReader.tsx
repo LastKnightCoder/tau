@@ -17,7 +17,7 @@ import { searchPlugin } from "@embedpdf/react/search";
 import { selectionPlugin } from "@embedpdf/react/selection";
 import { stagePlugin } from "@embedpdf/react/stage";
 import { Loading } from "@tau/ui";
-import { ErrorState } from "@/components/ErrorState";
+import { ErrorState, type ErrorAction } from "@/components/ErrorState";
 import { getDatabaseConnection, subscribeDatabaseConnections } from "@/services/command-context";
 import type { Pdf } from "@/types";
 import { pdfText, usePdfI18n } from "../i18n";
@@ -122,31 +122,32 @@ function ReaderOpenError({
   recovery?: PdfFileSource["recovery"];
 }) {
   usePdfI18n();
+  let description: string;
+  let actions: ErrorAction[] | undefined;
+  if (recovery?.kind === "syncPaused") {
+    description = pdfText("reader.syncPausedHint");
+    actions = [{ label: pdfText("reader.retry"), onClick: recovery.retry }];
+  } else if (recovery) {
+    description = pdfText(recovery.mismatch ? "reader.hashMismatch" : "reader.recoverHint");
+    actions = [
+      { label: pdfText("reader.retryLink"), onClick: recovery.retry },
+      {
+        label: pdfText("reader.choosePdf"),
+        onClick: recovery.chooseFile,
+        variant: "secondary",
+      },
+    ];
+  } else {
+    description = pdfText(pdf.isLocal ? "reader.localFailedHint" : "reader.remoteFailedHint");
+  }
   return (
     <div className="flex min-h-0 min-w-0 flex-1">
       <ErrorState
         size="page"
         error={error}
         title={pdfText("reader.openFailed")}
-        description={
-          recovery
-            ? pdfText(recovery.mismatch ? "reader.hashMismatch" : "reader.recoverHint")
-            : pdf.isLocal
-              ? pdfText("reader.localFailedHint")
-              : pdfText("reader.remoteFailedHint")
-        }
-        actions={
-          recovery
-            ? [
-                { label: pdfText("reader.retryLink"), onClick: recovery.retry },
-                {
-                  label: pdfText("reader.choosePdf"),
-                  onClick: recovery.chooseFile,
-                  variant: "secondary",
-                },
-              ]
-            : undefined
-        }
+        description={description}
+        actions={actions}
         className="flex-1"
       />
     </div>
