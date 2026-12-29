@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Editor, Node as SlateNode, Path, Element as SlateElement, Transforms } from "slate";
+import { type Editor, Node, type Path, Transforms } from "slate";
 import { ReactEditor } from "slate-react";
 import { useMemoizedFn } from "ahooks";
 import { getCommandElementPath } from "@tau/editor/api";
+import { headerSectionEnd } from "../../../operations";
 import type { HeaderElement } from "../../../types";
 
 interface UseHeaderCollapseParams {
@@ -56,75 +57,26 @@ const useHeaderCollapse = ({
     setCollapsed(!collapsed);
   });
 
-  // Determine if a node is a header
-  const isHeaderNode = useMemoizedFn((node: SlateNode): boolean => {
-    return SlateElement.isElement(node) && node.type === "header";
-  });
-
-  // Determine if a header node is at the same or higher level as current header
-  const isSameOrHigherLevelHeader = useMemoizedFn((node: SlateNode): boolean => {
-    if (!isHeaderNode(node)) return false;
-    return (node as HeaderElement).level <= level;
-  });
-
-  const getHeaderSectionNodes = useMemoizedFn(() => {
-    try {
-      const nodes: { node: SlateNode; path: Path }[] = [];
-      const currentPath = getCurrentPath();
-      if (!currentPath) {
-        return nodes;
-      }
-
-      const parentPath = currentPath.length > 1 ? Path.parent(currentPath) : null;
-      const parent = parentPath
-        ? (Editor.node(editor, parentPath)[0] as SlateElement | Editor)
-        : editor;
-      const currentIndex = currentPath[currentPath.length - 1];
-      // @ts-ignore
-      const afterNodes = parent.children.slice(currentIndex + 1);
-
-      for (let i = 0; i < afterNodes.length; i++) {
-        const node = afterNodes[i];
-        if (isSameOrHigherLevelHeader(node)) {
-          break;
-        }
-        nodes.push({
-          node,
-          path: [...(parentPath ?? []), currentIndex + i + 1],
-        });
-      }
-
-      return nodes;
-    } catch (e) {
-      console.error("Header node processing failed:", e);
-      return [];
-    }
-  });
-
   const getDomNodesToToggle = useMemoizedFn(() => {
     const domNodes: HTMLElement[] = [];
+    const path = getCurrentPath();
+    if (!path) return { domNodes };
 
-    const currentPath = getCurrentPath();
-    if (!currentPath) {
-      return { domNodes };
-    }
-
-    getHeaderSectionNodes().forEach(({ node, path }) => {
-      try {
-        // Make sure we don't operate on the header itself
-        if (Path.equals(path, currentPath)) {
-          return;
+    try {
+      const { children } = Node.parent(editor, path);
+      const index = path[path.length - 1];
+      const end = headerSectionEnd(children, index, level);
+      for (let i = index + 1; i < end; i++) {
+        try {
+          const domNode = ReactEditor.toDOMNode(editor, children[i]);
+          if (domNode instanceof HTMLElement) domNodes.push(domNode);
+        } catch {
+          // 节点可能还没有挂载。
         }
-
-        const domNode = ReactEditor.toDOMNode(editor, node);
-
-        if (domNode && domNode instanceof HTMLElement) {
-          domNodes.push(domNode);
-        }
-      } catch (e) {
-        // Node might not be rendered yet
       }
-    });
+    } catch (e) {
+      console.error("Header node processing failed:", e);
+    }
 
     return { domNodes };
   });

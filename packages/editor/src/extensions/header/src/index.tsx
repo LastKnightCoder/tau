@@ -9,7 +9,7 @@ import type { HeaderElement } from "./types";
 
 import Header from "./components/Header";
 import { LEVEL_FONT_SIZE } from "./components/Header/components";
-import { headerBehaviors, headerForParagraph } from "./behaviors";
+import { headerBehaviors, headerForParagraph, withCollapsedHeaderSoftBreak } from "./behaviors";
 import { headerCommands, headerHotkeys } from "./commands";
 import blockPanelItems from "./blockPanelItems";
 import { conversionCommands, conversionMenuFor } from "./conversion";
@@ -43,6 +43,7 @@ export const createHeaderExtension = (options: HeaderExtensionOptions = {}) => {
 
   return defineExtension({
     id: "tau.header",
+    plugins: options.disableCollapse ? [] : [withCollapsedHeaderSoftBreak],
     elements: [
       defineElement<HeaderElement>({
         type: "header",

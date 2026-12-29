@@ -1,11 +1,43 @@
-import { Editor, Element as SlateElement, NodeEntry, Range, Transforms } from "slate";
+import { Editor, Element as SlateElement, Node, NodeEntry, Path, Range, Transforms } from "slate";
 
-import type { ElementBehaviors } from "@tau/editor/api";
-import type { HeaderElement } from "./types";
+import {
+  canEditElement,
+  focusPreviousBlock,
+  getParagraphShortcutEntry,
+  hasBlockNavigation,
+  isNodeEmpty,
+  type ElementBehaviors,
+  type ParagraphElement,
+} from "@tau/editor/api";
 import type { FormattedText } from "@tau/markdown/model";
-import type { ParagraphElement } from "@tau/editor/api";
-import { getParagraphShortcutEntry } from "@tau/editor/api";
-import { focusPreviousBlock, hasBlockNavigation, isNodeEmpty } from "@tau/editor/api";
+import { headerSectionEnd } from "./operations";
+import type { HeaderElement } from "./types";
+
+/** Shift+Enter 默认拆出同级标题，直接拆分会让隐藏的正文归到新标题下。 */
+export function withCollapsedHeaderSoftBreak(editor: Editor): Editor {
+  const { insertSoftBreak } = editor;
+  editor.insertSoftBreak = () => {
+    const { selection } = editor;
+    if (!selection || Range.isExpanded(selection)) return insertSoftBreak();
+    const entry = Editor.above<HeaderElement>(editor, {
+      match: node => SlateElement.isElement(node) && node.type === "header",
+    });
+    if (!entry) return insertSoftBreak();
+    const [header, path] = entry;
+    if (!header.collapsed || !Editor.isEnd(editor, selection.anchor, path))
+      return insertSoftBreak();
+    if (!canEditElement(editor, header)) return;
+
+    const { children } = Node.parent(editor, path);
+    const end = headerSectionEnd(children, path[path.length - 1], header.level);
+    Transforms.insertNodes(
+      editor,
+      { type: "header", level: header.level, children: [{ type: "formatted", text: "" }] },
+      { at: [...Path.parent(path), end], select: true }
+    );
+  };
+  return editor;
+}
 
 /** 标题内的回车：开头在上方插空段落；收起态展开；其余拆行且拆出的后半变普通段落 */
 const insertBreak: ElementBehaviors<HeaderElement>["insertBreak"] = (editor, [node, path]) => {

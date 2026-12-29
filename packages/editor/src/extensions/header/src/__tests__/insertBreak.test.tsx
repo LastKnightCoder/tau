@@ -41,8 +41,9 @@ const mount = async (initValue: Descendant[]) => {
       </DndProvider>
     );
   });
+  if (!ref.current) throw new Error("编辑器未挂载");
   return {
-    editor: ref.current!.getEditor(),
+    editor: ref.current.getEditor(),
     done: async () => {
       await act(async () => root.unmount());
       container.remove();
@@ -109,5 +110,26 @@ describe("header insertBreak 行为", () => {
       focus: { path: [1, 0], offset: 0 },
     });
     await done();
+  });
+
+  // 折叠后直接拆标题会让隐藏的正文归到新标题下。
+  it("收起的标题末尾按 Shift+Enter 时，新标题应排在整节之后、下一节之前", async () => {
+    const section = [
+      createHeader("01-1", { collapsed: true }),
+      createParagraph("原正文"),
+      { ...createHeader("子标题"), level: 3 as const },
+      createParagraph("子节正文"),
+    ];
+    const next = createHeader("01-3");
+    const { editor, done } = await mount([...section, next]);
+    try {
+      await act(async () => Transforms.select(editor, SlateEditor.end(editor, [0])));
+      await act(async () => editor.insertSoftBreak());
+      await act(async () => editor.insertText("01-2"));
+
+      expect(editor.children).toEqual([...section, createHeader("01-2"), next]);
+    } finally {
+      await done();
+    }
   });
 });

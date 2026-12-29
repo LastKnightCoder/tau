@@ -1,4 +1,4 @@
-import { type Editor } from "slate";
+import { Element, type Descendant, type Editor } from "slate";
 import { ReactEditor } from "slate-react";
 import { setOrInsertNode } from "@tau/editor/api";
 import type { HeaderElement } from "./types";
@@ -15,6 +15,21 @@ export const insertHeader = (editor: Editor, level: HeaderElement["level"]) => {
     { select: true }
   );
 };
+
+/** 标题的范围截止于同一容器内下一个同级或更高级的标题，不包含该标题。 */
+export function headerSectionEnd(
+  siblings: readonly Descendant[],
+  index: number,
+  level: HeaderElement["level"]
+): number {
+  let end = index + 1;
+  while (end < siblings.length) {
+    const node = siblings[end];
+    if (Element.isElement(node) && node.type === "header" && node.level <= level) break;
+    end++;
+  }
+  return end;
+}
 
 const headerIndexes = new WeakMap<
   Editor,
