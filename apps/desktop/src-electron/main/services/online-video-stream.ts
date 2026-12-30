@@ -409,7 +409,7 @@ export class OnlineVideoStreamService {
         if (!controller.signal.aborted) {
           log.warn("[online-video-stream] 刷新播放源失败", {
             providerId: session.providerId,
-            error: error instanceof VideoStreamRequestError ? error.code : "upstream",
+            error: error instanceof VideoStreamRequestError ? error.diagnostic : "upstream",
           });
         }
         return false;
@@ -573,7 +573,7 @@ export class OnlineVideoStreamService {
       if (!controller.signal.aborted) {
         log.warn("[online-video-stream] 拉取 HLS 清单失败", {
           providerId: session.providerId,
-          error: error instanceof VideoStreamRequestError ? error.code : "upstream",
+          error: error instanceof VideoStreamRequestError ? error.diagnostic : "upstream",
         });
       }
       if (!res.writableEnded && !res.destroyed) {
@@ -658,7 +658,7 @@ export class OnlineVideoStreamService {
       if (!controller.signal.aborted) {
         log.warn("[online-video-stream] 代理媒体流失败", {
           providerId: session.providerId,
-          error: error instanceof VideoStreamRequestError ? error.code : "upstream",
+          error: error instanceof VideoStreamRequestError ? error.diagnostic : "upstream",
         });
       }
       if (!res.writableEnded && !res.destroyed) {

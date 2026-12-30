@@ -11,10 +11,40 @@ import { createBrotliDecompress, createUnzip } from "node:zlib";
 
 export const PROACTIVE_REFRESH_MARGIN_MS = 15_000;
 
+const NETWORK_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "EADDRNOTAVAIL",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "CERT_HAS_EXPIRED",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+]);
+
+// 多地址连接的错误原文可能包含地址和凭据，只保留可识别的类别。
+function networkDiagnostic(error: unknown) {
+  const codes = new Set<string>();
+  for (const cause of error instanceof AggregateError ? error.errors : [error]) {
+    if (!(cause instanceof Error) || !("code" in cause) || typeof cause.code !== "string") continue;
+    if (NETWORK_CODES.has(cause.code)) codes.add(cause.code);
+    else if (/^ERR_(TLS|SSL)_/.test(cause.code)) codes.add("TLS");
+  }
+  return codes.size ? `network:${[...codes].join(",")}` : "network";
+}
+
 export class VideoStreamRequestError extends Error {
-  constructor(readonly code: "destination" | "network" | "timeout" | "redirect" | "playlist") {
+  readonly diagnostic: string;
+
+  constructor(
+    readonly code: "destination" | "network" | "timeout" | "redirect" | "playlist",
+    failure?: unknown
+  ) {
     super("无法读取视频来源，请检查地址、网络或访问权限后重试");
     this.name = "VideoStreamRequestError";
+    this.diagnostic = code === "network" ? networkDiagnostic(failure) : code;
   }
 }
 
@@ -145,7 +175,12 @@ async function tunnelSource(address: string, port: number): Promise<string> {
 export const requestVideoStream: VideoStreamFetch = async (value, options) => {
   const url = videoStreamUrl(value);
   options.signal.throwIfAborted();
-  const addresses = await lookup(url.hostname.replace(/^\[|\]$/g, ""), { all: true });
+  const addresses = await lookup(url.hostname.replace(/^\[|\]$/g, ""), { all: true }).catch(
+    error => {
+      options.signal.throwIfAborted();
+      throw new VideoStreamRequestError("network", error);
+    }
+  );
   options.signal.throwIfAborted();
   if (!addresses.length) throw new VideoStreamRequestError("destination");
   let address = addresses[0];
@@ -165,9 +200,9 @@ export const requestVideoStream: VideoStreamFetch = async (value, options) => {
     if (localAddress && !["127.0.0.1", "[::1]", "localhost"].includes(proxy.hostname))
       throw new VideoStreamRequestError("destination");
     const tunnel = createMediaTunnel(proxy);
-    const socket = await tunnel(address.address, options.signal).catch(() => {
+    const socket = await tunnel(address.address, options.signal).catch(error => {
       options.signal.throwIfAborted();
-      throw new VideoStreamRequestError("network");
+      throw new VideoStreamRequestError("network", error);
     });
     if (options.signal.aborted) {
       socket.destroy();
@@ -177,6 +212,8 @@ export const requestVideoStream: VideoStreamFetch = async (value, options) => {
     createConnection = () =>
       connectTls({ socket, host, servername: isIP(host) ? undefined : host });
   }
+  // 直连交给 Node 在已校验的地址间切换；代理和虚拟网卡只使用已绑定的目标。
+  const targets = localAddress || createConnection ? [address] : addresses;
   return new Promise((resolve, reject) => {
     const outgoing = (url.protocol === "https:" ? httpsRequest : httpRequest)(
       url,
@@ -185,9 +222,12 @@ export const requestVideoStream: VideoStreamFetch = async (value, options) => {
         headers: options.headers,
         signal: options.signal,
         ...(createConnection ? { createConnection } : { agent: false as const }),
-        family: address.family,
+        ...(targets.length > 1 ? { autoSelectFamily: true } : { family: address.family }),
         localAddress,
-        lookup: (_hostname, _options, callback) => callback(null, address.address, address.family),
+        lookup: (_hostname, opts, callback) => {
+          if (opts.all) callback(null, targets);
+          else callback(null, address.address, address.family);
+        },
       },
       incoming => {
         const status = incoming.statusCode ?? 502;
@@ -228,7 +268,7 @@ export const requestVideoStream: VideoStreamFetch = async (value, options) => {
           ? options.signal.reason
           : error instanceof VideoStreamRequestError
             ? error
-            : new VideoStreamRequestError("network")
+            : new VideoStreamRequestError("network", error)
       )
     );
     outgoing.end();

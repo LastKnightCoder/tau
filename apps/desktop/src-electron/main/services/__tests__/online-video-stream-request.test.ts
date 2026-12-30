@@ -1,11 +1,14 @@
 // @vitest-environment node
 import { EventEmitter } from "node:events";
+import type { RequestOptions } from "node:http";
+import type { AddressInfo } from "node:net";
 import { PassThrough } from "node:stream";
 import { gzipSync } from "node:zlib";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   requestVideoStream,
   fetchMediaStream,
+  VideoStreamRequestError,
   type VideoStreamFetch,
 } from "../online-video-stream-request";
 
@@ -81,6 +84,72 @@ it("连接固定到校验过的地址，下一次 DNS 变为私网时拒绝再�
     code: "destination",
   });
   expect(wire.request).toHaveBeenCalledTimes(1);
+});
+
+// Windows 上首个 CDN 地址连不上时，播放器和转录都会在首帧前失败。
+it("首个地址不可达时通过同批解析的备用地址取回媒体，保留域名和 Range", async () => {
+  const http = await vi.importActual<typeof import("node:http")>("node:http");
+  const server = http.createServer((req, res) => {
+    res.writeHead(206);
+    res.end(`${req.headers.host} ${req.headers.range}`);
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const { port } = server.address() as AddressInfo;
+    wire.lookup.mockResolvedValueOnce([
+      { address: "2606:4700:4700::1111", family: 6 },
+      { address: "93.184.216.34", family: 4 },
+    ]);
+    // 仅在传输边界将两个已校验的地址映射到本机，IPv6 端口没有监听。
+    wire.request.mockImplementationOnce((url, init: RequestOptions, receive) =>
+      http.request(
+        url,
+        {
+          ...init,
+          lookup(host, opts, done) {
+            if (!init.lookup) throw new Error("missing pinned lookup");
+            init.lookup(host, opts, (error, addresses, family) => {
+              const local = (ip: string) => (ip === "93.184.216.34" ? "127.0.0.1" : "::1");
+              if (typeof addresses === "string") return done(error, local(addresses), family);
+              done(
+                error,
+                addresses.map(item => ({ ...item, address: local(item.address) }))
+              );
+            });
+          },
+        },
+        receive
+      )
+    );
+    const response = await fetchMediaStream(
+      { url: `http://cdn.test:${port}/video` },
+      { range: "bytes=4-7", signal: new AbortController().signal }
+    );
+    expect(await new Response(response.body).text()).toBe(`cdn.test:${port} bytes=4-7`);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+it("所有地址连接失败后只保留已知的网络错误类别", async () => {
+  wire.request.mockImplementationOnce(() => {
+    const errors = ["ENETUNREACH", "ETIMEDOUT", "secret"].map(code =>
+      Object.assign(new Error("secret"), { code })
+    );
+    const outgoing = Object.assign(new EventEmitter(), {
+      setTimeout: vi.fn(),
+      end: () => outgoing.emit("error", new AggregateError(errors, "secret")),
+    });
+    return outgoing;
+  });
+  const failure = await requestVideoStream("https://cdn.test/v.mp4", options()).catch(
+    (error: unknown) => error
+  );
+  if (!(failure instanceof VideoStreamRequestError)) throw new Error("未返回媒体请求错误");
+  expect(failure.code).toBe("network");
+  expect(failure.diagnostic).toContain("ENETUNREACH");
+  expect(failure.diagnostic).toContain("ETIMEDOUT");
+  expect(JSON.stringify(failure)).not.toContain("secret");
 });
 
 it("媒体范围请求沿用上游代理，代理拒绝时不直连，目标始终是已校验的公网 IP", async () => {

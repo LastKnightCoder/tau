@@ -53,7 +53,7 @@ export function isAudioTrack(source: VideoPlaybackSource): source is AudioTrack 
 }
 
 export function downloadFailureReason(error: unknown) {
-  if (error instanceof VideoStreamRequestError) return error.code;
+  if (error instanceof VideoStreamRequestError) return error.diagnostic;
   if (error instanceof VideoCacheFailure)
     return error.params.status === 200 ? "invalid-data" : "http";
   if (error instanceof Error && "code" in error) {
