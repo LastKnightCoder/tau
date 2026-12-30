@@ -242,6 +242,7 @@ pub(super) fn recent(db: &Connection) -> Vec<Value> {
 }
 
 pub(super) struct CaptureDiagnostic {
+    caller: &'static std::panic::Location<'static>,
     started: Instant,
     capture: Option<Instant>,
     commit: Option<Instant>,
@@ -254,8 +255,10 @@ pub(super) struct CaptureDiagnostic {
     sqlite_code: Option<i32>,
 }
 impl CaptureDiagnostic {
+    #[track_caller]
     pub(super) fn new(configuration: CaptureConfiguration) -> Self {
         Self {
+            caller: std::panic::Location::caller(),
             configuration,
             started: Instant::now(),
             capture: None,
@@ -316,6 +319,27 @@ impl Drop for CaptureDiagnostic {
                 },
                 &[],
             );
+            if !self.complete {
+                // 提交前提前返回也会触发回滚，只记录事务入口，不记录 SQL、路径或业务错误原文。
+                let module = self
+                    .caller
+                    .file()
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .and_then(|name| name.strip_suffix(".rs"))
+                    .filter(|name| {
+                        name.len() <= 64
+                            && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    });
+                value["sourceModule"] = json!(module);
+                value["sourceLine"] = json!(self.caller.line());
+                value["rollbackStage"] = json!(match (self.commit, self.capture, self.finished) {
+                    (Some(_), _, _) => "commit",
+                    (_, Some(_), _) => "capture",
+                    (_, _, Some(_)) => "rollback",
+                    _ => "before-capture",
+                });
+            }
             if let Some(code) = self.sqlite_code {
                 value["sqliteCode"] = json!(code);
             }

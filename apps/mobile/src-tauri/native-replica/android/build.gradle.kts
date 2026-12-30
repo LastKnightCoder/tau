@@ -22,6 +22,7 @@ dependencies {
     implementation("androidx.work:work-runtime:2.9.1")
     implementation("androidx.lifecycle:lifecycle-runtime:2.5.1")
     implementation("com.fasterxml.jackson.core:jackson-databind:2.15.3")
+    implementation("com.google.protobuf:protobuf-javalite:3.25.8")
     implementation(project(":tauri-android"))
     testImplementation("androidx.work:work-testing:2.9.1")
     testImplementation("junit:junit:4.13.2")

@@ -1,4 +1,7 @@
-import type { ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
+import {
+  replicaDiagnosticError,
+  type ReplicaDiagnostics,
+} from "@tau/database-replication/diagnostics";
 import type { ReplicaCollectionTarget } from "@tau/database-replication/main/registration";
 import type { ReplicaSyncConfiguration } from "@tau/database-replication/schedule";
 import type { ReplicationStatus } from "@tau/database-replication/transport";
@@ -317,6 +320,31 @@ export function startMobileReplicaBackground(
     status: { phase: "stopped" },
   };
   let context: ContentWriteContext | undefined;
+  const started = performance.now();
+  const report = (
+    stage:
+      | "upgrading"
+      | "upgraded"
+      | "waiting-provider"
+      | "restoring"
+      | "no-host"
+      | "bound"
+      | "failed",
+    error?: unknown
+  ) => {
+    console.info(
+      "[replica:background]",
+      JSON.stringify({
+        stage,
+        foreground: isMobileForeground(),
+        elapsedMs: Math.round(performance.now() - started),
+        errorCode:
+          stage === "failed"
+            ? replicaDiagnosticError(typeof error === "string" ? new Error(error) : error)
+            : undefined,
+      })
+    );
+  };
   const lease = background.open({
     async subscribe(check) {
       context = await captureContentWriteContext(database);
@@ -336,18 +364,24 @@ export function startMobileReplicaBackground(
       };
       const { resumeMobileReplicaUpgrade } = await import("./replica-upgrade");
       active();
-      await resumeMobileReplicaUpgrade(current, active, signal, () =>
-        setStartup(currentOwner, "upgrading")
-      );
+      await resumeMobileReplicaUpgrade(current, active, signal, () => {
+        report("upgrading");
+        setStartup(currentOwner, "upgrading");
+      });
       active();
-      if (currentOwner.startup === "upgrading") setStartup(currentOwner, "preparing");
+      if (currentOwner.startup === "upgrading") {
+        report("upgraded");
+        setStartup(currentOwner, "preparing");
+      }
       if (!registry) {
+        report("waiting-provider");
         // 插件启动期间预载同步代码，登记与网络仍等待当前资料库的提供方就绪。
         void loadReplicaModules().catch(() =>
           console.warn("[replica] 同步模块预载未完成，就绪时重试")
         );
         return;
       }
+      report("restoring");
       const [
         { restoreMobileReplicaRegistration },
         { mobileReplicaRegistrations },
@@ -364,7 +398,10 @@ export function startMobileReplicaBackground(
         provider: (registration, signal, checkSession, workId) =>
           openMobileReplicaProvider(registry, registration, signal, checkSession, { workId }),
       });
-      if (!host) return;
+      if (!host) {
+        report("no-host");
+        return;
+      }
       try {
         active();
       } catch (error) {
@@ -426,6 +463,7 @@ export function startMobileReplicaBackground(
         throw error;
       }
       const stop = bindMobileReplicaLifecycle(host);
+      report("bound");
       return async () => {
         clearWake();
         stopCaptured?.();
@@ -459,9 +497,7 @@ export function startMobileReplicaBackground(
           phase: "error",
           error: error instanceof Error ? error.message : String(error),
         };
-        console.warn("[replica] 同步后台暂未恢复，原资料与队列保留", {
-          errorName: error instanceof Error ? error.name : "Error",
-        });
+        report("failed", error);
       }
     })
     .finally(() => setStartup(currentOwner));

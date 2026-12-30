@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { replicaRollupObjectRoot } from "@tau/database-replication/rollup-transfer";
 import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
+import { ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
 import { contentStateReplicationPolicy } from "@tau/db-schema/schema/main/11_content_contracts.replication.ts";
 import REPLICA_VERSION from "@tau/db-schema/schema/replication-version.json";
 import { invoke } from "@tauri-apps/api/core";
@@ -738,6 +739,41 @@ it("升级失败后清空启动进度，重试不沿用上轮计数或迟到的�
     expect(startupUpgrade.getState().current).toBeNull();
   }
   upgrade.mockRestore();
+});
+
+it("升级安装成功后历史捕获回滚只作线索，当前轮次失败独立归因", () => {
+  // 真机反馈曾把升级前的本机回滚标为安装失败。
+  const trace = new ReplicaDiagnostics({ source: "library", epoch: "epoch", actor: "phone" });
+  const header = () =>
+    JSON.parse(
+      replicaFeedbackMessage(
+        "feedback",
+        {
+          ...trace.snapshot(),
+          state: { registered: true, queues: {}, watermarks: [], watermarksTruncated: false },
+        },
+        1200
+      ).split("\n")[1]
+    );
+  trace.emit("capture", "rollback", {}, new Error("REPLICA_TRANSACTION_ABORTED: private"));
+  trace.emit("commit", "installed");
+  expect(header().errorCode).toBeUndefined();
+  expect(header().lastError).toMatchObject({
+    phase: "capture",
+    action: "rollback",
+    errorCode: "REPLICA_TRANSACTION_ABORTED",
+  });
+  trace.changed(
+    "plan",
+    "unconfirmed",
+    { trigger: "retry", step: "reconcile" },
+    new Error("REPLICA_UPGRADE_INVALID: private")
+  );
+  trace.emit("capture", "rollback", {}, new Error("REPLICA_TRANSACTION_ABORTED"));
+  expect(header()).toMatchObject({ errorCode: "REPLICA_UPGRADE_INVALID", step: "reconcile" });
+  trace.changed("lifecycle", "state", { outcome: "idle" });
+  expect(header().errorCode).toBeUndefined();
+  expect(JSON.stringify(header())).not.toContain("private");
 });
 
 it("后台升级诊断只属于当前库和代次，同库重试后忽略旧轮的进度与结束通知", async () => {

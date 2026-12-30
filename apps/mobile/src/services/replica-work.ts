@@ -33,10 +33,14 @@ export function recordReplicaStage(stage: ExitStage, round = "local", sample?: U
   const key = round + "/" + stage;
   if (!sample && previousStage === key) return;
   previousStage = key;
+  const foreground = isMobileForeground();
   void invoke<number | null>("plugin:replica-work|diagnose", { stage, round, sample })
     .then(pss => {
       if (sample)
-        console.info("[replica:upgrade]", JSON.stringify({ ...sample, samplePssKiB: pss }));
+        console.info(
+          "[replica:upgrade]",
+          JSON.stringify({ ...sample, foreground, samplePssKiB: pss })
+        );
     })
     .catch(() => {
       if (previousStage === key) previousStage = undefined;

@@ -305,6 +305,44 @@ fn collect_text(dir: &Path, current: &Path) -> String {
     text
 }
 
+fn sanitize_native_crash(value: &mut serde_json::Value) -> bool {
+    let Some(crash) = value.as_object_mut() else {
+        return false;
+    };
+    let parsed = match crash.get("state").and_then(|state| state.as_str()) {
+        Some("parsed") => true,
+        Some("unavailable" | "unreadable") => false,
+        _ => return false,
+    };
+    crash.retain(|key, value| match key.as_str() {
+        "state" => true,
+        "mainThread" => parsed && value.is_boolean(),
+        "signal" | "code" => parsed && value.as_i64().is_some_and(|v| i32::try_from(v).is_ok()),
+        "frames" if parsed => {
+            let Some(frames) = value.as_array_mut() else {
+                return false;
+            };
+            frames.truncate(12);
+            for frame in frames {
+                let module = match frame.get("module").and_then(|v| v.as_str()) {
+                    Some(name @ ("tau" | "webview" | "sqlite" | "pdfium" | "libc" | "art")) => name,
+                    _ => "other",
+                };
+                let mut safe = serde_json::json!({"module":module});
+                if let Some(pc) = frame.get("relPc").and_then(|v| v.as_u64()) {
+                    if module != "other" && u32::try_from(pc).is_ok() {
+                        safe["relPc"] = pc.into();
+                    }
+                }
+                *frame = safe;
+            }
+            true
+        }
+        _ => false,
+    });
+    true
+}
+
 fn previous_exit(dir: &Path) -> Option<serde_json::Value> {
     let raw = read_tail(&dir.join("replica-exit.json"), 2048)?;
     let mut data = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
@@ -319,7 +357,9 @@ fn previous_exit(dir: &Path) -> Option<serde_json::Value> {
                 | "upgrade-installing"
         )
     );
+    let native_crash = fields.get("reason").and_then(|reason| reason.as_i64()) == Some(5);
     fields.retain(|key, value| match key.as_str() {
+        "crash" => native_crash && sanitize_native_crash(value),
         "elapsedMs" | "completed" | "total" | "samplePssKiB" => upgrading && value.is_u64(),
         "task" => {
             upgrading
@@ -559,6 +599,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(previous_exit(&dir), Some(serde_json::json!({"reason": 5})));
+        fs::write(
+            dir.join("replica-exit.json"),
+            r#"{"reason":5,"crash":{"state":"parsed","signal":5,"message":"private","frames":[{"module":"tau","relPc":123,"path":"private"},{"module":"private","relPc":456},{"module":"webview","relPc":-1}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            previous_exit(&dir).unwrap()["crash"],
+            serde_json::json!({"state":"parsed","signal":5,"frames":[{"module":"tau","relPc":123},{"module":"other"},{"module":"webview"}]})
+        );
         // 尾部截断丢掉首行残片
         assert_eq!(
             read_tail(&dir.join("session-2026-01-01_00-00-00-aaaa.log"), 12),

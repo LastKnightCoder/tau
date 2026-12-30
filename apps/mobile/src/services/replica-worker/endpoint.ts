@@ -215,10 +215,17 @@ async function createWorkerClient(
   // Worker 同步执行 SQL 或文件访问时，主线程仍能报告当前请求及等待时间。
   const observe = (
     task: { method: keyof WorkerReplicaCalls; started: number },
-    waiting: boolean
+    waiting: boolean,
+    error?: string
   ) => {
     const { method, started } = task;
+    const local =
+      method === "prepareCaptured" ||
+      method === "prepareLocal" ||
+      method === "settleLocal" ||
+      method === "verifyLocal";
     if (
+      !local &&
       method !== "open" &&
       method !== "upgrade" &&
       method !== "bootstrap" &&
@@ -227,12 +234,18 @@ async function createWorkerClient(
     )
       return;
     const durationMs = performance.now() - started;
-    if (waiting && durationMs < 15000) return;
-    diagnostics.changed("plan", "summary", {
-      reason: waiting ? "storage-wait" : "storage-task",
-      storageStage: method,
-      durationMs,
-    });
+    if (!error && durationMs < 15000 && (waiting || local)) return;
+    diagnostics.changed(
+      "plan",
+      "summary",
+      {
+        reason: waiting ? "storage-wait" : "storage-task",
+        storageStage: method,
+        batches: converted || undefined,
+        durationMs,
+      },
+      error
+    );
   };
   let watch: ReturnType<typeof setInterval> | undefined;
   const stopWatch = () => {
@@ -298,6 +311,16 @@ async function createWorkerClient(
   };
   worker.onerror = event => {
     event.preventDefault();
+    diagnostics.emit(
+      "plan",
+      "summary",
+      {
+        workerLine: event.lineno,
+        workerColumn: event.colno,
+        role: "candidate",
+      },
+      new Error("REPLICA_WORKER_FAILED")
+    );
     recordReplicaStage("worker-error", diagnostics.context().syncRound);
     terminate(new Error("REPLICA_WORKER_FAILED: 规划线程中断，耐久输入保留"));
   };
@@ -369,7 +392,7 @@ async function createWorkerClient(
       }
       pending.delete(data.id);
       if (!pending.size) stopWatch();
-      observe(task, false);
+      observe(task, false, data.ok ? undefined : data.error);
       try {
         active();
         if (data.ok) task.resolve(data.value);
@@ -1025,8 +1048,13 @@ async function createWorkerClient(
             const remaining: unknown = Reflect.get(value, "pendingBatches");
             const known =
               typeof remaining === "number" && Number.isSafeInteger(remaining) && remaining > 0;
-            if (known)
-              diagnostics.changed("capture", "summary", { pending: remaining, role: "source" });
+            if (known || remaining === null)
+              diagnostics.changed("capture", "summary", {
+                step: "capture-queue",
+                pending: known ? remaining : undefined,
+                reason: known ? undefined : "capture-count-limited",
+                role: "source",
+              });
             const task = pending.values().next().value;
             const report =
               task?.method === "open" || task?.method === "upgrade" ? onProgress : task?.progress;

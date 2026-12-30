@@ -30,7 +30,16 @@ export function replicaFeedbackMessage(
       sampledAt: state.sampledAt,
       omitted: state.omitted,
       sequence: state.sequence,
-      errorCode: failure?.errorCode ?? latest?.errorCode,
+      errorCode: failure?.errorCode,
+      lastError:
+        !failure && latest
+          ? {
+              phase: latest.phase,
+              action: latest.action,
+              errorCode: latest.errorCode,
+              time: latest.time,
+            }
+          : undefined,
       step: failure?.step,
       reason: failure?.reason,
       fetchStage: failure?.fetchStage,

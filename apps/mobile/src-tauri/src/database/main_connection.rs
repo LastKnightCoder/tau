@@ -25,15 +25,18 @@ impl MainConnection {
     pub(crate) fn new(connection: Connection) -> Self {
         Self(connection)
     }
+    #[track_caller]
     pub(crate) fn transaction(&mut self) -> rusqlite::Result<CapturedTransaction<'_>> {
         capture::transaction(&self.0)
     }
+    #[track_caller]
     pub(crate) fn transaction_with_behavior(
         &mut self,
         behavior: TransactionBehavior,
     ) -> rusqlite::Result<CapturedTransaction<'_>> {
         capture::transaction_with_behavior(&self.0, behavior)
     }
+    #[track_caller]
     pub(crate) fn execute<P: Params>(&self, sql: &str, params: P) -> rusqlite::Result<usize> {
         if !self.0.is_autocommit() {
             return self.0.execute(sql, params);

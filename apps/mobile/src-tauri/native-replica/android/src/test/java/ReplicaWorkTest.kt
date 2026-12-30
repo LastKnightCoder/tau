@@ -12,6 +12,8 @@ import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import app.tauri.plugin.Invoke
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.google.protobuf.CodedOutputStream
+import java.io.ByteArrayOutputStream
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -28,6 +30,46 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ReplicaWorkTest {
+  @Test
+  fun `原生崩溃只保留匹配线程的模块分类和相对偏移，拒绝错配和截断记录`() {
+    fun proto(write: CodedOutputStream.() -> Unit): ByteArray {
+      val bytes = ByteArrayOutputStream()
+      CodedOutputStream.newInstance(bytes).apply { write(); flush() }
+      return bytes.toByteArray()
+    }
+    fun thread(id: Int, path: String) = proto {
+      writeUInt32(1, id)
+      writeByteArray(2, proto {
+        writeString(2, "private-thread")
+        writeByteArray(4, proto {
+          writeUInt64(1, 123)
+          writeUInt64(2, 987654)
+          writeString(4, "private-function")
+          writeString(6, path)
+        })
+      })
+    }
+    val trace = proto {
+      writeUInt32(5, 7)
+      writeByteArray(16, thread(7, "/private/libc.so"))
+      writeUInt32(6, 8)
+      writeByteArray(10, proto { writeInt32(1, 5); writeInt32(3, -6) })
+      writeString(14, "private-abort")
+      writeByteArray(16, thread(8, "/private/libmobile_lib.so"))
+    }
+    val result = nativeCrashSummary(trace.inputStream(), 7)
+    assertFalse(result.getBoolean("mainThread"))
+    assertEquals(5, result.getInt("signal"))
+    assertEquals(-6, result.getInt("code"))
+    val frame = result.getJSONArray("frames").getJSONObject(0)
+    assertEquals("tau", frame.getString("module"))
+    assertEquals(123L, frame.getLong("relPc"))
+    assertFalse(result.toString().contains("private"))
+    assertFalse(result.toString().contains("987654"))
+    assertTrue(runCatching { nativeCrashSummary(trace.inputStream(), 8) }.isFailure)
+    assertTrue(runCatching { nativeCrashSummary(trace.dropLast(1).toByteArray().inputStream(), 7) }.isFailure)
+  }
+
   @Test
   fun `退出摘要记录上次的系统原因并丢弃描述和缺失的内存采样`() {
     val app = org.robolectric.RuntimeEnvironment.getApplication()

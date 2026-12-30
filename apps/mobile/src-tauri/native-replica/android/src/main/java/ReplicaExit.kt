@@ -1,6 +1,7 @@
 package app.tauri.replica_work
 
 import android.app.ActivityManager
+import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
 import android.os.Debug
@@ -110,6 +111,12 @@ internal object ReplicaExit {
             .put("time", record.timestamp).put("importance", record.importance)
           if (record.pss > 0) report.put("pssKiB", record.pss)
           if (record.rss > 0) report.put("rssKiB", record.rss)
+          if (Build.VERSION.SDK_INT >= 31 && record.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+            val crash = runCatching {
+              record.traceInputStream?.use { nativeCrashSummary(it, pid) }
+            }.getOrElse { JSONObject().put("state", "unreadable") }
+            report.put("crash", crash ?: JSONObject().put("state", "unavailable"))
+          }
         }
       }.onFailure { Log.w("ReplicaExit", "Exit history unavailable") }
     }

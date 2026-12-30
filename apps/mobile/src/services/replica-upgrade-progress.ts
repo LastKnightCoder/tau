@@ -2,6 +2,7 @@ import { createStore } from "zustand/vanilla";
 import type { ReplicaDiagnosticSummary } from "@tau/database-replication/diagnostics";
 import type { ReplicaSyncProgress } from "@tau/database-replication/progress";
 import { recordReplicaStage } from "./replica-work";
+import { observeMobileLifecycle } from "./mobile-lifecycle";
 
 export const upgradeStages = [
   "checking",
@@ -135,6 +136,7 @@ export function beginBackgroundUpgrade(context: UpgradeContext) {
   let detail: Upgrade["detail"];
   const snapshot = () => ({ stage, elapsedMs: Math.round(performance.now() - since), ...detail });
   const sample = () => recordReplicaStage(`upgrade-${stage}`, "local", snapshot());
+  const unsubscribe = observeMobileLifecycle(sample);
   let timer = setInterval(sample, 15000);
   const session: BackgroundUpgrade = {
     matches: (other: UpgradeContext) =>
@@ -159,13 +161,14 @@ export function beginBackgroundUpgrade(context: UpgradeContext) {
       if (background !== session) return;
       const next = upgradeDetail(stage, progress);
       if (!next) return;
-      const first = !detail;
+      const changed = detail?.task !== next.task;
       detail = next;
-      if (first) sample();
+      if (changed) sample();
     },
     finish(failed = false) {
       if (background !== session) return;
       clearInterval(timer);
+      unsubscribe();
       sample();
       background = undefined;
       recordReplicaStage(failed ? "error" : "stopped");

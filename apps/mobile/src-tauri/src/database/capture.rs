@@ -404,9 +404,11 @@ impl DerefMut for CapturedTransaction<'_> {
     }
 }
 
+#[track_caller]
 pub(crate) fn transaction(db: &Connection) -> rusqlite::Result<CapturedTransaction<'_>> {
     transaction_with_behavior(db, TransactionBehavior::Deferred)
 }
+#[track_caller]
 pub(crate) fn transaction_with_behavior(
     db: &Connection,
     behavior: TransactionBehavior,
