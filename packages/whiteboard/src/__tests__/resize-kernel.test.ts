@@ -9,6 +9,9 @@ import { EHandlerPosition } from "../types/resize";
 import type { BoardElement, Point } from "../types";
 import { BOARD_TO_CONTAINER } from "../constants/map";
 import { BoardUtil } from "../utils/BoardUtil";
+import { fitVideoPlayer, videoInsets } from "../utils/videoLayout";
+import { VideoUtil } from "../utils/VideoUtil";
+import { browserMediaInfo } from "../extensions/media";
 import { ElementInteraction } from "../extensions/ElementInteraction";
 import { boxCenter, rotatePoint } from "../utils/tilt";
 
@@ -91,9 +94,52 @@ it.each([new Image(), new Video()])(
       false,
       true
     );
-    expect(board.children[0]).toMatchObject({ x: -30, y: -10, width: 160, height: 90 });
+    const next = board.children[0];
+    expect(next.y).toBe(-10);
+    expect(next.y + next.height).toBe(80);
+    expect(next.x + next.width / 2).toBeCloseTo(50);
+    const fixed = plugin instanceof Video ? videoInsets : { width: 0, height: 0 };
+    expect((next.width - fixed.width) / (next.height - fixed.height)).toBeCloseTo(16 / 9);
   }
 );
+
+it("上传视频和拖动角点吸附后，画面按原比例占满底栏上方的空间", async () => {
+  const board = make([]);
+  const plugin = new Video();
+  board.addPlugin(plugin);
+  await VideoUtil.insertVideo(new File([], "wide.mp4"), board, {
+    ...browserMediaInfo,
+    videoInfo: async () => ({ width: 1920, height: 1080 }),
+    upload: async () => "wide.mp4",
+  });
+  const initial = board.children[0] as CommonElement;
+  const pictureRatio = (box: CommonElement) =>
+    (box.width - videoInsets.width) / (box.height - videoInsets.height);
+  expect(pictureRatio(initial)).toBeCloseTo(16 / 9);
+  board.snap.setGridSize(10);
+  plugin.start(initial);
+  const corner = { x: initial.x + initial.width, y: initial.y + initial.height };
+  plugin.resize(
+    board,
+    initial,
+    EHandlerPosition.BottomRight,
+    corner,
+    { x: corner.x + 73, y: corner.y + 40 },
+    false,
+    true
+  );
+  const next = board.children[0] as CommonElement;
+  expect(next.x).toBeCloseTo(initial.x);
+  expect(next.y).toBeCloseTo(initial.y);
+  expect(next.x + next.width).toBe(830);
+  expect(pictureRatio(next)).toBeCloseTo(16 / 9);
+});
+
+it("旧视频框容纳完整画面和底栏，不把左右空余宽度算入播放区域", () => {
+  const player = fitVideoPlayer(720, 405, 16 / 9);
+  expect(player.height).toBe(373);
+  expect(player.width).toBeCloseTo(577.78);
+});
 
 it("缺少原始尺寸的旋转图片竖拖角点时沿用起始比例，固定对角", () => {
   const plugin = new Image();

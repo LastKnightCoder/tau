@@ -52,6 +52,7 @@ export interface SnapResizeOptions {
   enabled: boolean;
   /** 等比缩放时只吸附主轴，另一维按比例回算 */
   preserveRatio?: boolean;
+  ratioInsets?: { width: number; height: number };
   /** 限定可吸附的轴（如固定高度元素只允许 x） */
   axes?: SnapAxis[];
 }
@@ -110,6 +111,7 @@ export class SnapManager {
     position,
     enabled,
     preserveRatio = false,
+    ratioInsets,
     axes,
   }: SnapResizeOptions): SnapBounds {
     this.beginSession();
@@ -141,13 +143,16 @@ export class SnapManager {
     }
 
     if (!preserveRatio || bounds.width <= 0 || bounds.height <= 0) return snapped;
-    const ratio = bounds.width / bounds.height;
+    const fixedWidth = ratioInsets?.width ?? 0;
+    const fixedHeight = ratioInsets?.height ?? 0;
+    if (snapped.width <= fixedWidth || snapped.height <= fixedHeight) return bounds;
+    const ratio = (bounds.width - fixedWidth) / (bounds.height - fixedHeight);
     if (primary === "x") {
-      const height = snapped.width / ratio;
+      const height = (snapped.width - fixedWidth) / ratio + fixedHeight;
       const y = TOP_HANDLES.has(position) ? bounds.y + bounds.height - height : snapped.y;
       return { ...snapped, y, height };
     }
-    return { ...snapped, width: snapped.height * ratio };
+    return { ...snapped, width: (snapped.height - fixedHeight) * ratio + fixedWidth };
   }
 
   /** 结束吸附会话：清空参考线与候选快照 */

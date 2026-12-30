@@ -1,6 +1,6 @@
 import { useVideoSurfaceI18n } from "@/services/video-surface.i18n";
 import { IResourceService } from "@tau/shared/host-services";
-import React, { memo, useCallback, useMemo } from "react";
+import React, { memo, useCallback, useMemo, useState } from "react";
 import { useMemoizedFn } from "ahooks";
 import { Tooltip } from "@tau/ui";
 import { StickyNote } from "lucide-react";
@@ -17,7 +17,7 @@ import { ArrowConnectPointGroup as ArrowConnectPointGroup } from "@tau/whiteboar
 import { ArrowDropConnectPoint as ArrowDropConnectPoint } from "@tau/whiteboard";
 import { SketchRect as SketchRect } from "@tau/whiteboard";
 
-import { EHandlerPosition, Point, VideoElement } from "@tau/whiteboard";
+import { EHandlerPosition, Point, VideoElement, VideoUtil } from "@tau/whiteboard";
 import { PointUtil } from "@tau/whiteboard";
 import { useBoard, useSelectState, useDropArrow, useSketch } from "@tau/whiteboard";
 import {
@@ -78,6 +78,16 @@ const VideoElementComponent = memo((props: VideoElementProps) => {
   const remote = useVideoNoteSource(isRemote ? { type: "remote", url: src } : undefined);
   const shouldUseLocalVideo = !isRemote || remote.useLocalVideo;
 
+  const [loadedSize, setLoadedSize] = useState<{ naturalWidth: number; naturalHeight: number }>();
+  const handleMetadata = useCallback((event: React.SyntheticEvent<HTMLVideoElement>) => {
+    const { videoWidth, videoHeight } = event.currentTarget;
+    if (videoWidth && videoHeight) {
+      setLoadedSize({ naturalWidth: videoWidth, naturalHeight: videoHeight });
+    }
+  }, []);
+  const { naturalWidth, naturalHeight } = loadedSize ?? element;
+  const ratio = naturalWidth && naturalHeight ? naturalWidth / naturalHeight : 16 / 9;
+  const playerSize = VideoUtil.fitPlayer(width, height, ratio);
   const board = useBoard();
   const { isSelected } = useSelectState(id);
   const sketch = useSketch(element);
@@ -106,7 +116,8 @@ const VideoElementComponent = memo((props: VideoElementProps) => {
   }, [x, y, width, height]);
 
   const handleOnResizeStart = useMemoizedFn((startPoint: Point) => {
-    onResizeStart?.(element, startPoint);
+    // 实际画面尺寸仅用于当前缩放手势，加载媒体不写白板。
+    onResizeStart?.(loadedSize ? { ...element, ...loadedSize } : element, startPoint);
   });
 
   const handleOnResize = useMemoizedFn(
@@ -147,13 +158,14 @@ const VideoElementComponent = memo((props: VideoElementProps) => {
         }}
       >
         <div
-          className="group relative box-border h-full w-full p-4"
+          className="group relative mx-auto"
+          style={{ ...playerSize, top: (height - playerSize.height) / 2 }}
           data-whiteboard-stop-keyboard="true"
         >
           <Tooltip content={t("board.video")}>
             <button
               type="button"
-              className="absolute top-5 right-5 z-10 flex h-8 w-8 items-center justify-center rounded-md border border-black/10 bg-white/90 text-gray-600 opacity-0 shadow-sm transition-opacity group-hover:opacity-100 hover:bg-white hover:text-[var(--tau-accent)] dark:border-white/10 dark:bg-zinc-900/90 dark:text-gray-300 dark:hover:bg-zinc-900"
+              className="absolute top-1 right-1 z-10 flex h-8 w-8 items-center justify-center rounded-md border border-black/10 bg-white/90 text-gray-600 opacity-0 shadow-sm transition-opacity group-hover:opacity-100 hover:bg-white hover:text-[var(--tau-accent)] dark:border-white/10 dark:bg-zinc-900/90 dark:text-gray-300 dark:hover:bg-zinc-900"
               style={{ display: isSelected ? "none" : undefined }}
               onClick={handleOpenVideoNote}
               onPointerDown={event => event.stopPropagation()}
@@ -179,6 +191,7 @@ const VideoElementComponent = memo((props: VideoElementProps) => {
                 {online.mode === "stream" || online.mode === "hls" ? (
                   <VideoPlayer
                     ref={setVideoRef}
+                    onLoadedMetadata={handleMetadata}
                     src={online.videoUrl as string}
                     videoQuality={online.videoQuality}
                     persistKey={src}
@@ -188,6 +201,7 @@ const VideoElementComponent = memo((props: VideoElementProps) => {
                 ) : (
                   <LocalVideo
                     ref={setVideoRef}
+                    onLoadedMetadata={handleMetadata}
                     src={online.videoUrl as string}
                     videoQuality={online.videoQuality}
                     className="h-full"
@@ -201,6 +215,7 @@ const VideoElementComponent = memo((props: VideoElementProps) => {
             {shouldUseLocalVideo ? (
               <LocalVideo
                 ref={setVideoRef}
+                onLoadedMetadata={handleMetadata}
                 src={isRemote ? (remote.src as string) : src}
                 resolveLibraryReference={
                   board.tryGetService(IResourceService)?.resolveLibraryReference
@@ -214,6 +229,7 @@ const VideoElementComponent = memo((props: VideoElementProps) => {
             ) : (
               <VideoPlayer
                 ref={setVideoRef}
+                onLoadedMetadata={handleMetadata}
                 src={remote.src as string}
                 persistKey={src}
                 crossOrigin="anonymous"
@@ -241,8 +257,8 @@ const VideoElementComponent = memo((props: VideoElementProps) => {
       )}
       <If condition={isSelected}>
         <foreignObject
-          x={x + width - 44}
-          y={y + 12}
+          x={x + (width + playerSize.width) / 2 - 28}
+          y={y + (height - playerSize.height) / 2 - 4}
           width={32}
           height={32}
           className="overflow-visible"

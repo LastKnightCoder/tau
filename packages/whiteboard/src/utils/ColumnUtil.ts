@@ -3,12 +3,19 @@ import { v4 as getUuid } from "uuid";
 import { BoardElement, ColumnElement, Board, Operation } from "../types";
 import { COLUMN_DEFAULTS } from "../types/column";
 import { PathUtil } from "./PathUtil";
+import { videoHeightForWidth } from "./videoLayout";
 import BoardUtil from "./BoardUtil";
 import { RichTextUtil } from "./TextStyleStore";
 import { createEmptyRichTextContent } from "./RichTextContentUtil";
 import type { RichTextElement } from "../plugins/RichTextPlugin";
 
 const TITLE_HEIGHT = COLUMN_DEFAULTS.titleHeight;
+
+function mediaHeight(element: BoardElement, width: number) {
+  const { naturalWidth, naturalHeight } = element;
+  if (element.type === "video") return videoHeightForWidth(width, naturalWidth, naturalHeight);
+  if (naturalWidth > 0 && naturalHeight > 0) return width / (naturalWidth / naturalHeight);
+}
 
 // 高度缓存，避免频繁重新计算导致性能问题
 const heightCache = new Map<string, { height: number; timestamp: number }>();
@@ -70,17 +77,9 @@ export class ColumnUtil {
         child.resizable = false;
         child.autoHeight = true;
 
-        // Get the child's height (after width change, height may need recalculation)
-        // For elements with naturalWidth/naturalHeight (image, video), recalculate based on aspect ratio
-        let childHeight = child.height || 50;
-        if (child.naturalWidth && child.naturalHeight && child.naturalWidth > 0) {
-          const aspectRatio = child.naturalWidth / child.naturalHeight;
-          childHeight = contentWidth / aspectRatio;
-          child.height = childHeight;
-        }
-
-        currentY += childHeight + draft.gap;
-
+        const height = mediaHeight(child, contentWidth);
+        if (height !== undefined) child.height = height;
+        currentY += (child.height || 50) + draft.gap;
         // Don't add gap after last child
         if (index === draft.children.length - 1) {
           currentY -= draft.gap;
@@ -317,9 +316,8 @@ export class ColumnUtil {
       return element.height || 50;
     }
     const contentWidth = column.width - column.padding * 2;
-    if (element.naturalWidth && element.naturalHeight && element.naturalWidth > 0) {
-      return (contentWidth * element.naturalHeight) / element.naturalWidth;
-    }
+    const height = mediaHeight(element, contentWidth);
+    if (height !== undefined) return height;
     return Math.min(
       COLUMN_DEFAULTS.placeholderMaxHeight,
       Math.max(COLUMN_DEFAULTS.placeholderMinHeight, element.height || 50)

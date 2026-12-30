@@ -5,6 +5,7 @@ import { BoardUtil as InternalBoardUtil } from "./utils/BoardUtil";
 import { ViewPortTransforms as InternalViewport } from "./transforms";
 import { ImageUtil as InternalImage } from "./utils/ImageUtil";
 import { VideoUtil as InternalVideo } from "./utils/VideoUtil";
+import { fitVideoPlayer } from "./utils/videoLayout";
 import { AudioUtil as InternalAudio } from "./utils/AudioUtil";
 import type { BoardElement, Point } from "./types";
 import { buildPlacement, layoutRow } from "./utils/placeElements";
@@ -123,6 +124,7 @@ export const ImageUtil = {
     InternalImage.insertImageFromPath(path, resolveBoardAccess(api)),
 };
 export const VideoUtil = {
+  fitPlayer: fitVideoPlayer,
   insertVideo: (file: File, api: WhiteboardAPI, media: MediaCapabilities) =>
     InternalVideo.insertVideo(file, resolveBoardAccess(api), media),
   insertVideoFromUrl: (url: string, api: WhiteboardAPI) =>

@@ -21,12 +21,13 @@ import {
   MovementBehavior,
   ChildrenRenderOrder,
 } from "../types/capabilities";
-import { DOMSizeMeasurer } from "../extensions/DOMSizeMeasurer";
+import { videoHeightForWidth, videoInsets, videoSize } from "../utils/videoLayout";
 import VideoElementComponent from "../components/VideoElement";
 
 export class VideoPlugin extends CommonPlugin implements IBoardPlugin {
   name = "video";
   protected override lockAspectRatio = true;
+  protected override ratioInsets = videoInsets;
 
   constructor(private readonly media: MediaCapabilities = browserMediaInfo) {
     super();
@@ -47,14 +48,8 @@ export class VideoPlugin extends CommonPlugin implements IBoardPlugin {
       },
       refLine: { participatesInRefLines: true },
       measurement: {
-        measureHeightForWidth: async (element, targetWidth) => {
-          const video = element as VideoElement;
-          return DOMSizeMeasurer.measureMediaHeight(
-            video.naturalWidth || video.width || targetWidth,
-            video.naturalHeight || video.height || targetWidth * 0.5625, // 16:9
-            targetWidth
-          );
-        },
+        measureHeightForWidth: async (element, targetWidth) =>
+          videoHeightForWidth(targetWidth, element.naturalWidth, element.naturalHeight),
       },
     };
   }
@@ -204,22 +199,7 @@ export class VideoPlugin extends CommonPlugin implements IBoardPlugin {
           for (const video of videos) {
             const [info, file] = video;
 
-            let naturalWidth = 100;
-            let naturalHeight = 100;
-            if (info && info.width && info.height) {
-              naturalWidth = info.width;
-              naturalHeight = info.height;
-            }
-
-            // 计算显示尺寸，保持宽高比
-            let width = naturalWidth;
-            let height = naturalHeight;
-            const ratio = naturalWidth / naturalHeight;
-            if (width > 720) {
-              width = 720;
-              height = width / ratio;
-            }
-
+            const size = videoSize(info);
             const videoPath = await this.media.upload?.(file);
             if (videoPath) {
               ops.push({
@@ -229,12 +209,9 @@ export class VideoPlugin extends CommonPlugin implements IBoardPlugin {
                   id: getUuid(),
                   type: "video",
                   src: videoPath,
-                  x: center.x - width / 2,
-                  y: center.y - height / 2,
-                  width,
-                  height,
-                  naturalWidth,
-                  naturalHeight,
+                  x: center.x - size.width / 2,
+                  y: center.y - size.height / 2,
+                  ...size,
                 },
               });
             }

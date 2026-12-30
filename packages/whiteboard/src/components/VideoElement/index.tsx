@@ -36,7 +36,7 @@ export default function VideoElement({ element, ...props }: ElementFrameProps) {
           preload="metadata"
           src={resolveUrl ? url : element.src}
           controls
-          className="size-full"
+          className="max-h-full w-full"
         />
       )}
     </ElementFrame>

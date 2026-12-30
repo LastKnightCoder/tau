@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ColumnUtil } from "../ColumnUtil";
+import { videoInsets } from "../videoLayout";
 import { COLUMN_DEFAULTS } from "../../types/column";
 import BoardClass from "../../Board";
 import type { Board, BoardElement, ColumnElement } from "../../types";
@@ -147,6 +148,17 @@ describe("ColumnUtil.getPlaceholderHeight", () => {
       naturalHeight: 200,
     } as BoardElement;
     expect(ColumnUtil.getPlaceholderHeight(column, image)).toBe((300 - PAD * 2) / 2);
+  });
+
+  it("竖屏视频拖入分栏后画面保持原比例，落位高度与占位一致", () => {
+    const video = { ...card("video", 640), type: "video", naturalWidth: 900, naturalHeight: 1600 };
+    const placeholder = ColumnUtil.getPlaceholderHeight(createColumn(), video);
+    const [child, following] = createColumn({ children: [video, card("next", 40)] }).children;
+    expect(child.height).toBeCloseTo(placeholder);
+    expect((child.width - videoInsets.width) / (child.height - videoInsets.height)).toBeCloseTo(
+      9 / 16
+    );
+    expect(following.y).toBeCloseTo(child.y + placeholder + GAP);
   });
 
   it("外部其他元素限制在范围内", () => {

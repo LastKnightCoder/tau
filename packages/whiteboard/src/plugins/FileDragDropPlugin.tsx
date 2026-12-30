@@ -5,6 +5,7 @@ import { toast } from "@tau/ui";
 
 import { Board, IBoardPlugin, Operation, ImageElement, VideoElement, AudioElement } from "../types";
 import { PointUtil } from "../utils";
+import { videoSize } from "../utils/videoLayout";
 import {
   DEFAULT_DESCRIPTION,
   DEFAULT_DESCRIPTION_POSITION,
@@ -198,24 +199,7 @@ export class FileDragDropPlugin implements IBoardPlugin {
         const videoPath = await this.media.upload?.(file);
         if (!videoPath) continue;
 
-        let naturalWidth = 100;
-        let naturalHeight = 100;
-        if (info && info.width && info.height) {
-          naturalWidth = info.width;
-          naturalHeight = info.height;
-        }
-
-        // 计算缩放尺寸（参考 VideoPlugin 的实现）
-        let displayWidth = naturalWidth;
-        let displayHeight = naturalHeight;
-        const ratio = naturalWidth / naturalHeight;
-
-        if (displayWidth > 720) {
-          displayWidth = 720;
-          displayHeight = displayWidth / ratio;
-        }
-
-        // 创建视频元素
+        const size = videoSize(info);
         ops.push({
           type: "insert_node",
           path: [board.children.length],
@@ -223,19 +207,16 @@ export class FileDragDropPlugin implements IBoardPlugin {
             id: getUuid(),
             type: "video",
             src: videoPath,
-            x: dropPoint.x - displayWidth / 2,
-            y: dropPoint.y + offsetY - displayHeight / 2,
-            width: displayWidth,
-            height: displayHeight,
-            naturalWidth,
-            naturalHeight,
+            x: dropPoint.x - size.width / 2,
+            y: dropPoint.y + offsetY - size.height / 2,
+            ...size,
             metaInfo: {
               type: "local",
             },
           } as VideoElement,
         });
 
-        offsetY += displayHeight + 20; // 垂直间距
+        offsetY += size.height + 20; // 垂直间距
       }
 
       if (ops.length > 0) {
