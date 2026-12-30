@@ -2,7 +2,6 @@ import { BrowserWindow } from "electron";
 import type Database from "better-sqlite3";
 import {
   SOURCE_TYPES,
-  createInitialNodeDocument,
   readDocumentIdentity,
   validateNodeDocument,
   type CollaborationSession,
@@ -14,11 +13,14 @@ import databaseModule from "../database";
 import { prepareReplicaWrite } from "../database-replication/managed";
 import ContentTable from "../tables/content";
 import { ContentDocumentStateTable } from "../tables/content-document-state";
+import { ContentDocumentIntents } from "../tables/content-document-intents";
+import { rememberEditState } from "../collaboration/edit-state";
 import { findContentTitle, registerContentSession } from "../collaboration/content-sessions";
 import { localContentHistoryId } from "../collaboration/session-identity";
 import { recoverContentDrafts } from "./recovery";
 import { importClosedContentHistory } from "./closed-content-history";
 import { reconcileContentState } from "./reconcile-content-state";
+import { runContentJob, yieldContentTask } from "./preparation-worker";
 import type { ContentOpenContext } from "./sharing";
 import type { ContentDatabase, ContentSessionRuntime } from "./index";
 
@@ -102,11 +104,26 @@ export async function openContent(
   const { contentId } = target;
   const repository = runtime.storage.source(db, name, contentId);
   if (repository.shared()) return runtime.openSharedContent(event, target, check);
-  await repository.repair(check);
-  check();
+  const original = repository.head();
+  if (!original) throw new Error("内容不存在");
+  const checkSource = () => {
+    check();
+    const current = repository.head();
+    if (
+      !current ||
+      current.createdAt !== original.createdAt ||
+      (original.documentId && current.documentId !== original.documentId) ||
+      (original.librarySourceId && current.librarySourceId !== original.librarySourceId)
+    )
+      throw new Error("正文在打开期间已变化，请重试");
+    return current;
+  };
+  await repository.repair(checkSource);
+  await yieldContentTask();
+  checkSource();
   if (repository.shared()) return runtime.openSharedContent(event, target, check);
 
-  const titles = await reconcileContentState(repository, check, async state => {
+  const titles = await reconcileContentState(repository, checkSource, async state => {
     const observed = repository.head();
     if (!observed) throw new Error("正文已不存在");
     const cacheId = runtime.sessionId(db, contentId, observed.createdAt);
@@ -143,11 +160,10 @@ export async function openContent(
   });
   for (const entry of titles ?? [])
     runtime.broadcast(entry.channel, { databaseName: name, [entry.field]: entry.id });
-  check();
+  if (titles) await yieldContentTask();
+  const head = checkSource();
   if (repository.shared()) return runtime.openSharedContent(event, target, check);
 
-  const head = repository.head();
-  if (!head) throw new Error("内容不存在");
   const id = runtime.sessionId(db, contentId, head.createdAt);
   const historyId = localContentHistoryId({
     librarySourceId: head.librarySourceId,
@@ -323,32 +339,37 @@ export async function openContent(
     const checkpoint = repository.checkpoint();
     if (checkpoint && checkpoint.projectionRevision !== stored.revision)
       throw new Error("正文检查点与主库投影尚未对齐，原数据已保留");
-    const doc = checkpoint
-      ? ContentDocumentStateTable.restore(checkpoint)
-      : await createInitialNodeDocument(
-          {
-            sourceId: head.librarySourceId,
-            documentId: stored.documentId,
-            revision: stored.revision,
-          },
-          await runtime.assets.prepareLocalDocument(id, value, stored.contracts),
-          stored.contracts,
-          { allowLocalResources: true }
-        );
+    const prepared =
+      checkpoint ??
+      (await runContentJob("initialize", {
+        source: {
+          sourceId: head.librarySourceId,
+          documentId: stored.documentId,
+          revision: stored.revision,
+        },
+        content: await runtime.assets.prepareLocalDocument(id, value, stored.contracts),
+        contracts: stored.contracts,
+      }));
+    if (checkpoint) await runContentJob("inspect", checkpoint.state);
+    checkSource();
+    const doc = ContentDocumentStateTable.restore(prepared);
     try {
-      if (checkpoint)
-        await validateNodeDocument(doc, undefined, undefined, { allowLocalResources: true });
-      else {
+      if (prepared.state.byteLength >= 64 * 1024) {
+        await yieldContentTask();
+        check();
+      }
+      if (!checkpoint) {
         const ready = repository.prepareWrite();
         if (ready) await ready;
       }
-      check();
+      const latest = checkSource();
       if (repository.shared()) return runtime.openSharedContent(event, target, check);
       if (runtime.sessions.has(id)) return runtime.openContent(event, target, { db, name }, check);
-      const latest = repository.head();
       if (
         !matches(source, latest) ||
-        latest?.revision !== stored.revision ||
+        latest.revision !== stored.revision ||
+        repository.title() !== title ||
+        ContentDocumentIntents.watermark(db, contentId) !== undefined ||
         repository.checkpoint()?.hash !== checkpoint?.hash
       )
         throw new Error("正文在打开期间已变化，请重试");
@@ -370,13 +391,15 @@ export async function openContent(
       if (!checkpoint)
         repository.commitCheckpoint({
           documentId: stored.documentId,
+          expectedCreatedAt: head.createdAt,
           librarySourceId: head.librarySourceId,
           revision: stored.revision,
-          checkpoint: ContentDocumentStateTable.capture(doc),
+          checkpoint: prepared,
           expectedTitle: title,
         });
-      runtime.store.create(info, doc);
+      runtime.store.create(info, doc, prepared.state);
       session = runtime.restore(info, doc);
+      if (!checkpoint) rememberEditState(session, prepared.state);
     } finally {
       if (runtime.sessions.get(id)?.doc !== doc) doc.destroy();
     }

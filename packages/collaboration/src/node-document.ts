@@ -211,7 +211,7 @@ async function initializeNodeDocument(
       }))
         meta.set(key, value);
       doc.getText("title").insert(0, content.title);
-      content.content.forEach((node, index) => tree.insertNode(node, null, index, null, true));
+      tree.initializeRoot(content.content);
     }, null);
     await validateNodeDocument(doc, identity, undefined, options);
     if (initialization) {

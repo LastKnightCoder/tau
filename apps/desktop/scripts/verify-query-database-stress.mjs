@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { build } from "vite";
 import react from "@vitejs/plugin-react-swc";
 import tailwindcss from "@tailwindcss/vite";
+import { buildTestContentWorker } from "./build-test-content-worker.mjs";
 
 if (process.env.TAU_QUERY_STRESS !== "1")
   throw new Error("请显式设置 TAU_QUERY_STRESS=1，仅对隔离副本执行");
@@ -97,9 +98,15 @@ await build({
     ssr: join(desktop, "scripts/query-database/fixture-main.ts"),
     outDir: join(scratch, "native"),
     emptyOutDir: true,
-    rolldownOptions: { external, output: { format: "cjs", entryFileNames: "main.cjs" } },
+    // 详情页动态加载的正文模块按自身 __dirname 查找工作线程。
+    rolldownOptions: {
+      external,
+      output: { format: "cjs", entryFileNames: "main.cjs", chunkFileNames: "[name]-[hash].cjs" },
+    },
   },
 });
+if (process.env.TAU_QUERY_DETAIL_STRESS === "1")
+  await buildTestContentWorker(desktop, join(scratch, "native"));
 const logFile = join(scratch, "diagnostics.log");
 const chunks = [];
 let report;

@@ -113,8 +113,8 @@ export class CollaborationLocalStore {
       throw error;
     }
   }
-  create(session: CollaborationSession, doc: Y.Doc) {
-    const state = Buffer.from(Y.encodeStateAsUpdate(doc));
+  create(session: CollaborationSession, doc: Y.Doc, encoded?: Uint8Array) {
+    const state = Buffer.from(encoded ?? Y.encodeStateAsUpdate(doc));
     this.db
       .prepare(
         "INSERT INTO sessions(id,metadata,state,state_hash) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata"

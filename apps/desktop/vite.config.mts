@@ -75,20 +75,26 @@ const embedpdfDedupePlugin = (target: "renderer" | "main"): Plugin => ({
 });
 
 // 配对曾通过共享分块加载主进程的安全存储，导致安装包中的工作线程启动失败。
-const replicaWorkerGuard = {
-  name: "assert-replica-worker-imports",
+const nodeWorkerGuard = {
+  name: "assert-node-worker-imports",
   generateBundle(_, bundle) {
     const entries = Object.values(bundle).filter(
       chunk => chunk.type === "chunk" && chunk.isEntry && /^replica-.*-worker$/.test(chunk.name)
     );
     if (!entries.length) throw new Error("未找到增量同步工作线程入口");
+    const content = Object.values(bundle).find(
+      chunk =>
+        chunk.type === "chunk" && chunk.isEntry && chunk.name === "content-preparation-worker"
+    );
+    if (!content) throw new Error("未找到正文准备工作线程入口");
+    entries.push(content);
     const paths = new Map(entries.map(entry => [entry.fileName, entry.fileName]));
     for (const [file, chain] of paths) {
       const chunk = bundle[file];
       if (chunk?.type !== "chunk") continue;
       for (const dependency of [...chunk.imports, ...chunk.dynamicImports]) {
         if (dependency === "electron" || dependency.startsWith("electron/"))
-          throw new Error(`增量同步工作线程依赖 Electron：${chain} → ${dependency}`);
+          throw new Error(`工作线程依赖 Electron：${chain} → ${dependency}`);
         if (!paths.has(dependency)) paths.set(dependency, `${chain} → ${dependency}`);
       }
     }
@@ -194,6 +200,7 @@ export default defineConfig(({ mode, command }) => {
             "perf-stall-worker": "src-electron/main/workers/perf-stall.worker.ts",
             "perf-cpu-worker": "src-electron/main/workers/perf-cpu.worker.ts",
             "content-edit-worker": "src-electron/main/workers/content-edit.worker.ts",
+            "content-preparation-worker": "src-electron/main/workers/content-preparation.worker.ts",
             "content-import-worker": "src-electron/main/workers/content-import.worker.ts",
             "plugin-backend-worker": "src-electron/main/workers/plugin-backend.worker.ts",
             // PDF 文本与目录抽取跑在 worker_threads 里，复用渲染端产出的单份 WASM
@@ -247,7 +254,7 @@ export default defineConfig(({ mode, command }) => {
                     sourcemap: perfBuild ? "hidden" : false,
                   }),
                   ...(perfBuild ? [perfSymbolsPlugin(perfBuild, "main")] : []),
-                  replicaWorkerGuard,
+                  nodeWorkerGuard,
                   rendererLibGuard("dist-electron/main"),
                   {
                     name: "copy-tailwind-runtime-worker",

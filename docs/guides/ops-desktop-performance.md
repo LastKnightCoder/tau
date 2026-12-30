@@ -36,6 +36,12 @@
 4. 查看 `main.replicaPerformance.summary` 和 `slowWrites`。对照 `businessMs`、`normalizeMs`、`persistMs`、`publicationMs` 与 `observedRows`、`checkedScopes`，区分业务执行、捕获、持久化与正文检查。只有浏览记录的独立事务通常不应触发正文检查，有未封存依赖时还需核对关联组。
 5. 在 `recentPlans` 中按角色对齐 `write-verification`、`plan-snapshot`、`plan-worker`、`admission`、`install-plan`。父阶段包含子阶段，不能直接相加。用 `main.stalls` 区分等待与主线程阻塞。出现 `REPLICA_VERIFICATION_PENDING` 表示本次业务回调尚未执行，先核查后续核验结果。Agent 扩展超时可按插件和时间比对 `[agent-extension] activation` 与 `runtime` 的阶段、模块加载和 IPC 耗时，再按请求编号查宿主记录。
 
+## 长正文首次打开与保存
+
+在仓库根目录运行 `TAU_PERF_BENCH=1 pnpm --filter desktop exec vitest run --config vitest.eval.config.ts --no-file-parallelism src-electron/eval/replication/content-responsiveness.eval.test.ts`。测试使用独立临时资料库，测量时避免同时构建或执行其他压力任务。
+
+在 `content-responsiveness` 输出中分别检查首次打开、首次对账、首次拆块、后台准备和超限处理。用 `elapsedMs` 看操作总时长，用 `heartbeatMaxMs` 和 `ipcMaxMs` 看最长停顿，结合 `ipcDuringWork` 确认任务完成前能回复独立进程的消息。探针覆盖 Node 进程间通信，窗口绘制和实际设备上的延迟仍需对照反馈快照。
+
 ## 手动检查桌面增量同步性能
 
 在仓库根目录先运行 `pnpm db:schema:prepare` 生成并校验数据库结构与加列计划，再运行 `pnpm check:sync-performance`。后者使用 Node 对应的本机 SQLite 绑定，串行运行真实工作线程评测和一致性用例。这两步中，桌面发布命令仅自动执行 `pnpm db:schema:prepare`。复用安装包时检查的仍是当前工作区，需另核对安装包构建来源。

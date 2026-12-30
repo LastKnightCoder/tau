@@ -23,6 +23,7 @@ import CardTable from "../../tables/card";
 import ArticleTable from "../../tables/article";
 import ProjectTable from "../../tables/project";
 import { ContentDocumentTable } from "../../tables/content-document";
+import { ContentDocumentStateTable } from "../../tables/content-document-state";
 import { ContentDocumentBlocks } from "../../tables/content-document-blocks";
 import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
 import type { RuntimeSession } from "../types";
@@ -30,7 +31,7 @@ import { unregisterContentSession } from "../content-sessions";
 import { collaborationImageStorage } from "../../../services/collaboration-image-storage";
 import { TaskAssistantEngine, readTask } from "../../task-assistant/engine";
 import { scheduleIdleClose } from "../../content-runtime/removal";
-import { setup } from "./manager-node-document.helpers";
+import { duringContentJob, setup } from "./manager-node-document.helpers";
 import { must } from "../../../test-support";
 
 afterEach(resetAfterEach);
@@ -363,6 +364,87 @@ describe("桌面编辑投影与资产保全", () => {
     expect(title.toString()).toBe("【动机新版】!");
     await local.project(session);
     expect(ProjectTable.getProjectItem(db, 1)?.title).toBe("【动机新版】!");
+  });
+
+  it("首次拆块重排在检查点写入失败时整笔回滚，重试只确认派发时的输入", async () => {
+    const { local, localSessions, localId, db } = await setup(false, ["甲", "乙"]);
+    const session = must(localSessions.get(localId));
+    await local.project(session);
+    const tree = new NodeTree(session.doc);
+    cleanup.push(() => tree.dispose());
+    const before = ContentDocumentTable.read(db, 7);
+    const checkpoint = ContentDocumentStateTable.read(db, 7);
+    const blocks = () =>
+      db
+        .prepare(
+          "SELECT block_id,count FROM content_document_blocks WHERE content_id=7 ORDER BY position"
+        )
+        .all();
+    tree.moveNode("paragraph-1", null, 0, null);
+    tree.insertText("paragraph", 0, "先", {});
+    db.exec(`CREATE TEMP TRIGGER fail_first_save BEFORE UPDATE ON content_document_states
+      WHEN NEW.content_id=7 BEGIN SELECT RAISE(ABORT,'checkpoint unavailable'); END`);
+    await expect(local.project(session)).rejects.toThrow("checkpoint unavailable");
+    expect(ContentDocumentTable.read(db, 7)).toEqual(before);
+    expect(ContentDocumentStateTable.read(db, 7)).toEqual(checkpoint);
+    expect(blocks()).toEqual([]);
+    expect(session.projectionDirty).toBe(true);
+    db.exec("DROP TRIGGER fail_first_save");
+    let inTransaction: boolean | undefined;
+    duringContentJob("blocks", () => {
+      inTransaction = db.inTransaction;
+      tree.insertText("paragraph", 0, "后", {});
+    });
+    await local.project(session);
+    expect(inTransaction).toBe(false);
+    const texts = () =>
+      must(ContentDocumentTable.read(db, 7)).content.map(node =>
+        node.children?.map(child => child.text).join("")
+      );
+    expect(texts()).toEqual(["乙", "先甲"]);
+    expect(blocks()).toEqual([
+      { block_id: "paragraph-1", count: 1 },
+      { block_id: "paragraph", count: 2 },
+    ]);
+    expect(session.projectionDirty).toBe(true);
+    await local.project(session);
+    expect(texts()).toEqual(["乙", "后先甲"]);
+    expect(db.prepare("SELECT count FROM contents WHERE id=7").pluck().get()).toBe(4);
+    expect(
+      db
+        .prepare(
+          "SELECT node_id,block_id FROM content_document_node_blocks WHERE content_id=7 ORDER BY node_id"
+        )
+        .all()
+    ).toEqual([
+      { node_id: "paragraph", block_id: "paragraph" },
+      { node_id: "paragraph-1", block_id: "paragraph-1" },
+    ]);
+    expect(session.projectionDirty).toBe(false);
+  });
+
+  it("首次局部拆块期间同一修订的检查点被替换，旧候选不能覆盖新状态", async () => {
+    const { local, localSessions, localId, db } = await setup(false, ["甲", "乙"]);
+    const session = must(localSessions.get(localId));
+    await local.project(session);
+    const before = must(ContentDocumentTable.read(db, 7));
+    const peer = ContentDocumentStateTable.restore(must(ContentDocumentStateTable.read(db, 7)));
+    const tree = new NodeTree(session.doc);
+    cleanup.push(
+      () => tree.dispose(),
+      () => peer.destroy()
+    );
+    peer.getText("title").insert(0, "新标题");
+    const replacement = ContentDocumentStateTable.capture(peer);
+    tree.insertText("paragraph-1", 0, "本机", {});
+    duringContentJob("blocks", () => {
+      db.transaction(() => ContentDocumentStateTable.commit(db, 7, before.revision, replacement))();
+    });
+    await expect(local.project(session)).rejects.toThrow();
+    expect(ContentDocumentStateTable.read(db, 7)?.hash).toBe(replacement.hash);
+    expect(ContentDocumentTable.read(db, 7)).toEqual(before);
+    expect(session.projectionDirty).toBe(true);
+    expect(readNodeDocument(session.doc).content[1].children?.[0].text).toBe("本机乙");
   });
 
   it("投影期间的新输入与落库失败不会被当成本轮已保存", async () => {

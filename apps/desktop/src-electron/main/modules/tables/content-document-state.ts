@@ -30,6 +30,12 @@ function assertComplete(doc: Y.Doc): void {
 }
 
 export class ContentDocumentStateTable {
+  static exists(db: Database.Database, contentId: number) {
+    return Boolean(
+      db.prepare("SELECT 1 FROM content_document_states WHERE content_id=?").get(contentId)
+    );
+  }
+
   static capture(doc: Y.Doc, encoded?: Uint8Array): ContentDocumentState {
     assertComplete(doc);
     const state = encoded ?? Y.encodeStateAsUpdate(doc);
@@ -38,6 +44,10 @@ export class ContentDocumentStateTable {
   }
 
   static read(db: Database.Database, contentId: number): StoredContentDocumentState | undefined {
+    return this.baseline(db, contentId).checkpoint;
+  }
+
+  static baseline(db: Database.Database, contentId: number) {
     const row = db
       .prepare(
         "SELECT projection_revision,state_hash,state FROM content_document_states WHERE content_id=?"
@@ -51,14 +61,17 @@ export class ContentDocumentStateTable {
           FROM content_documents d WHERE d.content_id=?`)
         .pluck()
         .get(contentId);
-      if (established === 1 && !ContentDocumentIntents.initial(db, contentId))
+      const initial = established === 1 ? ContentDocumentIntents.initial(db, contentId) : undefined;
+      if (established === 1 && !initial)
         throw new Error("CONTENT_STATE_CONFLICT: 正文原检查点缺失，原数据已保留");
-      return;
+      return { initial };
     }
     const state = readDocumentState(row.state);
     if (state.byteLength > NODE_DOCUMENT_MAX_BYTES || digest(state) !== row.state_hash)
       throw new Error("正文检查点摘要或容量不一致，原数据已保留");
-    return { projectionRevision: row.projection_revision, hash: row.state_hash, state };
+    return {
+      checkpoint: { projectionRevision: row.projection_revision, hash: row.state_hash, state },
+    };
   }
 
   static restore(checkpoint: ContentDocumentState): Y.Doc {

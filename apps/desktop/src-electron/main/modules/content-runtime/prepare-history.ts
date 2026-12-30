@@ -7,7 +7,9 @@ import {
 } from "@tau/database-replication/main/content-publication";
 import type { ContentSessionRuntime, ContentDatabase } from ".";
 import type { ContentPreparationResult } from "./prepare";
-import { readDocumentIdentity, validateNodeDocument } from "@tau/collaboration";
+import { readDocumentIdentity } from "@tau/collaboration";
+import { currentEditState } from "../collaboration/edit-state";
+import { runContentJob } from "./preparation-worker";
 import { contentDemotionKey } from "./local-content-demotion";
 import type { RuntimeSession } from "../collaboration/types";
 import { localContentHistoryId } from "../collaboration/session-identity";
@@ -82,24 +84,39 @@ export async function prepareContentHistory(
     .pluck()
     .get(documentId);
   if (typeof history !== "string") return false;
-  const { cachePrefix, cached } = runtime.store.db.transaction(() => ({
-    cachePrefix: historyCachePrefix(runtime.store.db, session.info.id, history),
-    cached: runtime.store.load(session.info.id),
-  }))();
-  const current = ContentDocumentStateTable.restore(checkpoint);
-  try {
-    const before = Y.encodeStateAsUpdate(current);
-    Y.applyUpdate(current, Y.encodeStateAsUpdate(cached.doc));
+  const cache = runtime.store.db;
+  const { cachePrefix, cached } = cache.transaction(() => {
+    const cachePrefix = historyCachePrefix(cache, session.info.id, history);
+    const encoded = currentEditState(session);
+    // 新会话尚无增量且三份完整编码一致时，无须再展开并合并两份相同的 Y.Doc。
     if (
-      current.store.pendingStructs ||
-      current.store.pendingDs ||
-      !Buffer.from(Y.encodeStateAsUpdate(current)).equals(Buffer.from(before))
-    ) {
-      trace?.at("history-cache-not-covered", {
-        pendingStructs: !!current.store.pendingStructs,
-        pendingDeletes: !!current.store.pendingDs,
-      });
-      return false;
+      !checkActivation &&
+      encoded &&
+      Buffer.from(checkpoint.state).equals(encoded) &&
+      cache
+        .prepare(`SELECT 1 FROM sessions WHERE id=@id AND state_hash=@hash AND state=@state
+          AND json_extract(metadata,'$.id')=@id AND NOT EXISTS(SELECT 1 FROM updates WHERE document_id=@id)`)
+        .get({ id: session.info.id, hash: checkpoint.hash, state: checkpoint.state })
+    )
+      return { cachePrefix, cached: undefined };
+    return { cachePrefix, cached: runtime.store.load(session.info.id) };
+  })();
+  const current = cached ? ContentDocumentStateTable.restore(checkpoint) : session.doc;
+  try {
+    if (cached) {
+      const before = Y.encodeStateAsUpdate(current);
+      Y.applyUpdate(current, Y.encodeStateAsUpdate(cached.doc));
+      if (
+        current.store.pendingStructs ||
+        current.store.pendingDs ||
+        !Buffer.from(Y.encodeStateAsUpdate(current)).equals(Buffer.from(before))
+      ) {
+        trace?.at("history-cache-not-covered", {
+          pendingStructs: !!current.store.pendingStructs,
+          pendingDeletes: !!current.store.pendingDs,
+        });
+        return false;
+      }
     }
     const identity = readDocumentIdentity(current);
     trace?.at("history-archive");
@@ -184,8 +201,10 @@ export async function prepareContentHistory(
     }
     return true;
   } finally {
-    current.destroy();
-    cached.doc.destroy();
+    if (cached) {
+      current.destroy();
+      cached.doc.destroy();
+    }
   }
 }
 
@@ -220,17 +239,13 @@ export async function prepareInstalledHistory(
       UNION ALL SELECT 1 FROM cache_recovery_adoptions WHERE cache_id=@id
       LIMIT 1`)
       .get({ id, history, demotion: contentDemotionKey(id) });
-  if (hasLocalInput() || source.pendingIntents().length) return;
+  if (hasLocalInput() || !ContentDocumentStateTable.exists(db, contentId)) return;
   const checkpoint = source.checkpoint();
-  if (!checkpoint || checkpoint.projectionRevision !== revision) return;
-  const doc = ContentDocumentStateTable.restore(checkpoint);
-  try {
-    if (readDocumentIdentity(doc).documentId !== documentId) return;
-    await validateNodeDocument(doc, undefined, undefined, { allowLocalResources: true });
-  } finally {
-    doc.destroy();
-  }
+  if (!checkpoint || checkpoint.projectionRevision !== revision || source.pendingIntents().length)
+    return;
+  const identity = await runContentJob("inspect", checkpoint.state);
   check();
+  if (identity.documentId !== documentId) return;
   if (!history) return;
   const cachePrefix = historyCachePrefix(runtime.store.db, id, history);
   const current = source.head();

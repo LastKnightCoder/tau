@@ -186,7 +186,7 @@ describe("冷缓存恢复与资料库切换", () => {
     tree.insertText("paragraph", 0, "退出保全🙂", {});
     tree.dispose();
     db.exec(
-      "CREATE TEMP TRIGGER reject_exit_projection BEFORE UPDATE OF content ON content_document_blocks BEGIN SELECT RAISE(ABORT,'主库暂不可写'); END"
+      "CREATE TEMP TRIGGER reject_exit_projection BEFORE UPDATE ON content_document_states BEGIN SELECT RAISE(ABORT,'主库暂不可写'); END"
     );
     await expect(local.drainDatabase({ reason: "quit" })).rejects.toThrow("主库暂不可写");
     preserveSessionCheckpoints(sessionRuntime, { reason: "quit" });

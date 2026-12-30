@@ -14,8 +14,9 @@ import { bindingMatches } from "../collaboration/content-repository";
 import { ContentDocumentTable } from "../tables/content-document";
 import { ContentDocumentBlocks } from "../tables/content-document-blocks";
 import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
+import { readContractDictionary } from "@tau/database-replication/main/content-contract-store";
 import { ContentDocumentStateTable } from "../tables/content-document-state";
-import { projectContentTitle } from "../collaboration/content-sessions";
+import { findContentTitle, projectContentTitle } from "../collaboration/content-sessions";
 import { ContentDocumentIntents } from "../tables/content-document-intents";
 import { preserveUnavailableContentRows } from "./legacy-resources";
 import type {
@@ -74,6 +75,27 @@ export class SqliteContentProjection implements ContentProjectionStore {
     };
   }
 
+  // 传递原始编码，避免大段中文在主线程反复转码。
+  readSnapshot() {
+    const row = this.db
+      .prepare<
+        [number],
+        { content: Buffer; count: number; contract_ids: string; revision: string }
+      >(
+        `SELECT CAST(c.content AS BLOB) AS content,c.count,d.contract_ids,d.revision FROM content_snapshots c
+        JOIN content_documents d ON c.id=d.content_id WHERE c.id=?`
+      )
+      .get(this.source.contentId);
+    if (!row) throw new Error("正文记录不存在，无法投影");
+    return {
+      content: row.content,
+      count: row.count,
+      encoding: this.db.pragma("encoding", { simple: true }) as string,
+      contracts: readContractDictionary(this.db, row.contract_ids),
+      revision: row.revision,
+    };
+  }
+
   async commitCheckpoint(write: ContentProjectionWrite, check: () => void) {
     if (write.checkpoint && write.checkpoint.state.byteLength >= 64 * 1024) await yieldTask();
     check();
@@ -102,6 +124,17 @@ export class SqliteContentProjection implements ContentProjectionStore {
       const head = this.readHead();
       if (write.documentId !== head.documentId || write.expectedStateHash !== head.stateHash)
         throw new Error("正文检查点已变化，原输入已保留");
+      if (
+        write.expectedTitle !== undefined &&
+        write.expectedTitle !== findContentTitle(db, source.contentId)
+      )
+        throw new Error("正文投影期间标题已变化，原输入已保留");
+      if (
+        write.kind === "snapshot" &&
+        write.comparedRevision !== undefined &&
+        write.comparedRevision !== head.revision
+      )
+        throw new Error("首次对账期间正文修订已变化，原输入已保留");
       if (write.checkpoint && write.checkpoint.hash !== head.stateHash)
         preserveUnavailableContentRows(db, source.contentId, write.checkpoint.state);
       const { changed, writtenBlocks } =
@@ -155,6 +188,13 @@ export class SqliteContentProjection implements ContentProjectionStore {
   ): boolean {
     const { db, source } = this;
     if (documentId !== write.documentId) throw new Error("正文身份已变化，请重新打开当前正文");
+    if (
+      write.comparedRevision !== undefined &&
+      write.changes &&
+      !write.changes.content &&
+      !write.changes.contracts
+    )
+      return false;
     const previous = ContentDocumentTable.read(db, source.contentId);
     if (!previous) throw new Error("正文记录不存在，无法投影");
     const contentChanged =

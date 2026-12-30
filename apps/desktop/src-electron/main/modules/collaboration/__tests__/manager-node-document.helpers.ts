@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { vi } from "vitest";
 import type { HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 import type { SharedDocumentInfo, CollaborationState } from "@tau/collaboration";
@@ -12,6 +13,7 @@ import type { IpcMainInvokeEvent } from "electron";
 import { createServer } from "../../../../../../collaboration-server/src/server";
 import { CollaborationManager } from "../index";
 import type { ContentSessionRuntime } from "../../content-runtime";
+import type { ContentJob } from "../../content-runtime/preparation-worker";
 import { createLocalContentRuntime } from "../../content-runtime/composition";
 import { createDesktopContentServices } from "../../content-runtime/desktop-services";
 import { CollaborationLocalStore } from "../local-store";
@@ -26,6 +28,20 @@ import { unregisterContentSession } from "../content-sessions";
 import type { DocumentDrain, DocumentDrainScope } from "../../durable-document-lifecycle";
 import { cleanup, host } from "./manager-node-document.mocks";
 import { must } from "../../../test-support";
+
+// 在真实线程派发后、主进程消费回执前插入并发事件。
+export function duringContentJob(kind: ContentJob["kind"], run: () => void) {
+  const send = Worker.prototype.postMessage;
+  const transport = vi.spyOn(Worker.prototype, "postMessage");
+  transport.mockImplementation(function (this: Worker, ...args) {
+    send.apply(this, args);
+    const message: unknown = args[0];
+    if (!message || typeof message !== "object" || !("kind" in message) || message.kind !== kind)
+      return;
+    transport.mockRestore();
+    run();
+  });
+}
 
 export type Runtime = {
   content: Pick<

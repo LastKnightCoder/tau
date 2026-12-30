@@ -1,5 +1,5 @@
 import { pendingReplicaPreparation } from "../database-replication/managed";
-import { readDocumentIdentity } from "@tau/collaboration";
+import { CollaborationError, readDocumentIdentity } from "@tau/collaboration";
 import * as Y from "yjs";
 import { isLegacyResourcePreparation } from "./legacy-resources";
 import { activationDiagnostics } from "../database-replication/activation-diagnostics";
@@ -13,6 +13,50 @@ import { pendingContentHistorySql } from "@tau/database-replication/main/content
 import { prepareReplicaSessionResources } from "./resource-preparation";
 import { replicaWriteTask } from "../database-replication/write-diagnostics";
 import { setImmediate } from "node:timers/promises";
+import { ContentDocumentIntents } from "../tables/content-document-intents";
+import { ContentDocumentStateTable } from "../tables/content-document-state";
+import { yieldContentTask } from "./preparation-worker";
+
+interface OversizedContent {
+  documentId: string;
+  revision: string;
+  watermark?: string;
+  retryAt: number;
+}
+
+const oversized = new WeakMap<ContentDatabase["db"], Map<number, OversizedContent>>();
+
+// 每秒轮询不能反复重建超限正文。仅推迟同一连接、同一版本且没有新输入的后台初始化。
+async function openForBackgroundInitialization(
+  runtime: ContentSessionRuntime,
+  binding: ContentDatabase,
+  contentId: number,
+  documentId: string,
+  revision: string
+) {
+  const { db } = binding;
+  const watermark = ContentDocumentIntents.watermark(db, contentId);
+  const entries = oversized.get(db);
+  const previous = entries?.get(contentId);
+  if (
+    previous?.documentId === documentId &&
+    previous.revision === revision &&
+    previous.watermark === watermark &&
+    Date.now() < previous.retryAt
+  )
+    return;
+  entries?.delete(contentId);
+  try {
+    return await runtime.open(binding, { contentId });
+  } catch (error) {
+    if (error instanceof CollaborationError && error.code === "DOCUMENT_TOO_LARGE") {
+      const failures = oversized.get(db) ?? new Map<number, OversizedContent>();
+      failures.set(contentId, { documentId, revision, watermark, retryAt: Date.now() + 60_000 });
+      oversized.set(db, failures);
+    }
+    throw error;
+  }
+}
 
 export type ContentPreparationResult =
   | {
@@ -92,14 +136,27 @@ export async function prepareContent(
     (pendingReplicaPreparation(db) ||
       (session && (session.agentEditCount || runtime.projecting.has(session))));
   if (busy()) return { status: "pending", contentId };
-  repository.checkpoint();
+  if (session) repository.checkpoint();
   const borrowed = Boolean(session);
   try {
     if (!session) {
-      const opened = await runtime.open(binding, { contentId });
+      const { documentId, revision } = original;
+      const opened =
+        background &&
+        !prepareResources &&
+        documentId &&
+        revision &&
+        !ContentDocumentStateTable.exists(db, contentId)
+          ? await openForBackgroundInitialization(runtime, binding, contentId, documentId, revision)
+          : await runtime.open(binding, { contentId });
       check();
+      if (!opened) return { status: "pending", contentId };
       if (opened.mode !== "local" || repository.shared()) return { status: "shared", contentId };
       session = runtime.requireSession(opened.documentId);
+      if (background) {
+        await yieldContentTask();
+        assertCurrent();
+      }
     }
     trace?.at("session-ready", {
       borrowed,

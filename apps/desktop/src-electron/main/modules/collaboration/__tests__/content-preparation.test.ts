@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import log from "electron-log";
 import * as Y from "yjs";
+import * as preparation from "../../content-runtime/preparation-worker";
 import { withLegacyResourcePreparation } from "../../content-runtime/legacy-resources";
 import { ReplicaResourceFiles } from "../../database-replication/resource-files";
 import { gunzipSync } from "node:zlib";
@@ -15,8 +16,12 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { writeFileSync, createReadStream, mkdirSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
+import { Worker } from "node:worker_threads";
+import { once } from "node:events";
 import {
+  NODE_DOCUMENT_MAX_BYTES,
   NodeTree,
+  createInitialNodeDocument,
   readDocumentIdentity,
   readNodeDocument,
   contentProjectionsEqual,
@@ -34,11 +39,12 @@ import { ensureMainSchema } from "../../main-schema";
 import ArticleTable from "../../tables/article";
 import PluginDataTable from "../../tables/plugin-data";
 import { unregisterContentSession } from "../content-sessions";
-import { setup } from "./manager-node-document.helpers";
+import { duringContentJob, setup } from "./manager-node-document.helpers";
 import { must } from "../../../test-support";
 import { ReplicaDriver } from "../../database-replication/driver";
 import { ReplicaStore } from "@tau/database-replication/store";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
+import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
 import { managedReplicaDatabase } from "../../database-replication/managed";
 import { contentPublicationPolicy } from "../../database-replication/content-publication";
 import type { TablePolicy } from "@tau/db-schema/replication";
@@ -1296,6 +1302,182 @@ describe("正文后台准备", () => {
     });
     expect(body(f, 7)).toBe("晚到本轮正文");
   });
+
+  it("超限正文保留待处理输入，后台暂停重复建档，新输入和显式打开仍立即尝试", async () => {
+    // 超限文档曾在自动保存的每次轮询里重建，持续阻塞主进程。
+    const f = await setup();
+    host.replicaTables.add("content_document_states");
+    addColdContent(f, 8);
+    const before = must(ContentDocumentTable.read(f.db, 8), "初始正文");
+    const text = "a".repeat(NODE_DOCUMENT_MAX_BYTES);
+    ContentDocumentTable.commit(
+      f.db,
+      8,
+      { ...before, content: [{ ...before.content[0], children: [{ text }] }] },
+      { installDocument: true, expectedRevision: before.revision, count: text.length }
+    );
+    f.db.exec("UPDATE articles SET title='第一次改名' WHERE id=8");
+    const pending = ContentDocumentIntents.watermark(f.db, 8);
+    expect(pending).toEqual(expect.any(String));
+    const prepare = async () =>
+      (await f.sessionRuntime.preparePendingContent())?.results.find(item => item.contentId === 8);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    expect(await prepare()).toMatchObject({ status: "failed" });
+    addColdContent(f, 9);
+    expect(await prepare()).toMatchObject({ status: "pending" });
+    expect(body(f, 9)).toBe("正文");
+    await expect(f.sessionRuntime.open(binding(f), { contentId: 8 })).rejects.toMatchObject({
+      code: "DOCUMENT_TOO_LARGE",
+    });
+    expect(ContentDocumentIntents.watermark(f.db, 8)).toBe(pending);
+    expect(ContentDocumentStateTable.read(f.db, 8)).toBeUndefined();
+    f.db.exec("UPDATE articles SET title='再次改名' WHERE id=8");
+    expect(await prepare()).toMatchObject({ status: "failed" });
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    expect(await prepare()).toMatchObject({ status: "failed" });
+  });
+
+  it("首次打开期间同名库替换会丢弃迟到结果，重试仍与独立建档逐字节一致", async () => {
+    const f = await setup();
+    addColdContent(f, 8);
+    const replacement = new Database(f.db.name);
+    const open = () => f.sessionRuntime.open(f.event, { contentId: 8 });
+    try {
+      duringContentJob("initialize", () => host.databases.set("library", replacement));
+      await expect(open()).rejects.toThrow();
+      expect(ContentDocumentStateTable.read(f.db, 8)).toBeUndefined();
+      expect(f.sessionRuntime.findContent("library", 8)).toBeUndefined();
+    } finally {
+      host.databases.set("library", f.db);
+      replacement.close();
+    }
+    const { content, revision, documentId, contracts } = must(ContentDocumentTable.read(f.db, 8));
+    const { sourceId } = must(ContentIdentityTable.library(f.db));
+    const expected = await createInitialNodeDocument(
+      { sourceId, documentId, revision },
+      { title: "原有标题", content, bannerBg: "", bannerPosition: "center" },
+      contracts
+    );
+    try {
+      await open();
+      expect(Uint8Array.from(must(ContentDocumentStateTable.read(f.db, 8)).state)).toEqual(
+        Y.encodeStateAsUpdate(expected)
+      );
+    } finally {
+      expected.destroy();
+    }
+  });
+
+  it("首次让出主线程时同一连接复用了正文编号，旧打开请求不能替新正文建档", async () => {
+    const f = await setup();
+    addColdContent(f, 8);
+    const open = () => f.sessionRuntime.open(f.event, { contentId: 8 });
+    const yieldTask = preparation.yieldContentTask;
+    vi.spyOn(preparation, "yieldContentTask").mockImplementationOnce(async () => {
+      await yieldTask();
+      f.db.exec(
+        "UPDATE contents SET create_time=2 WHERE id=8; UPDATE articles SET title='新正文' WHERE id=8"
+      );
+    });
+    await expect(open()).rejects.toThrow();
+    expect(f.sessionRuntime.findContent("library", 8)).toBeUndefined();
+    expect(ContentDocumentStateTable.read(f.db, 8)).toBeUndefined();
+    expect(ContentDocumentIntents.read(f.db, 8).map(entry => entry.kind)).toEqual([
+      "initial",
+      "title",
+    ]);
+    await expect(open()).resolves.toMatchObject({
+      title: "新正文",
+      source: { contentCreatedAt: 2 },
+    });
+  });
+
+  it("初始化锚回放期间标题改回原值，旧结果不能清除这两次改名", async () => {
+    const f = await setup();
+    addColdContent(f, 8);
+    f.db.exec("UPDATE articles SET title='当前标题' WHERE id=8");
+    let inTransaction: boolean | undefined;
+    duringContentJob("reconcile", () => {
+      inTransaction = f.db.inTransaction;
+      f.db.exec(
+        "UPDATE articles SET title='中间标题' WHERE id=8; UPDATE articles SET title='当前标题' WHERE id=8"
+      );
+    });
+    const prepare = () => f.sessionRuntime.preparePendingContent();
+    expect((await prepare())?.results).toMatchObject([{ contentId: 8, status: "failed" }]);
+    expect(inTransaction).toBe(false);
+    expect(ContentDocumentStateTable.read(f.db, 8)).toBeUndefined();
+    const intents = ContentDocumentIntents.read(f.db, 8);
+    expect(intents.map(entry => entry.kind)).toEqual(["initial", "title", "title", "title"]);
+    expect((await prepare())?.results).toMatchObject([{ contentId: 8, status: "prepared" }]);
+    expect(stored(f, 8).getText("title").toString()).toBe("当前标题");
+    expect(ContentDocumentIntents.read(f.db, 8)).toEqual([]);
+    expect(
+      f.db
+        .prepare(
+          "SELECT version_key FROM content_history_versions WHERE document_id='cold-8' AND version_key LIKE 'op:content-intent:%' ORDER BY sequence"
+        )
+        .pluck()
+        .all()
+    ).toEqual(intents.slice(1).map(intent => `op:content-intent:${intent.id}`));
+  });
+
+  it("校验已有检查点期间标题改回原值，不能用旧回执打开未对账的会话", async () => {
+    const f = await setup();
+    addColdContent(f, 8);
+    const open = () => f.sessionRuntime.open(f.event, { contentId: 8 });
+    await open();
+    await f.sessionRuntime.removeSession(must(f.sessionRuntime.findContent("library", 8)));
+    const before = must(ContentDocumentStateTable.read(f.db, 8));
+    duringContentJob("inspect", () => {
+      f.db.exec(
+        "UPDATE articles SET title='暂时改名' WHERE id=8; UPDATE articles SET title='原有标题' WHERE id=8"
+      );
+    });
+    await expect(open()).rejects.toThrow();
+    expect(f.sessionRuntime.findContent("library", 8)).toBeUndefined();
+    expect(ContentDocumentStateTable.read(f.db, 8)).toEqual(before);
+    expect(ContentDocumentIntents.read(f.db, 8).map(entry => entry.kind)).toEqual([
+      "title",
+      "title",
+    ]);
+    await open();
+    expect(ContentDocumentIntents.read(f.db, 8)).toEqual([]);
+    expect(stored(f, 8).getText("title").toString()).toBe("原有标题");
+  });
+
+  it.each(["中途退出", "超时"])(
+    "正文准备线程%s时保留待处理输入，后续正文和原文均可重新建档",
+    async failure => {
+      const f = await setup();
+      addColdContent(f, 8);
+      addColdContent(f, 9);
+      f.db.exec("UPDATE articles SET title='未完成' WHERE id=8");
+      const pending = ContentDocumentIntents.read(f.db, 8);
+      if (failure === "超时")
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldClearNativeTimers: true });
+      const dispatched = Promise.withResolvers<Worker>();
+      vi.spyOn(Worker.prototype, "postMessage").mockImplementationOnce(function (this: Worker) {
+        dispatched.resolve(this);
+      });
+      const rejected = expect(f.sessionRuntime.prepareContent(binding(f), 8)).rejects.toThrow(
+        failure === "超时" ? "正文准备超时" : "正文准备线程已退出"
+      );
+      const worker = await dispatched.promise;
+      const stopped = once(worker, "exit");
+      if (failure === "超时") {
+        await vi.runOnlyPendingTimersAsync();
+        vi.useRealTimers();
+      } else await worker.terminate();
+      await Promise.all([rejected, stopped]);
+      expect(ContentDocumentIntents.read(f.db, 8)).toEqual(pending);
+      expect(ContentDocumentStateTable.read(f.db, 8)).toBeUndefined();
+      await f.sessionRuntime.open(f.event, { contentId: 9 });
+      expect(body(f, 9)).toBe("正文");
+      await f.sessionRuntime.prepareContent(binding(f), 8);
+      expect(stored(f, 8).getText("title").toString()).toBe("未完成");
+    }
+  );
 
   it("坏检查点隔离到对应正文，分页继续准备其他正文且不遗漏早先失败项的重试", async () => {
     const f = await setup();

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   NODE_DOCUMENT_MAX_BYTES,
   type ContentDocumentIntent,
+  type ContentInitialState,
   type ContentIntentReplay,
   readContentInitialState,
 } from "@tau/collaboration";
@@ -48,15 +49,13 @@ export class ContentDocumentIntents {
     contentId: number,
     base: ContentDocumentState,
     entries: readonly ContentIntentReplay[],
-    initial?: ContentDocumentIntent
+    anchor?: ContentInitialState
   ): void {
     if (!db.inTransaction) throw new Error("正文意图历史必须与检查点同事务提交");
-    const all = this.read(db, contentId);
-    if (initial && this.initial(db, contentId)?.initial.id !== initial.id)
-      throw new Error("正文初始化锚已变化，原输入已保留");
-    if (!initial && all.some(record => record.kind === "initial"))
-      throw new Error("正文初始化锚尚未确认");
-    const intents = all.filter(record => record.kind !== "initial");
+    // 调用方在同一写事务中刚核验了完整初始化锚和有序输入，避免重复读取大载荷。
+    const initial = anchor?.initial;
+    const intents = anchor?.intents ?? this.read(db, contentId);
+    if (intents.some(record => record.kind === "initial")) throw new Error("正文初始化锚尚未确认");
     if (
       intents.length !== entries.length ||
       intents.some(

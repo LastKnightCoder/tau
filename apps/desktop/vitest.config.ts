@@ -1,15 +1,38 @@
 import { configDefaults, defineConfig } from "vitest/config";
+import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import path from "path";
 import { inkWasmPlugin } from "../../scripts/vite-ink-wasm.mjs";
+import { buildTestContentWorker, contentWorkerName } from "./scripts/build-test-content-worker.mjs";
 
 const emojiPicker = createRequire(
   path.resolve(__dirname, "../../packages/editor/package.json")
 ).resolve("@emoji-mart/react");
 
+// Vitest 直接加载主进程源码，Node 工作线程仍需要独立的可执行产物。
+const directory = path.join(tmpdir(), `tau-content-worker-${randomUUID()}`);
+const worker = path.join(directory, contentWorkerName);
+
 export default defineConfig({
-  plugins: [inkWasmPlugin()],
+  plugins: [
+    inkWasmPlugin(),
+    {
+      name: "test-content-worker",
+      async transform(_source, id) {
+        if (!id.endsWith("/content-runtime/preparation-worker.ts")) return;
+        const result = await buildTestContentWorker(__dirname, directory);
+        for (const input of Object.keys(result.metafile.inputs))
+          this.addWatchFile(path.resolve(input));
+      },
+      closeBundle() {
+        rmSync(directory, { recursive: true, force: true });
+      },
+    },
+  ],
   test: {
+    env: { TAU_TEST_CONTENT_WORKER: worker },
     environment: "jsdom",
     environmentMatchGlobs: [["src-electron/main/modules/__tests__/pi-*.test.ts", "node"]],
     setupFiles: ["./src/test-setup.ts"],

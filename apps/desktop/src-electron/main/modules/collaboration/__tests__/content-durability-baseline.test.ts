@@ -524,6 +524,54 @@ describe("正文耐久与投影的独立基准", () => {
     expect(f.state.hasDocumentDrafts("library")).toBe(false);
   });
 
+  it("首次拆块把白板从顶层移入新引用块，节点归属随之改变且实体不会被释放", async () => {
+    const f = await fixture(true);
+    const tree = new NodeTree(f.session.doc);
+    try {
+      const quote = await prepareContentContract("tau.blockquote", {
+        type: "blockquote",
+        dataVersion: 1,
+        kind: "block",
+      });
+      const relations = () => f.db.prepare("SELECT * FROM content_entity_relations").all();
+      const before = relations();
+      expect(before).toMatchObject([{ node_id: "board", entity_kind: "whiteboard-content" }]);
+      await tree.installContracts({ [quote.id]: quote.contract }, null);
+      tree.insertNode(
+        { type: "blockquote", collabId: "quote", tauContract: quote.id, children: [] },
+        null,
+        1,
+        null,
+        true
+      );
+      tree.moveNode("board", "quote", 0, null);
+      tree.removeNode("paragraph", null);
+      await f.runtime.project(f.session);
+      expect(sqlContent(f.db)).toMatchObject([
+        { collabId: "quote", children: [{ collabId: "board" }] },
+      ]);
+      expect(
+        f.db
+          .prepare(
+            "SELECT node_id,block_id FROM content_document_node_blocks WHERE content_id=7 ORDER BY node_id"
+          )
+          .all()
+      ).toEqual([
+        { node_id: "board", block_id: "quote" },
+        { node_id: "quote", block_id: "quote" },
+      ]);
+      expect(relations()).toEqual(before);
+      expect(
+        f.db.prepare("SELECT ref_count FROM white_board_contents WHERE id=21").pluck().get()
+      ).toBe(1);
+      expect(
+        f.db.prepare("SELECT content_id FROM white_board_content_pending_releases").all()
+      ).toEqual([]);
+    } finally {
+      tree.dispose();
+    }
+  });
+
   it("关系计数已执行后修订写入失败，块、引用、计数、回收登记与编辑记录全部回滚", async () => {
     const f = await fixture(true);
     const tree = new NodeTree(f.session.doc);
@@ -621,7 +669,7 @@ describe("正文耐久与投影的独立基准", () => {
       return localized;
     });
 
-    await expect(f.runtime.project(f.session)).rejects.toThrow("正文检查点已变化");
+    await expect(f.runtime.project(f.session)).rejects.toThrow("首次拆块期间正文修订已变化");
     if (!committed) throw new Error("另一路正文未提交");
     expect(committed.revision).not.toBe(observedRevision);
     expect(source.projectionRevision).toBe(committed.revision);

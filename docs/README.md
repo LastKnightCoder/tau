@@ -33,44 +33,44 @@ Notebook 阅读、跨资料检索、摘录与测验导入闪卡的契约见[桌�
 
 按持续需要执行的任务组织步骤和通过判据；架构事实链接到对应分篇，不复制过程记录。
 
-| 用途       | 指南                                                           |
-| ---------- | -------------------------------------------------------------- |
-| 开发接入   | [桌面页面与 UI](./guides/dev-desktop-ui.md)                    |
-| 开发接入   | [移动页面与浮层](./guides/dev-mobile-pages.md)                 |
-| 开发接入   | [移动端小组件与快捷入口](./guides/dev-mobile-widgets.md)       |
-| 开发接入   | [代码风格判据](./guides/dev-code-style.md)                     |
-| 开发接入   | [数据库变更](./guides/db-change-manual.md)                     |
-| 开发接入   | [增量数据库同步](./guides/dev-database-replication.md)         |
-| 开发接入   | [Schema 生成与建库](./guides/db-schema-workflow.md)            |
-| 开发接入   | [存量业务迁移](./guides/dev-domain-migration.md)               |
-| 开发接入   | [插件开发、排障与 Pi 扩展验收](./guides/plugin-development.md) |
-| 开发接入   | [桌面插件窗口](./guides/plugin-windows.md)                     |
-| 开发接入   | [跨端 SDK 与模板验证](./guides/plugin-portability-sdk.md)      |
-| 开发接入   | [跨端真实宿主校验](./guides/plugin-portability-hosts.md)       |
-| 质量与验证 | [复杂功能交付与验收](./guides/dev-feature-delivery.md)         |
-| 质量与验证 | [审查与复验](./guides/dev-review.md)                           |
-| 质量与验证 | [代码检查与格式化](./guides/development-quality.md)            |
-| 质量与验证 | [导入回归与容量](./guides/dev-import-validation.md)            |
-| 质量与验证 | [正文回归与容量](./guides/dev-content-verification.md)         |
-| 质量与验证 | [数据库重连](./guides/dev-database-reconnect.md)               |
-| 质量与验证 | [查询数据库](./guides/dev-query-database-verification.md)      |
-| 质量与验证 | [洞察与白板输入性能](./guides/dev-insight-performance.md)      |
-| 质量与验证 | [移动录音与转写](./guides/dev-mobile-recording.md)             |
-| 质量与验证 | [子 Agent 压测](./guides/dev-subagent-stress.md)               |
-| 质量与验证 | [模型出站验证](./guides/ops-model-request-validation.md)       |
-| 质量与验证 | [本地模型目录验证](./guides/dev-model-storage-verification.md) |
-| 运维与发行 | [客户端构建、安装与发布](./guides/ops-client-build-install.md) |
-| 运维与发行 | [构建体积与产物一致性](./guides/ops-build-size.md)             |
-| 运维与发行 | [macOS 签名与公证](./guides/ops-macos-code-signing.md)         |
-| 运维与发行 | [iOS 签名与分发](./guides/ops-ios-signing.md)                  |
-| 运维与发行 | [协作服务部署](./guides/ops-collaboration-deploy.md)           |
-| 运维与发行 | [桌面性能排查](./guides/ops-desktop-performance.md)            |
-| 运维与发行 | [白板协作发布前检查](./guides/ops-whiteboard-release.md)       |
-| 运维与发行 | [白板保存故障恢复](./guides/ops-whiteboard-save-recovery.md)   |
-| 运维与发行 | [个人记忆一次性清理](./guides/ops-personal-memory-cleanup.md)  |
-| 运维与发行 | [产品域名与服务入口](./guides/ops-taunote-domains.md)          |
-| 运维与发行 | [旧统计数据只读恢复](./guides/ops-telemetry-umami.md)          |
-| 文档       | [面向读者的文档写法](./guides/writing-reader-docs.md)          |
+| 用途       | 指南                                                            |
+| ---------- | --------------------------------------------------------------- |
+| 开发接入   | [桌面页面与 UI](./guides/dev-desktop-ui.md)                     |
+| 开发接入   | [移动页面与浮层](./guides/dev-mobile-pages.md)                  |
+| 开发接入   | [移动端小组件与快捷入口](./guides/dev-mobile-widgets.md)        |
+| 开发接入   | [代码风格判据](./guides/dev-code-style.md)                      |
+| 开发接入   | [数据库变更](./guides/db-change-manual.md)                      |
+| 开发接入   | [增量数据库同步](./guides/dev-database-replication.md)          |
+| 开发接入   | [Schema 生成与建库](./guides/db-schema-workflow.md)             |
+| 开发接入   | [存量业务迁移](./guides/dev-domain-migration.md)                |
+| 开发接入   | [插件开发、排障与 Pi 扩展验收](./guides/plugin-development.md)  |
+| 开发接入   | [桌面插件窗口](./guides/plugin-windows.md)                      |
+| 开发接入   | [跨端 SDK 与模板验证](./guides/plugin-portability-sdk.md)       |
+| 开发接入   | [跨端真实宿主校验](./guides/plugin-portability-hosts.md)        |
+| 质量与验证 | [复杂功能交付与验收](./guides/dev-feature-delivery.md)          |
+| 质量与验证 | [审查与复验](./guides/dev-review.md)                            |
+| 质量与验证 | [代码检查与格式化](./guides/development-quality.md)             |
+| 质量与验证 | [导入回归与容量](./guides/dev-import-validation.md)             |
+| 质量与验证 | [正文回归与容量](./guides/dev-content-verification.md)          |
+| 质量与验证 | [数据库重连](./guides/dev-database-reconnect.md)                |
+| 质量与验证 | [查询数据库](./guides/dev-query-database-verification.md)       |
+| 质量与验证 | [洞察与白板输入性能](./guides/dev-insight-performance.md)       |
+| 质量与验证 | [移动录音与转写](./guides/dev-mobile-recording.md)              |
+| 质量与验证 | [子 Agent 压测](./guides/dev-subagent-stress.md)                |
+| 质量与验证 | [模型出站验证](./guides/ops-model-request-validation.md)        |
+| 质量与验证 | [本地模型目录验证](./guides/dev-model-storage-verification.md)  |
+| 运维与发行 | [客户端构建、安装与发布](./guides/ops-client-build-install.md)  |
+| 运维与发行 | [构建体积与产物一致性](./guides/ops-build-size.md)              |
+| 运维与发行 | [macOS 签名与公证](./guides/ops-macos-code-signing.md)          |
+| 运维与发行 | [iOS 签名与分发](./guides/ops-ios-signing.md)                   |
+| 运维与发行 | [协作服务部署](./guides/ops-collaboration-deploy.md)            |
+| 运维与发行 | [桌面性能排查与长正文评测](./guides/ops-desktop-performance.md) |
+| 运维与发行 | [白板协作发布前检查](./guides/ops-whiteboard-release.md)        |
+| 运维与发行 | [白板保存故障恢复](./guides/ops-whiteboard-save-recovery.md)    |
+| 运维与发行 | [个人记忆一次性清理](./guides/ops-personal-memory-cleanup.md)   |
+| 运维与发行 | [产品域名与服务入口](./guides/ops-taunote-domains.md)           |
+| 运维与发行 | [旧统计数据只读恢复](./guides/ops-telemetry-umami.md)           |
+| 文档       | [面向读者的文档写法](./guides/writing-reader-docs.md)           |
 
 插件中心部署另见 [插件中心运维手册](/apps/plugin-portal/infra/运维手册.md)。
 
@@ -83,6 +83,8 @@ Notebook 阅读、跨资料检索、摘录与测验导入闪卡的契约见[桌�
 [个人偏好](./preferences.md)保存用户的设计、交互和协作偏好。
 
 ## tasks/ — 进行中任务
+
+[桌面首次同步的旧正文起点恢复](./tasks/desktop-legacy-history.md) 记录旧历史校验、现稿确认与保全边界。
 
 [资料库资源统一](./tasks/library-resources/README.md) 说明托管附件如何独立于同步保存，以及 HTML 预览、系统打开副本和旧引用转换的分阶段方案。
 

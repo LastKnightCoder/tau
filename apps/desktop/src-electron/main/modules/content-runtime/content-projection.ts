@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import { basename } from "node:path";
+import isEqual from "lodash/isEqual";
 import {
   NODE_DOCUMENT_VERSION,
   readNodeDocument,
@@ -8,6 +9,8 @@ import {
   type ContentNode,
 } from "@tau/collaboration";
 import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
+import { INLINE_CONTENT_STORAGE_VERSION } from "@tau/db-schema";
+import type { ContentBlockWrite } from "../tables/content-document-blocks";
 import databaseModule from "../database";
 import { prepareReplicaWrite } from "../database-replication/managed";
 import { currentEditState, rememberEditState } from "../collaboration/edit-state";
@@ -29,6 +32,7 @@ import type { ContentSessionRuntime } from "./index";
 import { reconcileContentState } from "./reconcile-content-state";
 import { refreshReplicaSession } from "./replication";
 import { prepareReplicaSessionResources } from "./resource-preparation";
+import { runContentJob, yieldContentTask } from "./preparation-worker";
 
 export interface ContentProjectionHead {
   documentId: string;
@@ -43,19 +47,14 @@ export type ContentProjectionWrite = {
   title: string;
   checkpoint?: ContentDocumentState;
   expectedStateHash?: string;
+  expectedTitle?: string;
 } & (
   | { kind: "state"; expectedRevision: string }
-  | {
-      kind: "blocks";
-      expectedRevision: string;
-      blocks: ContentNode[];
-      order?: readonly string[];
-      count: (content: ContentNode[]) => number;
-      countRules: string;
-    }
+  | ({ kind: "blocks" } & ContentBlockWrite)
   | {
       kind: "snapshot";
       expectedRevision: string | undefined;
+      comparedRevision?: string;
       content: ContentNode[];
       count: number;
       changes?: { content: boolean; contracts: boolean };
@@ -64,6 +63,13 @@ export type ContentProjectionWrite = {
 
 export interface ContentProjectionStore {
   readHead(): ContentProjectionHead;
+  readSnapshot(): {
+    content: Buffer;
+    encoding: string;
+    count: number;
+    contracts: ContentContractDictionary;
+    revision: string;
+  };
   commitCheckpoint(
     write: ContentProjectionWrite,
     check: () => void
@@ -258,6 +264,19 @@ export async function projectSession(
     };
     if (changes && head.revision !== expectedRevision)
       throw new Error("正文投影修订冲突，已保留原缓存并暂停写入");
+    const targetCurrent = () => {
+      checkScope?.();
+      if (
+        database.open &&
+        databaseModule.getDatabase(source.databaseName) === database &&
+        runtime.sessions.get(session.info.id) === session &&
+        session.info.source === source
+      )
+        return true;
+      session.projectionDirty = true;
+      reportContentSaveIssue(session, "target-changed");
+      return false;
+    };
     let write: ContentProjectionWrite;
     if (!changes || changes.content || changes.contracts) {
       const tree = session.projectionTree;
@@ -268,6 +287,12 @@ export async function projectSession(
         incrementalScope.changes.content &&
         (session.projectionStructure ?? 0) > incrementalScope.confirmed.content
       );
+      const initialSplit =
+        local &&
+        incrementalScope?.changes.content &&
+        head.formatVersion === INLINE_CONTENT_STORAGE_VERSION;
+      const expectedTitle =
+        local && (!incrementalScope || initialSplit) ? repository.title() : undefined;
       path = !incrementalScope
         ? "reconcile"
         : structural
@@ -308,46 +333,78 @@ export async function projectSession(
         content = value.content;
       }
       selectedBlocks = content.length;
+      const largePreparation =
+        local &&
+        (!incrementalScope || initialSplit) &&
+        checkpoint &&
+        checkpoint.state.byteLength >= 64 * 1024;
+      if (largePreparation) await yieldContentTask();
+      if (!targetCurrent()) return;
       if (incrementalScope) {
         if (!expectedRevision) throw new Error("增量投影缺少基准修订");
         write = {
           kind: "blocks",
           ...common,
           expectedRevision,
+          expectedTitle,
           blocks: content,
           order: structural ? content.map(node => String(node.collabId)) : undefined,
           count: blocks => getContentLength(blocks as import("slate").Descendant[]),
           countRules: JSON.stringify(desktopContentMetrics.rules),
         };
+        if (initialSplit && (content.length || structural)) {
+          const previous = projection.readSnapshot();
+          if (previous.revision !== expectedRevision) throw new Error("首次拆块期间正文修订已变化");
+          const prepared = await runContentJob("blocks", {
+            expectedRevision,
+            previous: previous.content,
+            encoding: previous.encoding,
+            blocks: content,
+            order: write.order,
+            contracts,
+            countRules: write.countRules,
+          });
+          write.prepared = { ...prepared, previous: previous.content };
+        }
       } else {
+        const previous = local ? projection.readSnapshot() : undefined;
+        if (previous && previous.revision !== head.revision)
+          throw new Error("首次对账期间正文修订已变化，原输入已保留");
+        const contractsChanged = previous && !isEqual(previous.contracts, contracts);
+        const prepared = previous
+          ? await runContentJob("snapshot", {
+              previous: previous.content,
+              encoding: previous.encoding,
+              content,
+              unchangedCount: !changes && !contractsChanged ? previous.count : undefined,
+              countRules: JSON.stringify(desktopContentMetrics.rules),
+            })
+          : undefined;
         write = {
           kind: "snapshot",
           ...common,
           expectedRevision,
+          expectedTitle,
           content,
-          count: getContentLength(content as import("slate").Descendant[]),
-          changes,
+          count: prepared?.count ?? getContentLength(content as import("slate").Descendant[]),
+          comparedRevision: previous?.revision,
+          changes:
+            changes ??
+            (prepared && contractsChanged !== undefined
+              ? {
+                  content: prepared.contentChanged,
+                  contracts: contractsChanged,
+                }
+              : undefined),
         };
       }
+      if (largePreparation) await yieldContentTask();
     } else {
       path = "state";
       write = { ...common, kind: "state", expectedRevision: head.revision };
     }
     stage = "commit";
     // 资源本地化后仍可能遇到独占安装。等待期间不能推进本轮快照的修订。
-    const targetCurrent = () => {
-      checkScope?.();
-      if (
-        database.open &&
-        databaseModule.getDatabase(source.databaseName) === database &&
-        runtime.sessions.get(session.info.id) === session &&
-        session.info.source === source
-      )
-        return true;
-      session.projectionDirty = true;
-      reportContentSaveIssue(session, "target-changed");
-      return false;
-    };
     if (!targetCurrent()) return;
     const ready = prepareReplicaWrite(database);
     if (ready) {

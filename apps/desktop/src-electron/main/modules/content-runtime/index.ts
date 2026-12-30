@@ -110,7 +110,7 @@ export interface ContentRuntimeStorage {
     | "prepareWrite"
     | "commitCheckpoint"
     | "pendingIntents"
-    | "initial"
+    | "baseline"
     | "title"
   >;
   projection(

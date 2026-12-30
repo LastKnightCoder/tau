@@ -13,6 +13,11 @@ import {
 import type { ContentEntityRelation } from "@tau/db-schema/content-identities";
 import type { ContentNode } from "@tau/collaboration";
 import { inspectStoredContent } from "@tau/database-replication/main/content-document";
+import {
+  prepareBlocks,
+  planBlockChanges,
+  type PreparedBlocks,
+} from "../content-runtime/prepare-blocks";
 import { applyContentEntityRelations } from "./content-entity-relations";
 
 interface BlockRow {
@@ -22,6 +27,20 @@ interface BlockRow {
   count: number;
 }
 
+interface RelationRow {
+  node_id: string;
+  slot: string;
+  source_id: string;
+  entity_kind: ContentEntityRelation["target"]["kind"];
+  entity_id: string;
+}
+
+const relation = (row: RelationRow): ContentEntityRelation => ({
+  nodeId: row.node_id,
+  slot: row.slot,
+  target: { sourceId: row.source_id, kind: row.entity_kind, entityId: row.entity_id },
+});
+
 export interface ContentBlockWrite {
   documentId: string;
   expectedRevision: string;
@@ -30,33 +49,32 @@ export interface ContentBlockWrite {
   order?: readonly string[];
   count: (content: ContentNode[]) => number;
   countRules: string;
+  prepared?: PreparedBlocks & { previous: Buffer };
 }
 
-const identities = (node: ContentNode): string[] => {
-  const result: string[] = [];
-  const visit = (value: ContentNode) => {
-    if (!value.children) return;
-    result.push(String(value.collabId));
-    value.children.forEach(visit);
-  };
-  visit(node);
-  return result;
-};
-
 export class ContentDocumentBlocks {
-  private static initialize(
-    db: Database.Database,
-    contentId: number,
-    count: ContentBlockWrite["count"],
-    rules: string,
-    contracts: ContentContractDictionary
-  ) {
-    const row = db.prepare("SELECT content FROM contents WHERE id=?").get(contentId) as
-      | { content: string | null }
-      | undefined;
+  private static initialize(db: Database.Database, contentId: number, value: ContentBlockWrite) {
+    const { count, countRules: rules, contracts, prepared } = value;
+    const row = db
+      .prepare("SELECT CAST(content AS BLOB) AS content FROM contents WHERE id=?")
+      .get(contentId) as { content: Buffer | null } | undefined;
     if (!row) throw new Error("正文已删除，不能重新创建");
+    if (prepared && !row.content?.equals(prepared.previous))
+      throw new Error("首次拆块期间正文已变化，原输入已保留");
+    const initial =
+      row.content === null
+        ? undefined
+        : (prepared ??
+          prepareBlocks(
+            {
+              ...value,
+              previous: row.content,
+              encoding: db.pragma("encoding", { simple: true }) as string,
+            },
+            count
+          ));
     let cost = 0;
-    if (row.content === null) {
+    if (!initial) {
       const current = db
         .prepare("SELECT rules FROM content_document_block_counts WHERE content_id=?")
         .get(contentId) as { rules: string } | undefined;
@@ -86,7 +104,7 @@ export class ContentDocumentBlocks {
         update.run(count([node]), contentId, block.block_id);
       }
     } else {
-      const nodes = JSON.parse(row.content) as ContentNode[];
+      cost = initial.cost;
       db.prepare("DELETE FROM content_document_blocks WHERE content_id=?").run(contentId);
       const insertBlock = db.prepare(
         "INSERT INTO content_document_blocks(content_id,block_id,position,content,count) VALUES (?,?,?,?,?)"
@@ -94,12 +112,10 @@ export class ContentDocumentBlocks {
       const insertNode = db.prepare(
         "INSERT INTO content_document_node_blocks(content_id,node_id,block_id) VALUES (?,?,?)"
       );
-      nodes.forEach((node, position) => {
-        cost += inspectStoredContent([node], contracts).cost;
-        const id = String(node.collabId);
-        insertBlock.run(contentId, id, position, JSON.stringify(node), count([node]));
-        for (const nodeId of identities(node)) insertNode.run(contentId, nodeId, id);
-      });
+      for (const { id, position, content, count, nodeIds } of initial.blocks) {
+        insertBlock.run(contentId, id, position, content, count);
+        for (const nodeId of nodeIds) insertNode.run(contentId, nodeId, id);
+      }
     }
     if (cost > 500_000) throw new Error("正文数据超过预算");
     db.prepare(
@@ -112,7 +128,98 @@ export class ContentDocumentBlocks {
     db.prepare(
       "INSERT INTO content_document_block_counts(content_id,rules) VALUES (?,?) ON CONFLICT(content_id) DO UPDATE SET rules=excluded.rules"
     ).run(contentId, JSON.stringify({ metrics: rules, cost }));
-    return cost;
+    return initial ?? cost;
+  }
+
+  private static planChanges(
+    db: Database.Database,
+    contentId: number,
+    value: ContentBlockWrite,
+    previousCost: number
+  ) {
+    const read = db.prepare<[number, string], BlockRow>(
+      "SELECT block_id,position,content,count FROM content_document_blocks WHERE content_id=? AND block_id=?"
+    );
+    return planBlockChanges(
+      value,
+      previousCost,
+      value.count,
+      id => read.get(contentId, id),
+      () =>
+        db
+          .prepare(
+            "SELECT block_id FROM content_document_blocks WHERE content_id=? ORDER BY position,block_id"
+          )
+          .pluck()
+          .all(contentId) as string[]
+    );
+  }
+
+  private static clearInitialRelations(
+    db: Database.Database,
+    documentId: string,
+    previousNodes: Set<string>
+  ) {
+    if (!previousNodes.size) return [];
+    const rows = db
+      .prepare<[string], RelationRow>(
+        "SELECT node_id,slot,source_id,entity_kind,entity_id FROM content_entity_relations WHERE document_id=?"
+      )
+      .all(documentId)
+      .filter(row => previousNodes.has(row.node_id));
+    const remove = db.prepare(
+      "DELETE FROM content_entity_relations WHERE document_id=? AND node_id=? AND slot=?"
+    );
+    for (const row of rows) remove.run(documentId, row.node_id, row.slot);
+    return rows.map(relation);
+  }
+
+  private static applyChanges(
+    db: Database.Database,
+    contentId: number,
+    value: ContentBlockWrite,
+    { changed, removed }: ReturnType<typeof planBlockChanges>
+  ) {
+    const before: ContentEntityRelation[] = [];
+    const affected = new Set([...changed.map(block => block.id), ...removed]);
+    const oldRelations = db.prepare(
+      "SELECT r.node_id,r.slot,r.source_id,r.entity_kind,r.entity_id FROM content_entity_relations r JOIN content_document_node_blocks n ON n.content_id=? AND n.node_id=r.node_id WHERE r.document_id=? AND n.block_id=?"
+    );
+    const clearRelations = db.prepare(
+      "DELETE FROM content_entity_relations WHERE document_id=? AND node_id IN (SELECT node_id FROM content_document_node_blocks WHERE content_id=? AND block_id=?)"
+    );
+    const clearNodes = db.prepare(
+      "DELETE FROM content_document_node_blocks WHERE content_id=? AND block_id=?"
+    );
+    for (const id of affected) {
+      const rows = oldRelations.all(contentId, value.documentId, id) as RelationRow[];
+      before.push(...rows.map(relation));
+      clearRelations.run(value.documentId, contentId, id);
+      clearNodes.run(contentId, id);
+    }
+    const insertBlock = db.prepare(
+      "INSERT INTO content_document_blocks(content_id,block_id,position,content,count) VALUES (?,?,?,?,?)"
+    );
+    // UPSERT 的更新分支会覆盖任务身份触发器的冲突策略，已有块须直接更新。
+    const updateBlock = db.prepare(
+      "UPDATE content_document_blocks SET position=?,content=?,count=? WHERE content_id=? AND block_id=?"
+    );
+    const insertNode = db.prepare(
+      "INSERT INTO content_document_node_blocks(content_id,node_id,block_id) VALUES (?,?,?)"
+    );
+    for (const block of changed) {
+      if (block.update)
+        updateBlock.run(block.position, block.content, block.count, contentId, block.id);
+      else insertBlock.run(contentId, block.id, block.position, block.content, block.count);
+      for (const nodeId of block.nodeIds) insertNode.run(contentId, nodeId, block.id);
+    }
+    for (const id of removed) {
+      db.prepare("DELETE FROM content_document_blocks WHERE content_id=? AND block_id=?").run(
+        contentId,
+        id
+      );
+    }
+    return before;
   }
 
   static commit(
@@ -159,129 +266,16 @@ export class ContentDocumentBlocks {
         );
         return { revision, changed: false, writtenBlocks: 0 };
       }
-      const inspected = inspectStoredContent(value.blocks, contracts);
-      const relations = inspected.relations;
-      const previousCost = this.initialize(db, contentId, value.count, value.countRules, contracts);
-      const order = value.order;
-      const ordered = order ? new Map(order.map((id, index) => [id, index])) : undefined;
-      if (ordered && order && ordered.size !== order.length)
-        throw new Error("正文块顺序包含重复身份");
-      if (
-        ordered &&
-        (ordered.size !== value.blocks.length ||
-          value.blocks.some(node => !ordered.has(String(node.collabId))))
-      )
-        throw new Error("结构保存必须包含完整正文块与顺序");
-      const previousOrder = ordered
-        ? (db
-            .prepare(
-              "SELECT block_id FROM content_document_blocks WHERE content_id=? ORDER BY position,block_id"
-            )
-            .all(contentId) as { block_id: string }[])
-        : undefined;
-      const removed =
-        previousOrder && ordered
-          ? previousOrder.filter(row => !ordered.has(row.block_id)).map(row => row.block_id)
-          : [];
-      const readBlock = db.prepare(
-        "SELECT block_id,position,content,count FROM content_document_blocks WHERE content_id=? AND block_id=?"
-      );
-      const changed = value.blocks.flatMap(node => {
-        const id = String(node.collabId);
-        const old = readBlock.get(contentId, id) as BlockRow | undefined;
-        const position = ordered?.get(id) ?? old?.position;
-        if (position === undefined) throw new Error("新增正文块缺少顺序");
-        const content = JSON.stringify(node);
-        const count = value.count([node]);
-        if (!Number.isSafeInteger(count) || count < 0) throw new Error("正文块字数无效");
-        if (old?.content === content && old.position === position && old.count === count) return [];
-        const oldCost = old ? inspectStoredContent([JSON.parse(old.content)], contracts).cost : 0;
-        const nodeCost = inspected.costs.get(id);
-        if (nodeCost === undefined) throw new Error(`正文块成本缺失：${id}`);
-        return [
-          {
-            id,
-            node,
-            nodeIds: identities(node),
-            content,
-            count,
-            position,
-            old,
-            oldCost,
-            cost: nodeCost,
-          },
-        ];
-      });
-      const affected = new Set([...changed.map(block => block.id), ...removed]);
-      const removedRows = removed.map(id => readBlock.get(contentId, id) as BlockRow);
-      const cost =
-        previousCost +
-        changed.reduce((total, block) => total + block.cost - block.oldCost, 0) -
-        removedRows.reduce(
-          (total, block) =>
-            total + inspectStoredContent([JSON.parse(block.content)], contracts).cost,
-          0
-        );
-      if (cost > 500_000 || cost < 0) throw new Error("正文数据超过预算");
-      if (!affected.size && !contractsChanged)
+      const checked = { ...value, contracts };
+      const base = this.initialize(db, contentId, checked);
+      const plan = typeof base === "number" ? this.planChanges(db, contentId, checked, base) : base;
+      const { writtenBlocks, cost, relations: after, revision } = plan;
+      if (!writtenBlocks && !contractsChanged)
         return { revision: previous.revision, changed: false, writtenBlocks: 0 };
-      const before: ContentEntityRelation[] = [];
-      const oldRelations = db.prepare(
-        "SELECT r.node_id,r.slot,r.source_id,r.entity_kind,r.entity_id FROM content_entity_relations r JOIN content_document_node_blocks n ON n.content_id=? AND n.node_id=r.node_id WHERE r.document_id=? AND n.block_id=?"
-      );
-      const clearRelations = db.prepare(
-        "DELETE FROM content_entity_relations WHERE document_id=? AND node_id IN (SELECT node_id FROM content_document_node_blocks WHERE content_id=? AND block_id=?)"
-      );
-      const clearNodes = db.prepare(
-        "DELETE FROM content_document_node_blocks WHERE content_id=? AND block_id=?"
-      );
-      for (const id of affected) {
-        const rows = oldRelations.all(contentId, value.documentId, id) as {
-          node_id: string;
-          slot: string;
-          source_id: string;
-          entity_kind: ContentEntityRelation["target"]["kind"];
-          entity_id: string;
-        }[];
-        before.push(
-          ...rows.map(row => ({
-            nodeId: row.node_id,
-            slot: row.slot,
-            target: { sourceId: row.source_id, kind: row.entity_kind, entityId: row.entity_id },
-          }))
-        );
-        clearRelations.run(value.documentId, contentId, id);
-        clearNodes.run(contentId, id);
-      }
-      const insertBlock = db.prepare(
-        "INSERT INTO content_document_blocks(content_id,block_id,position,content,count) VALUES (?,?,?,?,?)"
-      );
-      // UPSERT 的更新分支会覆盖任务身份触发器的冲突策略，已有块须直接更新。
-      const updateBlock = db.prepare(
-        "UPDATE content_document_blocks SET position=?,content=?,count=? WHERE content_id=? AND block_id=?"
-      );
-      const insertNode = db.prepare(
-        "INSERT INTO content_document_node_blocks(content_id,node_id,block_id) VALUES (?,?,?)"
-      );
-      for (const block of changed) {
-        if (block.old)
-          updateBlock.run(block.position, block.content, block.count, contentId, block.id);
-        else insertBlock.run(contentId, block.id, block.position, block.content, block.count);
-        for (const nodeId of block.nodeIds) insertNode.run(contentId, nodeId, block.id);
-      }
-      let delta = changed.reduce(
-        (total, block) => total + block.count - (block.old?.count ?? 0),
-        0
-      );
-      for (const old of removedRows) {
-        delta -= old.count;
-        db.prepare("DELETE FROM content_document_blocks WHERE content_id=? AND block_id=?").run(
-          contentId,
-          old.block_id
-        );
-      }
-      const changedNodeIds = new Set(changed.flatMap(block => block.nodeIds));
-      const after = relations.filter(relation => changedNodeIds.has(relation.nodeId));
+      const before =
+        "previousNodes" in plan
+          ? this.clearInitialRelations(db, value.documentId, plan.previousNodes)
+          : this.applyChanges(db, contentId, value, plan);
       const relationKey = (relation: ContentEntityRelation) =>
         JSON.stringify([
           relation.nodeId,
@@ -309,12 +303,6 @@ export class ContentDocumentBlocks {
         before.filter(relation => !newKeys.has(relationKey(relation))),
         after.filter(relation => !oldKeys.has(relationKey(relation)))
       );
-      const revision = createHash("sha256")
-        .update(previous.revision)
-        .update(JSON.stringify(changed.map(block => [block.id, block.position, block.content])))
-        .update(JSON.stringify(removed))
-        .update(contractsJson)
-        .digest("hex");
       db.prepare(
         "UPDATE content_documents SET format_version=?,contract_ids=?,revision=? WHERE content_id=?"
       ).run(
@@ -323,10 +311,10 @@ export class ContentDocumentBlocks {
         revision,
         contentId
       );
-      const contentChanged = affected.size > 0;
+      const contentChanged = writtenBlocks > 0;
       if (contentChanged)
         db.prepare("UPDATE contents SET count=count+?,update_time=? WHERE id=?").run(
-          delta,
+          "delta" in plan ? plan.delta : 0,
           updatedAt,
           contentId
         );
@@ -334,7 +322,7 @@ export class ContentDocumentBlocks {
         JSON.stringify({ metrics: value.countRules, cost }),
         contentId
       );
-      return { revision, changed: contentChanged, writtenBlocks: changed.length + removed.length };
+      return { revision, changed: contentChanged, writtenBlocks };
     })();
   }
 }

@@ -59,6 +59,15 @@ export default class ContentTable {
       return 0;
     if (session && session.doc.getMap("meta").get("version") !== 2) return 0;
     if (session && session.info.mode !== "local" && session.info.role !== "owner") return 0;
+    // 没有任务时免去为补齐属性而复制整份协同正文。
+    const tree = session?.projectionTree;
+    if (
+      tree &&
+      !Array.from(tree.nodes.keys()).some(
+        id => tree.properties(id).get("type") === "check-list-item"
+      )
+    )
+      return 0;
     const taskIds = createTaskIdPatcher();
     return this.patchNodes(
       db,

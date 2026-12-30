@@ -560,13 +560,17 @@ export class NodeTree {
     return (this.cachedRouting = { parents, recovered });
   }
 
-  private assertDepth(parent: string | null, height: number, routing = this.routing()): void {
+  private assertDepth(parent: string | null, height: number, routing?: Routing): void {
+    if (height > DEPTH_LIMIT) throw new Error("正文层级超过限制");
+    if (parent === null) return;
     let depth = height;
-    for (let current = parent; current !== null; current = routing.parents.get(current) ?? null) {
-      if (!routing.parents.has(current)) throw new Error("目标父节点不可用");
+    const { parents } = routing ?? this.routing();
+    while (parent !== null) {
+      const next = parents.get(parent);
+      if (next === undefined) throw new Error("目标父节点不可用");
       if (++depth > DEPTH_LIMIT) throw new Error("正文层级超过限制");
+      parent = next;
     }
-    if (depth > DEPTH_LIMIT) throw new Error("正文层级超过限制");
   }
 
   spans(parent: string | null): TreeSpan[] {
@@ -898,6 +902,19 @@ export class NodeTree {
     }, origin);
   }
 
+  initializeRoot(nodes: readonly ContentNode[]): void {
+    this.assertActive();
+    if (this.nodes.size || this.root.length) throw new Error("正文根节点已初始化");
+    if (!Array.isArray(nodes)) throw new Error("正文根节点无效");
+    // 新树没有隐藏锚点或拆分排序，逐块追加时物理末尾就是可见末尾。
+    this.doc.transact(() => {
+      for (const node of nodes) {
+        const end = { source: null, offset: this.root.length };
+        this.insertNodeAt(node, null, end, undefined, null, true);
+      }
+    }, null);
+  }
+
   insertNode(
     node: ContentNode,
     parent: string | null,
@@ -905,8 +922,24 @@ export class NodeTree {
     origin: unknown,
     preserveIds = false
   ): string {
-    const location = this.nodeLocation(parent, index);
-    const order = this.positionOrder(parent, index);
+    return this.insertNodeAt(
+      node,
+      parent,
+      this.nodeLocation(parent, index),
+      this.positionOrder(parent, index),
+      origin,
+      preserveIds
+    );
+  }
+
+  private insertNodeAt(
+    node: ContentNode,
+    parent: string | null,
+    location: { source: string | null; offset: number },
+    order: NodePlacement["order"],
+    origin: unknown,
+    preserveIds: boolean
+  ): string {
     const ids = new Map<object, string>();
     const allocated = new Set<string>();
     let height = 0;

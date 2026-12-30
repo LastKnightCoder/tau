@@ -414,16 +414,17 @@ describe.runIf(process.env.TAU_CONTENT_STORAGE_ROUNDTRIP === "1")(
             )
             .all();
         expect(readEntities()).toEqual(entities);
+        const linkedTags = '["保留卡片标签","保留文章标签"]';
         expect(
           returned.prepare("SELECT tags,content_id FROM cards WHERE id=?").get(fixture.cardId)
-        ).toEqual({ tags: '["保留卡片标签"]', content_id: fixture.contentId });
+        ).toEqual({ tags: linkedTags, content_id: fixture.contentId });
         expect(
           returned
             .prepare("SELECT title,tags,content_id FROM articles WHERE id=?")
             .get(fixture.articleId)
         ).toEqual({
           title: "保留文章标题",
-          tags: '["保留文章标签"]',
+          tags: linkedTags,
           content_id: fixture.contentId,
         });
         const mobile = ContentDocumentTable.read(returned, fixture.contentId);
