@@ -123,14 +123,19 @@ it("移动普通登记保全旧批注与跨页PDF对话，丢确认重试和后�
       ],
     },
   ]);
+  // 旧版启用同步时曾把整个答案或解析数组塞进单个文本节点。
+  const richData = JSON.stringify({
+    answerRich: [{ type: "paragraph", children: [{ text: "答案", bold: true }] }],
+    explanationRich: [{ type: "paragraph", children: [{ text: "解析", italic: true }] }],
+  });
   db.exec("INSERT INTO flashcard_decks(id,name,create_time,update_time)VALUES(7,'旧牌组',1,2)");
   for (const [id, type, prompt] of [
     [71, "qa", descriptionRows],
     [72, "cloze", clozeRows],
   ] as const)
     db.prepare(
-      "INSERT INTO flashcards(id,deck_id,type,prompt,detail,data,due_time,create_time,update_time)VALUES(?,7,?,?,?, '{}',1,9007199254740993,2)"
-    ).run(id, type, prompt, "原始补充说明");
+      "INSERT INTO flashcards(id,deck_id,type,prompt,detail,data,due_time,create_time,update_time)VALUES(?,7,?,?,?,?,1,9007199254740993,2)"
+    ).run(id, type, prompt, "原始补充说明", type === "qa" ? richData : "{}");
 
   const convertedPath = "vibe-learning/library/9/original.md";
   mkdirSync(join(directory, "vibe-learning/library/9"), { recursive: true });
@@ -143,8 +148,8 @@ it("移动普通登记保全旧批注与跨页PDF对话，丢确认重试和后�
     "INSERT INTO vl_quiz_set(id,project_id,name,resource_ids,create_time,update_time)VALUES(81,9,'旧测验','[71]',1,2)"
   );
   db.prepare(
-    "INSERT INTO vl_quiz_item(id,quiz_set_id,type,prompt,detail,data,create_time,update_time)VALUES(91,81,'qa',?,'旧题补充','{}',9007199254740993,2)"
-  ).run(descriptionRows);
+    "INSERT INTO vl_quiz_item(id,quiz_set_id,type,prompt,detail,data,create_time,update_time)VALUES(91,81,'qa',?,'旧题补充',?,9007199254740993,2)"
+  ).run(descriptionRows, richData);
 
   const tableRows = JSON.stringify([
     { id: "row", image: [{ id: "asset", url: capture, alt: "旧表格图" }] },
@@ -415,6 +420,14 @@ it("移动普通登记保全旧批注与跨页PDF对话，丢确认重试和后�
     expect(JSON.parse(quiz.prompt)[1].url).toBe(learning.original_path);
     expect(JSON.parse(quiz.prompt)[2].url).toBe(external);
     expect(JSON.parse(quiz.detail)[0].children[0].text).toBe("旧题补充");
+    for (const table of ["flashcards", "vl_quiz_item"]) {
+      const data = JSON.parse(
+        interrupted.prepare(`SELECT data FROM ${table} WHERE type='qa'`).pluck().get() as string
+      );
+      expect(data).toMatchObject(JSON.parse(richData));
+      for (const field of ["answerRich", "explanationRich"])
+        expect(data[field + "Contracts"][data[field][0].tauContract].type).toBe("paragraph");
+    }
     const oldQuiz = new (await import("@tau/database-replication/recovery-rows")).RecoveryRowStore(
       interrupted,
       "library",

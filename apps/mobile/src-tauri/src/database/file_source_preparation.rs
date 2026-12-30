@@ -328,7 +328,8 @@ pub(super) fn prepare(db: &Connection, request: &Request) -> Result<Json, String
             format!("id,CAST(COALESCE({column},'{{\"type\":\"absent\"}}') AS BLOB),'{{}}'");
         let rich = ["answerRich", "explanationRich"].contains(&column);
         let value = if rich {
-            format!("json_extract(data,'$.{column}')")
+            // raw 与题干、补充说明一样传原文，避免 json_object 把富文本直接嵌成数组。
+            format!("data ->> '$.{column}'")
         } else {
             column.to_string()
         };
