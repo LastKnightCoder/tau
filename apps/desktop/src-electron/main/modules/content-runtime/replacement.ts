@@ -95,7 +95,8 @@ export async function replaceContentSnapshot(
       runtime,
       session,
       Y.encodeStateAsUpdate(candidate),
-      checkRevision
+      checkRevision,
+      candidate
     );
     if (preparedResources) Y.applyUpdate(candidate, preparedResources);
     const identity = readDocumentIdentity(session.doc);

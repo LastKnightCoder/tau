@@ -69,7 +69,7 @@ export class NodeSessionUpdates {
       session: RuntimeSession,
       state: Uint8Array,
       check: () => void,
-      resources?: CheckedEdit["resources"]
+      resources?: CheckedEdit["resources"] | Y.Doc
     ) => Promise<Uint8Array | null>
   ) {}
 
@@ -255,7 +255,7 @@ export class NodeSessionUpdates {
                   session,
                   candidateState,
                   assertWritable,
-                  checked?.resources
+                  checked?.resources ?? candidate
                 );
                 if (normalized) {
                   if (!candidate) {

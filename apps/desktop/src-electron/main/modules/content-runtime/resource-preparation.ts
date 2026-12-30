@@ -16,12 +16,16 @@ import databaseModule from "../database";
 import type { ContentSessionRuntime } from ".";
 import type { RuntimeSession } from "../collaboration/types";
 import type { CandidateResources } from "./node-references";
-import { isLegacyResourcePreparation } from "./legacy-resources";
+import { assertManagedResource, localContentResourceLookup } from "./resource-input-guard";
+import { isLegacyResourcePreparation, preserveBeforeMissingReplacement } from "./legacy-resources";
 import { localContentHistoryId } from "../collaboration/session-identity";
 import { activationDiagnostics } from "../database-replication/activation-diagnostics";
 import { verifyResourceMigration } from "./prepare-history";
 import { appendResourceCheckpoint, replacedPathCleanup } from "./resource-history";
-import { prepareLibraryResourceReference } from "./resource-reference";
+import {
+  prepareLibraryResourceReference,
+  type ContentResourceRecovery,
+} from "./resource-reference";
 
 export function readPriorSessionContent(db: Database.Database, source: SourceBinding) {
   if (
@@ -50,13 +54,29 @@ export function readPriorSessionContent(db: Database.Database, source: SourceBin
     : null;
 }
 
+function backupContent(backup: Database.Database, source: SourceBinding) {
+  const stored = readPriorSessionContent(backup, source);
+  if (stored || !source.librarySourceId) return stored;
+  // 首次打开才分配文档身份的旧正文，只接受同源原行里声明过的附件。
+  const raw = backup
+    .prepare(`SELECT c.content FROM contents c
+    JOIN library_identity l ON l.id=1 AND l.source_id=?
+    WHERE c.id=? AND c.create_time=?
+    AND NOT EXISTS (SELECT 1 FROM content_documents WHERE content_id=c.id)`)
+    .pluck()
+    .get(source.librarySourceId, source.contentId, source.contentCreatedAt);
+  if (typeof raw !== "string") return null;
+  const content: unknown = JSON.parse(raw);
+  return Array.isArray(content) ? { content } : null;
+}
+
 export async function prepareReplicaResourceReference(
   runtime: Pick<ContentSessionRuntime, "assets">,
   session: RuntimeSession,
   reference: string,
   check: () => void,
   field = "",
-  required = false,
+  required: boolean | ContentResourceRecovery = false,
   retained?: (reference: string) => boolean
 ) {
   const source = session.info.source;
@@ -75,7 +95,8 @@ export async function prepareReplicaResourceReference(
     value => runtime.assets.resolveLocalFile(value, session.info.id),
     check,
     field,
-    retained
+    retained,
+    typeof required === "object" ? required : "import"
   );
 }
 
@@ -149,6 +170,15 @@ export async function prepareReplicaSessionResources(
       bytes: Y.encodeStateAsUpdate(session.doc).byteLength,
       build: async () => {
         const migrated = new Map<string, string>();
+        const missingChecks: Array<() => void> = [];
+        let backedUp: ((reference: string) => boolean) | undefined;
+        const recovery: ContentResourceRecovery = {
+          backedUp: (backup, reference) => {
+            backedUp ??= localContentResourceLookup(() => backupContent(backup, source));
+            return backedUp(reference);
+          },
+          onMissing: check => missingChecks.push(check),
+        };
         const update = await prepareNodeResourceUpdate(
           Y.encodeStateAsUpdate(session.doc),
           async (reference, field) => {
@@ -158,7 +188,7 @@ export async function prepareReplicaSessionResources(
               reference,
               assertCurrent,
               field,
-              required,
+              required ? recovery : false,
               retained
             );
             if (legacy && next !== reference && next.startsWith(RESOURCE_REFERENCE_PREFIX))
@@ -170,10 +200,20 @@ export async function prepareReplicaSessionResources(
           },
           assertCurrent
         );
-        checkBeforeAppend =
-          update && legacy
-            ? await verifyResourceMigration(runtime, database, session, assertCurrent, migrated)
-            : undefined;
+        checkBeforeAppend = undefined;
+        if (update && (legacy || missingChecks.length)) {
+          const verify = await verifyResourceMigration(
+            runtime,
+            database,
+            session,
+            assertCurrent,
+            migrated
+          );
+          checkBeforeAppend = missingChecks.length
+            ? () =>
+                preserveBeforeMissingReplacement(database, source.contentId, verify, missingChecks)
+            : verify;
+        }
         return update;
       },
       checkBeforeAppend: () => checkBeforeAppend?.(),
@@ -212,13 +252,18 @@ export async function prepareReplicaCandidateResources(
   session: RuntimeSession,
   state: Uint8Array,
   check: () => void,
-  resources?: CandidateResources
+  candidate?: CandidateResources | Y.Doc
 ) {
   const source = session.info.source;
+  if (!source || session.info.mode !== "local") return null;
+  const replica = databaseModule.replicaIncludes(source.databaseName, "resource_blobs");
+  const resources = candidate instanceof Y.Doc ? undefined : candidate;
   if (
-    !source ||
-    session.info.mode !== "local" ||
-    !databaseModule.replicaIncludes(source.databaseName, "resource_blobs")
+    !replica &&
+    !resources &&
+    !Buffer.from(state.buffer, state.byteOffset, state.byteLength).includes(
+      RESOURCE_REFERENCE_PREFIX
+    )
   )
     return null;
   const database = databaseModule.getDatabase(source.databaseName);
@@ -235,6 +280,15 @@ export async function prepareReplicaCandidateResources(
     )
       throw new Error("资源准备期间正文来源已变化，原输入保留");
   };
+  if (!replica) {
+    assertCurrent();
+    if (!database || !candidate) throw new Error("正文资源候选不可用");
+    const references =
+      candidate instanceof Y.Doc ? collectNodeDocumentResources(candidate) : candidate.references;
+    for (const reference of references) assertManagedResource(database, reference, retained);
+    if (resources?.banner) assertManagedResource(database, resources.banner, retained);
+    return null;
+  }
   const prepare = (reference: string, field: string) =>
     prepareReplicaResourceReference(
       runtime,

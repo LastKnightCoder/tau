@@ -9,6 +9,8 @@ import { withLegacyResourcePreparation } from "../../content-runtime/legacy-reso
 import { ReplicaResourceFiles } from "../../database-replication/resource-files";
 import { gunzipSync } from "node:zlib";
 import { collectAppLog } from "../../../services/app-feedback";
+import { contentExecutor } from "../../../services/content-execution";
+import { BUILTIN_CONTENT_RESOURCES } from "@tau/db-schema/content-resources";
 import {
   activationDiagnostics,
   traceActivation,
@@ -21,6 +23,8 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
+  symlinkSync,
 } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { Worker } from "node:worker_threads";
@@ -64,7 +68,12 @@ import { ContentIdentityTable } from "@tau/database-replication/main/entity-iden
 import { managedReplicaDatabase } from "../../database-replication/managed";
 import { contentPublicationPolicy } from "../../database-replication/content-publication";
 import type { TablePolicy } from "@tau/db-schema/replication";
-import { nativeValue, sqlValue } from "@tau/db-schema/replication";
+import {
+  nativeValue,
+  readResourceMaterial,
+  resourceReferenceId,
+  sqlValue,
+} from "@tau/db-schema/replication";
 import { nodeDocumentReferenceReplicaCodec } from "@tau/collaboration/replication";
 
 afterEach(resetAfterEach);
@@ -790,6 +799,311 @@ describe("旧正文缺少当前基线", () => {
     f.db.exec("DROP TRIGGER reject_manifest");
     expect(await recover()).toMatchObject({ status: "prepared", pending: false });
   });
+});
+
+describe("首次启用时正文托管引用缺清单", () => {
+  async function fixture({
+    deleted = false,
+    history,
+  }: { deleted?: boolean; history?: "未建清单" | "已建清单" } = {}) {
+    const image = await prepareContentContract("test.image", {
+      type: "image",
+      dataVersion: 1,
+      kind: "block",
+      isVoid: true,
+      resources: [{ path: "url", kind: "image" }],
+    });
+    const f = await setup(false, undefined, {
+      documentId: "legacy-image",
+      contracts: { [image.id]: image.contract },
+      content: [
+        {
+          type: "image",
+          collabId: "photo",
+          tauContract: image.id,
+          url: "https://example.org/image.png",
+          children: [{ text: "" }],
+        },
+      ],
+    });
+    const { db } = f;
+    const directory = join(host.dir, "resources");
+    const files = new ReplicaResourceFiles(
+      { driver: { db }, write: body => db.transaction(() => body(db))() },
+      directory
+    );
+    host.resources.set("library", files);
+    const input = join(host.dir, "photo.png");
+    writeFileSync(input, "original");
+    const reference = await files.importFile(input);
+    rmSync(input);
+    const id = resourceReferenceId(reference);
+    const session = f.sessionRuntime.requireSession(f.localId);
+    const tree = new NodeTree(session.doc);
+    tree.setProperties("photo", { url: reference }, "user");
+    if (deleted) tree.removeNode("photo", "user");
+    tree.dispose();
+    f.localStore.compact(f.localId, session.doc);
+    await f.local.project(session);
+    const original = must(ContentDocumentStateTable.read(db, 7));
+    const version =
+      history &&
+      archiveLegacyBranch(f, must(ContentDocumentTable.read(db, 7)).documentId, original, doc =>
+        doc.getText("title").insert(0, "过去")
+      );
+    if (version && history === "已建清单") {
+      const material = new HistoryResourceSets(db).prepareVersion(version.id);
+      expect(material.resources).toContain(id);
+    }
+    // 反馈 257c5eea 中，正文检查点含托管引用，主库却找不到对应清单。
+    db.prepare("DELETE FROM resource_blobs WHERE id=?").run(id);
+    rmSync(join(directory, "chunks"), { recursive: true });
+    const prepare = async (withBackup = true) => {
+      const backup = withBackup
+        ? new Database(await backupLibrary(db), { readonly: true, fileMustExist: true })
+        : undefined;
+      try {
+        return await withLegacyResourcePreparation(
+          db,
+          async () =>
+            (await f.sessionRuntime.prepareContentPage(binding(f), { prepareResources: true }))
+              .results[0],
+          backup
+        );
+      } finally {
+        backup?.close();
+      }
+    };
+    return {
+      f,
+      db,
+      files,
+      reference,
+      original,
+      version,
+      prepare,
+      blob: join(directory, "blobs", id + ".bin"),
+      flat: join(directory, "tau-blob-" + id + ".bin"),
+    };
+  }
+
+  it.each(["blobs", "flat"])("仅剩 %s 原件时补回同一清单并能读回原件", async layout => {
+    const { f, files, reference, original, prepare, blob, flat } = await fixture();
+    if (layout === "flat") renameSync(blob, flat);
+    const result = await prepare();
+    expect(result, JSON.stringify(result)).toMatchObject({ status: "prepared", pending: false });
+    expect(ContentDocumentStateTable.read(f.db, 7)?.hash).toBe(original.hash);
+    expect(readFileSync(must(await files.resolve(reference)), "utf8")).toBe("original");
+  });
+
+  function expectOriginalArchived(db: Database.Database, state: Uint8Array) {
+    const recovered = db
+      .prepare(`SELECT p.data FROM recovery_records r JOIN recovery_record_parts p
+        ON p.record_id=r.id WHERE r.table_name='content_document_states' ORDER BY r.id,p.part_index`)
+      .pluck()
+      .all() as Buffer[];
+    expect(Buffer.concat(recovered).includes(Buffer.from(state))).toBe(true);
+  }
+
+  it("缺件替换已写缓存但投影失败时，原检查点已有独立的恢复记录", async () => {
+    const { f, db, blob, original, prepare } = await fixture();
+    rmSync(blob);
+    db.exec(`CREATE TEMP TRIGGER reject_projection BEFORE UPDATE ON content_document_states
+      WHEN NEW.state_hash<>OLD.state_hash BEGIN SELECT RAISE(ABORT,'projection interrupted'); END`);
+    expect(await prepare()).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("projection interrupted"),
+    });
+    expect(ContentDocumentStateTable.read(db, 7)?.hash).toBe(original.hash);
+    const cached = f.localStore.load(f.localId);
+    try {
+      expect(ContentDocumentStateTable.capture(cached.doc).hash).not.toBe(original.hash);
+      expectOriginalArchived(db, original.state);
+    } finally {
+      cached.doc.destroy();
+    }
+  });
+
+  it.each([false, true])(
+    "缺失原件时保留原始检查点与节点，重试不重复迁移（删除标记 %s）",
+    async deleted => {
+      const { f, db, reference, original, prepare, blob } = await fixture({ deleted });
+      rmSync(blob);
+      const result = await prepare();
+      expect(result, JSON.stringify(result)).toMatchObject({ status: "prepared", pending: false });
+      const tree = new NodeTree(stored(f, 7));
+      cleanup.push(() => tree.dispose());
+      expect(tree.isDeleted("photo")).toBe(deleted);
+      const id = resourceReferenceId(String(tree.properties("photo").get("url")));
+      const raw = db.prepare("SELECT manifest FROM resource_blobs WHERE id=?").pluck().get(id);
+      expect(
+        readResourceMaterial(JSON.parse(String(raw)), bytes =>
+          createHash("sha256").update(bytes).digest("hex")
+        )
+      ).toMatchObject({
+        format: "tau-resource-unavailable",
+        sourceId: ContentIdentityTable.library(db)?.sourceId,
+        referenceHash: createHash("sha256").update(reference).digest("hex"),
+        rootHash: id,
+      });
+      expectOriginalArchived(db, original.state);
+      const migrated = must(ContentDocumentStateTable.read(db, 7));
+      expect(await prepare()).toMatchObject({
+        status: "prepared",
+        stateHash: migrated.hash,
+        pending: false,
+      });
+    }
+  );
+
+  it("原 ID 下的清单无效时保留冲突材料，不以缺件或新清单覆盖", async () => {
+    const { db, original, reference, prepare } = await fixture();
+    const id = resourceReferenceId(reference);
+    const manifest = JSON.stringify({ rootHash: id });
+    db.prepare("INSERT INTO resource_blobs(id,manifest) VALUES(?,?)").run(id, manifest);
+    expect(await prepare()).toMatchObject({ status: "failed" });
+    expect(ContentDocumentStateTable.read(db, 7)?.state).toEqual(original.state);
+    expect(db.prepare("SELECT manifest FROM resource_blobs WHERE id=?").pluck().get(id)).toBe(
+      manifest
+    );
+  });
+
+  it.each(["未建清单", "已建清单"] as const)(
+    "已封口的历史%s且依赖缺失原件时保留原历史和当前正文",
+    async history => {
+      const { f, db, original, blob, prepare, version } = await fixture({ history });
+      rmSync(blob);
+      const archived = must(version);
+      expect(await prepare()).toMatchObject({ status: "failed" });
+      expect(ContentDocumentStateTable.read(db, 7)?.state).toEqual(original.state);
+      expect(
+        db.prepare("SELECT state FROM content_history_versions WHERE id=?").pluck().get(archived.id)
+      ).toEqual(Buffer.from(archived.state));
+      const cached = f.localStore.load(f.localId);
+      try {
+        expect(Buffer.from(ContentDocumentStateTable.capture(cached.doc).state)).toEqual(
+          original.state
+        );
+      } finally {
+        cached.doc.destroy();
+      }
+    }
+  );
+
+  it("补建清单落库中断后不改变正文，重试仍可从原件恢复", async () => {
+    const { db, original, files, reference, prepare } = await fixture();
+    db.exec(`CREATE TEMP TRIGGER reject_resource BEFORE INSERT ON resource_blobs
+      BEGIN SELECT RAISE(ABORT,'resource interrupted'); END`);
+    expect(await prepare()).toMatchObject({ status: "failed" });
+    expect(ContentDocumentStateTable.read(db, 7)?.state).toEqual(original.state);
+    expect(db.prepare("SELECT manifest FROM resource_blobs").all()).toEqual([]);
+    db.exec("DROP TRIGGER reject_resource");
+    expect(await prepare()).toMatchObject({ status: "prepared", pending: false });
+    expect(readFileSync(must(await files.resolve(reference)), "utf8")).toBe("original");
+  });
+
+  it("缺件描述生成后原件到达时停止替换，重试复用原引用", async () => {
+    const { db, blob, original, prepare, files, reference } = await fixture();
+    rmSync(blob);
+    db.function("restore_original", () => {
+      writeFileSync(blob, "original");
+      return 1;
+    });
+    db.exec(`CREATE TEMP TRIGGER original_arrived AFTER INSERT ON resource_blobs
+      BEGIN SELECT restore_original(); END`);
+    expect(await prepare()).toMatchObject({ status: "failed" });
+    expect(readFileSync(blob, "utf8")).toBe("original");
+    expect(ContentDocumentStateTable.read(db, 7)?.state).toEqual(original.state);
+    db.exec("DROP TRIGGER original_arrived");
+    expect(await prepare()).toMatchObject({ status: "prepared", stateHash: original.hash });
+    expect(readFileSync(must(await files.resolve(reference)), "utf8")).toBe("original");
+  });
+
+  it.each(["同源", "异库", "复用编号"])(
+    "首次打开仅有整篇正文的旧库，按%s备份核对缺件引用",
+    async source => {
+      const f = await setup();
+      const reference = "tau-resource:" + "d".repeat(64);
+      const image = { type: "image" as const, url: reference, children: [{ text: "" }] };
+      const contract = await prepareContentContract("tau.image", {
+        type: "image",
+        kind: "block",
+        isVoid: true,
+        dataVersion: 1,
+        resources: BUILTIN_CONTENT_RESOURCES.image,
+      });
+      // 无窗口环境仅提供内容执行进程补齐的节点契约，首次建档和资源准备仍走真实路径。
+      vi.spyOn(contentExecutor, "execute").mockResolvedValueOnce({
+        content: [{ ...image, collabId: "photo", tauContract: contract.id }],
+        contracts: { [contract.id]: contract.contract },
+      });
+      f.db
+        .prepare("INSERT INTO contents(id,create_time,update_time,content) VALUES(8,2,2,?)")
+        .run(JSON.stringify([image]));
+      const path = await backupLibrary(f.db);
+      if (source !== "同源") {
+        const edit = new Database(path, { fileMustExist: true });
+        try {
+          edit.exec(
+            source === "异库"
+              ? "UPDATE library_identity SET source_id='other'"
+              : "UPDATE contents SET create_time=1 WHERE id=8"
+          );
+        } finally {
+          edit.close();
+        }
+      }
+      const backup = new Database(path, { readonly: true, fileMustExist: true });
+      try {
+        const {
+          results: [result],
+        } = await withLegacyResourcePreparation(
+          f.db,
+          () =>
+            f.sessionRuntime.prepareContentPage(binding(f), { after: 7, prepareResources: true }),
+          backup
+        );
+        if (source !== "同源") {
+          expect(result).toMatchObject({ status: "failed" });
+          expect(f.db.prepare("SELECT manifest FROM resource_blobs").all()).toEqual([]);
+          return;
+        }
+        expect(result, JSON.stringify(result)).toMatchObject({
+          status: "prepared",
+          pending: false,
+        });
+        const id = resourceReferenceId(String(readNodeDocument(stored(f, 8)).content[0].url));
+        expect(
+          f.db
+            .prepare("SELECT manifest ->> '$.referenceHash' FROM resource_blobs WHERE id=?")
+            .pluck()
+            .get(id)
+        ).toBe(createHash("sha256").update(reference).digest("hex"));
+      } finally {
+        backup.close();
+      }
+    }
+  );
+
+  it.each(["无本轮备份", "原件不符", "符号链接越界", "已有复制材料"])(
+    "%s 时不改写原引用",
+    async reason => {
+      const { db, original, prepare, blob } = await fixture();
+      if (reason === "原件不符") writeFileSync(blob, "changed");
+      else if (reason === "符号链接越界") {
+        const outside = join(host.dir, "outside");
+        renameSync(dirname(blob), outside);
+        symlinkSync(outside, dirname(blob), "junction");
+      } else rmSync(blob);
+      if (reason === "已有复制材料")
+        db.exec(
+          "CREATE TABLE replica_legacy_queue(payload BLOB);INSERT INTO replica_legacy_queue VALUES(x'01')"
+        );
+      expect(await prepare(reason !== "无本轮备份")).toMatchObject({ status: "failed" });
+      expect(ContentDocumentStateTable.read(db, 7)?.state).toEqual(original.state);
+      expect(db.prepare("SELECT manifest FROM resource_blobs").all()).toEqual([]);
+    }
+  );
 });
 
 describe("旧正文资源迁移", () => {

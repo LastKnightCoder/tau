@@ -1949,6 +1949,115 @@ it("导入、连接或业务事务失败时不创建半份正文，未准备的�
   expect(JSON.stringify(fixed.content)).not.toContain("调用方后来修改");
 });
 
+function seedMissingImage(db: DatabaseType.Database, contentId: number, reference: string) {
+  const original = ContentDocumentTable.read(db, contentId);
+  if (!original?.content[0]) throw new Error("原正文图片缺失");
+  // 旧版本能把孤立托管引用写进投影，直到首次启用同步才报错。
+  original.content[0].url = reference;
+  return ContentDocumentTable.commit(db, contentId, original, {
+    projection: true,
+    expectedRevision: original.revision,
+    count: 0,
+  });
+}
+
+function localContentDatabase() {
+  const db = new Database(":memory:");
+  cleanup.push(() => {
+    db.close();
+  });
+  ensureMainSchema(db);
+  return db;
+}
+
+it("未登记的正文可继续编辑原有缺件，但不能把缺清单的附件写入另一篇正文", async () => {
+  const db = localContentDatabase();
+  const missing = "tau-resource:" + "a".repeat(64);
+  const body = await input("https://example.org/old.png");
+  const first = ContentTable.createContent(db, body);
+  const second = ContentTable.createContent(db, body);
+  const old = seedMissingImage(db, first, missing);
+  const edit = structuredClone(body);
+  edit.content[0].url = missing;
+  edit.content[1].children[0].text = "只修改文字";
+  await ContentTable.writeContent(db, first, { ...edit, expectedRevision: old.revision });
+  const saved = ContentDocumentTable.read(db, first);
+  expect(saved?.content[0]?.url).toBe(missing);
+  expect(saved?.content[1]?.children?.[0].text).toBe("只修改文字");
+
+  const other = ContentDocumentTable.read(db, second);
+  if (!other) throw new Error("另一篇正文缺失");
+  await expect(
+    ContentTable.writeContent(db, second, { ...edit, expectedRevision: other.revision })
+  ).rejects.toThrow();
+  expect(ContentDocumentTable.read(db, second)).toEqual(other);
+  const before = db.prepare("SELECT id FROM contents ORDER BY id").all();
+  expect(() => ContentTable.createContent(db, edit)).toThrow();
+  expect(db.prepare("SELECT id FROM contents ORDER BY id").all()).toEqual(before);
+});
+
+it("已登记库即使只改文字也不能接纳缺失清单的托管引用", async () => {
+  const side = await peer(pathFor("managed-missing-scope"), "left", noNetwork);
+  const owner = await create(side, "https://example.org/original.png");
+  const missing = "tau-resource:" + "a".repeat(64);
+  seedMissingImage(side.db, owner.contentId, missing);
+  const before = facts(side);
+  await expect(write(side, owner.contentId, missing, "只修改文字")).rejects.toThrow();
+  expect(facts(side)).toEqual(before);
+});
+
+it("无契约的旧正文修改文字时可保留原图，但不能替换为另一张缺清单的图片", async () => {
+  const db = localContentDatabase();
+  const missing = "tau-resource:" + "a".repeat(64);
+  const { content } = await input(missing);
+  db.prepare("INSERT INTO contents(id,create_time,update_time,content) VALUES(1,1,1,?)").run(
+    JSON.stringify(content)
+  );
+  content[1].children[0].text = "保留旧图片";
+  await ContentTable.writeContent(db, 1, { content });
+  const saved = ContentTable.getContentById(db, 1);
+  expect(saved?.content).toEqual(content);
+  content[0].url = "tau-resource:" + "b".repeat(64);
+  await expect(ContentTable.writeContent(db, 1, { content })).rejects.toThrow();
+  expect(ContentTable.getContentById(db, 1)).toEqual(saved);
+});
+
+it("本机文章保留原有缺件封面时可修改标签，不能新建或改用缺清单的封面", async () => {
+  const db = localContentDatabase();
+  const commands = ArticleTable.getListenEvents();
+  const body = {
+    ...(await input("https://example.org/old.png")),
+    title: "文章",
+    author: "",
+    links: [],
+    isDelete: false,
+    bannerBg: "",
+  };
+  const article = await executeDatabaseCommand(db, commands["create-article"], db, body);
+  const missing = "tau-resource:" + "a".repeat(64);
+  db.prepare("UPDATE articles SET banner_bg=? WHERE id=?").run(missing, article.id);
+  const old = ArticleTable.getArticleById(db, article.id);
+  const edit = await executeDatabaseCommand(db, commands["update-article"], db, {
+    ...old,
+    tags: ["保留旧封面"],
+  });
+  expect(edit).toMatchObject({ tags: ["保留旧封面"], bannerBg: missing });
+  await expect(
+    executeDatabaseCommand(
+      db,
+      commands["update-article-banner-bg"],
+      db,
+      article.id,
+      "tau-resource:" + "b".repeat(64)
+    )
+  ).rejects.toThrow();
+  expect(ArticleTable.getArticleById(db, article.id).bannerBg).toBe(missing);
+  await expect(
+    executeDatabaseCommand(db, commands["create-article"], db, { ...body, bannerBg: missing })
+  ).rejects.toThrow();
+  expect(ArticleTable.getAllArticles(db).map(row => row.id)).toEqual([article.id]);
+});
+
 it("正文拒绝新增临时地址和无法归属的本机预览，原文和既有历史不变", async () => {
   const side = await peer(pathFor("content-link-scope"), "left", noNetwork);
   const owner = await create(side, "https://cdn.example.org/image.png?v=3");

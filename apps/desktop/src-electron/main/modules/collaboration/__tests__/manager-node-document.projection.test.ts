@@ -848,6 +848,52 @@ describe("桌面编辑投影与资产保全", () => {
     ).toBe("LEGACY_IMAGE");
   });
 
+  it("本机增量不能把缺清单的附件藏在可撤销节点中写进会话和缓存", async () => {
+    const { local, localSessions, localId, localStore } = await setup();
+    const session = must(localSessions.get(localId), "本机会话");
+    const original = Y.encodeStateAsUpdate(session.doc);
+    const peer = new Y.Doc({ gc: false });
+    Y.applyUpdate(peer, original);
+    const tree = new NodeTree(peer);
+    try {
+      const vector = Y.encodeStateVector(peer);
+      const image = await prepareContentContract("tau.image", {
+        type: "image",
+        dataVersion: 1,
+        kind: "block",
+        isVoid: true,
+        resources: [{ path: "url", kind: "image" }],
+      });
+      await tree.installContracts({ [image.id]: image.contract }, null);
+      tree.insertNode(
+        {
+          type: "image",
+          collabId: "missing-image",
+          tauContract: image.id,
+          url: "tau-resource:" + "a".repeat(64),
+          children: [{ text: "" }],
+        },
+        null,
+        1,
+        null,
+        true
+      );
+      tree.removeNode("missing-image", null);
+      const delta = Y.encodeStateAsUpdate(peer, vector);
+      await expect(local.acceptUpdates(session, delta, () => undefined)).rejects.toThrow();
+      expect(Y.encodeStateAsUpdate(session.doc)).toEqual(original);
+      const cached = localStore.load(localId);
+      try {
+        expect(Y.encodeStateAsUpdate(cached.doc)).toEqual(original);
+      } finally {
+        cached.doc.destroy();
+      }
+    } finally {
+      tree.dispose();
+      peer.destroy();
+    }
+  });
+
   it.each([false, true])("附件仅在其他设备上时仍能打开、编辑和保存（共享=%s）", async shared => {
     const { runtime, local, localSessions, localId, event, db } = await setup();
     let session = must(localSessions.get(localId), "localSessions.get(localId)");

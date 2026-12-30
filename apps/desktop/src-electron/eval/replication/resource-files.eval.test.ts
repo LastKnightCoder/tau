@@ -25,7 +25,7 @@ import { CHUNK_BYTES } from "@tau/db-schema/sync-protocol";
 import { ContentPluginRegistry } from "@tau/plugins/content";
 import Database from "better-sqlite3";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { desktopReplicaCodecs } from "../../main/modules/database-replication/codecs";
@@ -751,6 +751,35 @@ it("来源清单提交失败或资料库取消时不产生半份资源，空文�
   const resolved = await files.resolve(empty);
   if (!resolved) throw new Error("空文件没有就绪");
   expect(statSync(resolved).size).toBe(0);
+});
+
+it("从旧布局补清单时同名原件迟到且内容冲突，不能覆盖来件或登记清单", async () => {
+  const path = directory("resource-recovery-conflict");
+  const seed = new ReplicaResourceFiles(
+    await peer(join(path, "seed.db"), "seed"),
+    join(path, "seed")
+  );
+  const original = Buffer.from("original");
+  const source = join(path, "source.bin");
+  writeFileSync(source, original);
+  const id = resourceReferenceId(await seed.importFile(source));
+  const store = await peer(join(path, "target.db"), "target");
+  const files = new ReplicaResourceFiles(store, path);
+  const flat = join(path, `tau-blob-${id}.bin`);
+  const blob = join(path, "blobs", `${id}.bin`);
+  const conflict = Buffer.from("conflict");
+  writeFileSync(flat, original);
+  let arrived = false;
+  const check = () => {
+    if (arrived || !existsSync(join(path, "chunks", `${hash(original)}.part`))) return;
+    writeFileSync(blob, conflict, { flag: "wx" });
+    arrived = true;
+  };
+  await expect(files.importFile(flat, check, id)).rejects.toThrow();
+  expect(arrived).toBe(true);
+  expect(readFileSync(blob)).toEqual(conflict);
+  expect(readFileSync(flat)).toEqual(original);
+  expect(store.driver.db.prepare("SELECT id FROM resource_blobs").all()).toEqual([]);
 });
 
 it("正式宿主通过实际 HTTP 自动同步清单与文件，重开从同一资源身份恢复并保留原连接", async () => {

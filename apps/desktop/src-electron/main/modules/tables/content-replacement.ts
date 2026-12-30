@@ -46,7 +46,10 @@ function writeColdContent(
     return;
   }
 
-  assertReplicaContentResources(db, value);
+  assertReplicaContentResources(db, value, () => {
+    const raw = db.prepare("SELECT content FROM contents WHERE id=?").pluck().get(contentId);
+    return typeof raw === "string" ? { content: JSON.parse(raw) } : null;
+  });
   if (expectedRevision !== undefined) {
     const row = db
       .prepare("SELECT update_time, content FROM contents WHERE id = ?")

@@ -44,10 +44,10 @@ vi.mock("../../database", () => ({
       return { directory: host.dir, home: host.dir, locationId: name };
     },
     replicaIncludes: (_name: string, table: string) => host.replicaTables.has(table),
-    importReplicaResource: (name: string, path: string, check: () => void) => {
+    importReplicaResource: (name: string, path: string, check: () => void, expectedId?: string) => {
       const files = host.resources.get(name);
       if (!files) throw new Error("资源服务未连接");
-      return files.importFile(path, check);
+      return files.importFile(path, check, expectedId);
     },
     resolveReplicaResource: (name: string, reference: string, check: () => void) => {
       const files = host.resources.get(name);

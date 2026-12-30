@@ -16,6 +16,7 @@ import {
 } from "@tau/db-schema/replication";
 import { createHash } from "node:crypto";
 import { rememberUnavailableResource } from "@tau/database-replication/main/unavailable-resources";
+import { mainReplicaMaterial } from "@tau/database-replication/main/registration";
 import { RecoveryRowStore } from "@tau/database-replication/recovery-rows";
 import { replicaDatabasePhysicalConnection } from "../database-replication/managed";
 
@@ -112,6 +113,36 @@ export function preserveUnavailableContentRows(
     doc.destroy();
   }
   if (!unavailable) return;
+  captureOriginalRows(db, contentId);
+}
+
+/** 缓存可能先于主库持久化。先保全原行，确保中断后普通投影也不会丢失原引用。 */
+export function preserveBeforeMissingReplacement(
+  db: Database.Database,
+  contentId: number,
+  verify: () => void,
+  missingChecks: readonly (() => void)[]
+) {
+  db.transaction(() => {
+    verify();
+    if (!initialContentBackup(db) || mainReplicaMaterial(db))
+      throw new Error("启用备份或登记状态已变化，原正文保留");
+    // 已封口版本不会再次生成清单，仍须核对原资源依赖。
+    const missing = db
+      .prepare(`SELECT 1 FROM content_documents d
+      JOIN content_history_versions v ON v.document_id=d.document_id
+      JOIN content_history_resources r ON r.version_id=v.id,
+      json_each(r.data,'$.resources') AS resource
+      WHERE d.content_id=? AND NOT EXISTS
+        (SELECT 1 FROM resource_blobs b WHERE b.id=resource.value) LIMIT 1`)
+      .get(contentId);
+    if (missing) throw new Error("历史资源缺少清单，原正文保留");
+    captureOriginalRows(db, contentId);
+    for (const check of missingChecks) check();
+  }).immediate();
+}
+
+function captureOriginalRows(db: Database.Database, contentId: number) {
   if (!db.inTransaction) throw new Error("历史缺件正文保全必须与投影同事务");
   const source = db.prepare("SELECT source_id FROM library_identity WHERE id=1").pluck().get();
   if (typeof source !== "string") throw new Error("历史正文来源身份缺失");

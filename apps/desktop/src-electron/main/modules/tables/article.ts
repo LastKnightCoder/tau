@@ -33,6 +33,10 @@ import ContentTable from "./content";
 import ProjectTable from "./project";
 import { ArticleContentOwnership } from "../content-ownership/article-content";
 import {
+  assertManagedResource,
+  hasReplicaResources,
+} from "../content-runtime/resource-input-guard";
+import {
   prepareReplicaContentInput,
   prepareReplicaAppearanceInput,
 } from "../content-runtime/resource-input";
@@ -234,6 +238,7 @@ export default class ArticleTable {
       isTop,
     }: Pick<ICreateArticle, "tags" | "title" | "bannerBg" | "bannerPosition" | "isDelete" | "isTop">
   ): IArticle {
+    if (bannerBg) assertManagedResource(db, bannerBg);
     const stmt = db.prepare(
       "INSERT INTO articles (create_time, update_time, tags, title, content_id, banner_bg, banner_position, is_delete, is_top) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     );
@@ -432,6 +437,14 @@ export default class ArticleTable {
 
     // 获取当前的article信息
     const currentArticle = this.getArticleById(db, id);
+    assertManagedResource(
+      db,
+      bannerBg || currentArticle.bannerBg,
+      reference =>
+        !hasReplicaResources(db) &&
+        currentArticle.contentId === contentId &&
+        currentArticle.bannerBg === reference
+    );
     const collaborative = findCollaborationBinding(db, currentArticle.contentId);
     if (collaborative && (isDelete || contentId !== currentArticle.contentId)) {
       assertContentIsLocal(db, currentArticle.contentId);
@@ -513,6 +526,13 @@ export default class ArticleTable {
     bannerBg: string,
     ctx: CommandContext = fallbackCommandContext
   ): IArticle {
+    assertManagedResource(
+      db,
+      bannerBg,
+      reference =>
+        !hasReplicaResources(db) &&
+        !!db.prepare("SELECT 1 FROM articles WHERE id=? AND banner_bg=?").get(id, reference)
+    );
     const stmt = db.prepare("UPDATE articles SET banner_bg = ? WHERE id = ?");
     stmt.run(bannerBg, id);
 

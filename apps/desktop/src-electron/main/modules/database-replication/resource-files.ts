@@ -17,9 +17,9 @@ import {
 } from "@tau/database-replication/resource-sync-page";
 import Database from "better-sqlite3";
 import { setImmediate as yieldTask } from "node:timers/promises";
-import { lstatSync, type BigIntStats } from "node:fs";
+import { constants, lstatSync, type BigIntStats } from "node:fs";
 import { recordStage } from "../perf-record";
-import { open, mkdir, lstat, readFile, rename, rm, readdir } from "node:fs/promises";
+import { copyFile, open, mkdir, lstat, readFile, rename, rm, readdir } from "node:fs/promises";
 import { join, isAbsolute } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -508,9 +508,9 @@ export class ReplicaResourceFiles {
     if (await this.verifyFile(manifest, check)) return true;
     return this.assembleChunks(manifest, check);
   }
-  private async assembleChunks(manifest: ChunkManifest, check: Check) {
+  private async assembleChunks(manifest: ChunkManifest, check: Check, exclusive = false) {
     const path = this.filePath(manifest.rootHash);
-    await this.forget(manifest.rootHash, check);
+    if (!exclusive) await this.forget(manifest.rootHash, check);
     const temporary = `${path}.${randomUUID()}.tmp`,
       file = await open(temporary, "wx", 0o600);
     try {
@@ -528,26 +528,33 @@ export class ReplicaResourceFiles {
       await file.sync();
       await file.close();
       this.checked(check);
-      await rename(temporary, path);
+      if (exclusive) await copyFile(temporary, path, constants.COPYFILE_EXCL);
+      else await rename(temporary, path);
       return true;
     } finally {
       await file.close().catch(() => undefined);
       await rm(temporary, { force: true });
     }
   }
-  async importFile(path: string, check: Check = () => undefined): Promise<string> {
+  async importFile(
+    path: string,
+    check: Check = () => undefined,
+    expectedId?: string
+  ): Promise<string> {
     await this.cacheUse.eviction;
     this.cacheUse.active++;
     try {
-      return await this.importSourceFile(path, check);
+      return await this.importSourceFile(path, check, expectedId);
     } finally {
       this.cacheUse.active--;
     }
   }
-  private async importSourceFile(path: string, check: Check): Promise<string> {
+  private async importSourceFile(path: string, check: Check, expectedId?: string): Promise<string> {
     if (this.db.inTransaction) throw new Error("资源读取不能持有业务写锁");
     if (!isAbsolute(path)) throw new Error("导入资源必须使用明确的本机绝对路径");
     await this.directories(check);
+    const original = expectedId === undefined ? undefined : await lstat(path, { bigint: true });
+    if (original && !original.isFile()) throw new Error("资源来源不是普通文件");
     const manifest = await resourceFileManifest(
       path,
       () => this.checked(check),
@@ -556,7 +563,19 @@ export class ReplicaResourceFiles {
           await this.writeChunk(hash, bytes, check);
       }
     );
-    if (!(await this.assemble(manifest, check))) throw new Error("资源本机分片不完整");
+    if (original) {
+      if (manifest.rootHash !== expectedId)
+        throw new Error("本机原件与正文资源身份不符，原引用保留");
+      // 恢复清单时磁盘上的文件可能是唯一原件，不能按可覆盖的缓存处理。
+      const target = this.filePath(manifest.rootHash);
+      if (path !== target && !(await this.assembleChunks(manifest, check, true)))
+        throw new Error("资源本机分片不完整");
+      if (
+        !(await this.verifyFile(manifest, check)) ||
+        fingerprint(original) !== fingerprint(await lstat(path, { bigint: true }))
+      )
+        throw new Error("资源校验期间原件已变化，原引用保留");
+    } else if (!(await this.assemble(manifest, check))) throw new Error("资源本机分片不完整");
     await this.remember(manifest, check);
     return RESOURCE_REFERENCE_PREFIX + manifest.rootHash;
   }

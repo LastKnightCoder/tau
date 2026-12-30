@@ -1,19 +1,23 @@
 import { activationDiagnostics } from "../database-replication/activation-diagnostics";
 import type Database from "better-sqlite3";
 import { realpath } from "node:fs/promises";
+import { lstatSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { assertContentResourceUrl, isSafeResource } from "@tau/collaboration";
 import { resourceFileManifest } from "../database-replication/resource-manifest";
 import { createHash } from "node:crypto";
 import {
   RESOURCE_REFERENCE_PREFIX,
+  readResourceMaterial,
   resourceReferenceId,
   createUnavailableResource,
   canonicalJson,
   type UnavailableResource,
 } from "@tau/db-schema/replication";
 import databaseModule from "../database";
+import { mainReplicaMaterial } from "@tau/database-replication/main/registration";
 import {
+  initialContentBackup,
   isLegacyResourcePreparation,
   missingResourceReason,
   preserveUnavailableResource,
@@ -23,6 +27,25 @@ function outsideRoot(relativePath: string) {
   return relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath);
 }
 
+export interface ContentResourceRecovery {
+  backedUp: (backup: Database.Database, reference: string) => boolean;
+  onMissing: (check: () => void) => void;
+}
+
+function managedOriginal(directory: string, id: string) {
+  const root = join(directory, "resources");
+  for (const path of [root, join(root, "blobs")]) {
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (info && !info.isDirectory()) throw new Error("资源缓存目录不是普通目录");
+  }
+  for (const path of [join(root, "blobs", id + ".bin"), join(root, "tau-blob-" + id + ".bin")]) {
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (!info) continue;
+    if (!info.isFile()) throw new Error("资源来源不是普通文件");
+    return path;
+  }
+}
+
 export async function prepareLibraryResourceReference(
   database: { name: string; db: Database.Database },
   reference: string,
@@ -30,7 +53,7 @@ export async function prepareLibraryResourceReference(
   check: () => void,
   field = "",
   retained?: (reference: string) => boolean,
-  mode: "import" | "verify" = "import"
+  mode: "import" | "verify" | ContentResourceRecovery = "import"
 ): Promise<string> {
   const trace = activationDiagnostics();
   const detail = trace && {
@@ -56,13 +79,52 @@ export async function prepareLibraryResourceReference(
   };
   assertCurrent();
   if (reference.startsWith(RESOURCE_REFERENCE_PREFIX)) {
+    const id = resourceReferenceId(reference);
+    if (typeof mode !== "object") {
+      if (!database.db.prepare("SELECT 1 FROM resource_blobs WHERE id=?").get(id))
+        throw new Error("资源清单尚未接收，原引用保留");
+      return reference;
+    }
+    const manifest = "SELECT manifest FROM resource_blobs WHERE id=?";
+    const raw = database.db.prepare(manifest).pluck().get(id);
+    if (typeof raw === "string") {
+      const material = readResourceMaterial(JSON.parse(raw), bytes =>
+        createHash("sha256").update(bytes).digest("hex")
+      );
+      if (material.rootHash !== id) throw new Error("资源身份与清单不一致");
+      return reference;
+    }
+    const backup = initialContentBackup(database.db);
     if (
-      !database.db
-        .prepare("SELECT 1 FROM resource_blobs WHERE id=?")
-        .get(resourceReferenceId(reference))
+      !backup ||
+      raw !== undefined ||
+      mainReplicaMaterial(database.db) ||
+      backup.prepare(manifest).get(id) ||
+      !mode.backedUp(backup, reference)
     )
       throw new Error("资源清单尚未接收，原引用保留");
-    return reference;
+    const checkBackup = () => {
+      assertCurrent();
+      if (initialContentBackup(database.db) !== backup)
+        throw new Error("启用备份已变化，原引用保留");
+    };
+    const original = managedOriginal(context.directory, id);
+    if (original) {
+      trace?.at("resource-rebuild", detail);
+      return databaseModule.importReplicaResource(database.name, original, checkBackup, id);
+    }
+    const checkMissing = () => {
+      checkBackup();
+      if (database.db.prepare(manifest).get(id) || managedOriginal(context.directory, id))
+        throw new Error("资源准备期间原件或清单已变化，请重试");
+    };
+    mode.onMissing(checkMissing);
+    return preserveUnavailableResource(
+      database.db,
+      reference,
+      checkMissing,
+      "legacy-original-missing"
+    );
   }
   const verified = (material: { rootHash: string }) => {
     assertCurrent();
@@ -74,7 +136,7 @@ export async function prepareLibraryResourceReference(
     return RESOURCE_REFERENCE_PREFIX + material.rootHash;
   };
   const unavailable = (reason: UnavailableResource["reason"]) => {
-    if (mode === "import")
+    if (mode !== "verify")
       return preserveUnavailableResource(database.db, reference, assertCurrent, reason);
     const source = database.db
       .prepare("SELECT source_id FROM library_identity WHERE id=1")

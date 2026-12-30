@@ -554,11 +554,13 @@ class DatabaseModule implements Module {
   replicaResourceContext(name: string) {
     return resourceContextForLocation(libraryRegistry.location(name));
   }
-  importReplicaResource(name: string, path: string, check: () => void) {
-    if (this.replicaHost.includes(name, "resource_blobs"))
+  importReplicaResource(name: string, path: string, check: () => void, expectedId?: string) {
+    if (this.replicaHost.includes(name, "resource_blobs")) {
+      if (expectedId) throw new Error("已登记资料库不能重建旧附件清单");
       return this.replicaHost.importResource(name, path, check);
+    }
     const local = this.localReplicaResources(name, check);
-    return local.files.importFile(path, local.check);
+    return local.files.importFile(path, local.check, expectedId);
   }
   resolveReplicaResource(
     name: string,
