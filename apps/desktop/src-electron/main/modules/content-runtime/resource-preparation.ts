@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { createHash } from "node:crypto";
 import {
   collectNodeDocumentResources,
   prepareNodeResourceUpdate,
@@ -8,7 +9,7 @@ import {
 } from "@tau/collaboration";
 import type Database from "better-sqlite3";
 import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
-import { RESOURCE_REFERENCE_PREFIX } from "@tau/db-schema/replication";
+import { RESOURCE_REFERENCE_PREFIX, resourceReferenceId } from "@tau/db-schema/replication";
 import { ContentDocumentTable } from "../tables/content-document";
 import { ContentDocumentStateTable } from "../tables/content-document-state";
 import databaseModule from "../database";
@@ -147,10 +148,11 @@ export async function prepareReplicaSessionResources(
     {
       bytes: Y.encodeStateAsUpdate(session.doc).byteLength,
       build: async () => {
+        const migrated = new Map<string, string>();
         const update = await prepareNodeResourceUpdate(
           Y.encodeStateAsUpdate(session.doc),
-          (reference, field) =>
-            prepareReplicaResourceReference(
+          async (reference, field) => {
+            const next = await prepareReplicaResourceReference(
               runtime,
               session,
               reference,
@@ -158,12 +160,19 @@ export async function prepareReplicaSessionResources(
               field,
               required,
               retained
-            ),
+            );
+            if (legacy && next !== reference && next.startsWith(RESOURCE_REFERENCE_PREFIX))
+              migrated.set(
+                createHash("sha256").update(reference).digest("hex"),
+                resourceReferenceId(next)
+              );
+            return next;
+          },
           assertCurrent
         );
         checkBeforeAppend =
           update && legacy
-            ? await verifyResourceMigration(runtime, database, session, assertCurrent)
+            ? await verifyResourceMigration(runtime, database, session, assertCurrent, migrated)
             : undefined;
         return update;
       },

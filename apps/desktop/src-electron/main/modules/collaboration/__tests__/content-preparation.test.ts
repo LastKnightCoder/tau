@@ -14,7 +14,14 @@ import {
   traceActivation,
 } from "../../database-replication/activation-diagnostics";
 import { dirname, join, resolve } from "node:path";
-import { writeFileSync, createReadStream, mkdirSync } from "node:fs";
+import {
+  writeFileSync,
+  createReadStream,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+} from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { once } from "node:events";
@@ -34,6 +41,8 @@ import { ContentDocumentStateTable } from "../../tables/content-document-state";
 import { ContentDocumentIntents } from "../../tables/content-document-intents";
 import ContentTable from "../../tables/content";
 import { LibraryHistory } from "../../content-runtime/library-history";
+import { HistoryResourceSets } from "../../content-runtime/history-resources";
+import * as composition from "../../content-runtime/composition";
 import { decodeHistoryPayload } from "../../history-payload";
 import { ensureMainSchema } from "../../main-schema";
 import ArticleTable from "../../tables/article";
@@ -42,6 +51,13 @@ import { unregisterContentSession } from "../content-sessions";
 import { duringContentJob, setup } from "./manager-node-document.helpers";
 import { must } from "../../../test-support";
 import { ReplicaDriver } from "../../database-replication/driver";
+import { DesktopReplicaHost } from "../../database-replication/host";
+import { backupLibrary, setDesktopReplicaControl } from "../../database-replication/control";
+import { ReplicaRegistrations } from "@tau/database-replication/registration";
+import {
+  observeMainReplicaRegistration,
+  requestMainReplicaRegistrationObservation,
+} from "@tau/database-replication/main/registration";
 import { ReplicaStore } from "@tau/database-replication/store";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
@@ -256,13 +272,10 @@ async function publicationReplica(raw: Database.Database) {
   );
 }
 
-async function legacyResourceFixture() {
-  const f = await setup();
-  const session = f.sessionRuntime.requireSession(f.localId);
-  const { db } = f;
+function legacyImage(db: Database.Database, available = true) {
   const file = join(host.dir, "resources", "legacy.png");
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, "original");
+  if (available) writeFileSync(file, "original");
   const files = new ReplicaResourceFiles(
     {
       driver: { db },
@@ -271,6 +284,14 @@ async function legacyResourceFixture() {
     join(host.dir, "replica-resources")
   );
   host.resources.set("library", files);
+  return { file, files };
+}
+
+async function legacyResourceFixture() {
+  const f = await setup();
+  const session = f.sessionRuntime.requireSession(f.localId);
+  const { db } = f;
+  const { file, files } = legacyImage(db);
   const doc = session.doc;
   const document = readDocumentIdentity(doc).documentId;
   doc.getMap("meta").set("documentId", "local:" + "b".repeat(64));
@@ -355,6 +376,421 @@ function archiveLegacyBranch(
     doc.destroy();
   }
 }
+
+// 旧版重建会话后，现稿已经落盘，但缓存历史只留有其他基线的编辑。
+async function missingCurrentBaseline(branches = 1, image?: "available" | "missing") {
+  const f = await setup();
+  const session = f.sessionRuntime.requireSession(f.localId);
+  const { doc } = session;
+  const document = readDocumentIdentity(doc).documentId;
+  const history = JSON.stringify([session.info.source?.librarySourceId, document]);
+  doc.getMap("meta").set("documentId", f.localId);
+  const seed = ContentDocumentStateTable.capture(doc);
+  for (let index = 0; index < branches; index++) {
+    const branch = ContentDocumentStateTable.restore(seed);
+    try {
+      branch.getMap("meta").set("baselineId", randomUUID());
+      const before = ContentDocumentStateTable.capture(branch);
+      const vector = Y.encodeStateVector(branch);
+      branch.getText("title").insert(0, `旧稿 ${index}`);
+      const after = ContentDocumentStateTable.capture(branch);
+      f.localStore.history.append(history, {
+        operationId: randomUUID(),
+        actor: { actorId: "local", actorName: "本机" },
+        previousRevision: before.hash,
+        revision: after.hash,
+        update: Y.encodeStateAsUpdate(branch, vector),
+        before: () => before.state,
+        after: () => after.state,
+        mergeable: false,
+      });
+    } finally {
+      branch.destroy();
+    }
+  }
+  if (image) doc.getMap("meta").set("bannerBg", legacyImage(f.db, image === "available").file);
+  const current = image ? ContentDocumentStateTable.capture(doc) : seed;
+  f.localStore.compact(f.localId, doc);
+  if (image) {
+    // 冷启动恢复的会话还未首次对账，必须用上次保存的检查点和耐久缓存核验。
+    await f.local.project(session);
+    expect(ContentDocumentStateTable.read(f.db, 7)?.hash).toBe(current.hash);
+    unregisterContentSession(session);
+    session.awareness.destroy();
+    doc.destroy();
+    f.localSessions.delete(f.localId);
+  } else {
+    f.db
+      .prepare("UPDATE content_document_states SET state=?,state_hash=? WHERE content_id=7")
+      .run(current.state, current.hash);
+  }
+  const prepare = (backup?: Database.Database, check?: () => void) =>
+    withLegacyResourcePreparation(
+      f.db,
+      async () =>
+        (await f.sessionRuntime.prepareContentPage(binding(f), { prepareResources: true, check }))
+          .results[0],
+      backup
+    );
+  const recover = async (check?: () => void) => {
+    const backup = new Database(await backupLibrary(f.db), { readonly: true, fileMustExist: true });
+    try {
+      return await prepare(backup, check);
+    } finally {
+      backup.close();
+    }
+  };
+  const versions = () =>
+    f.db
+      .prepare(`SELECT v.*,r.data FROM content_history_versions v
+        LEFT JOIN content_history_resources r ON v.id=r.version_id WHERE document_id=? ORDER BY sequence`)
+      .all(document);
+  const restored = () =>
+    f.db
+      .prepare(`SELECT v.id,v.previous_id,v.target_id,v.metadata ->> '$.kind' AS kind
+        FROM content_history_versions v JOIN content_history_resources r ON r.version_id=v.id
+        WHERE document_id=? AND r.data ->> '$.stateHash'=
+          (SELECT state_hash FROM content_document_states WHERE content_id=7)`)
+      .all(document) as { id: string }[];
+  return { f, document, history, current, prepare, recover, versions, restored };
+}
+
+// 在真实清单生成后注入并发写，避免依赖定时器调度。
+function duringBaselineRecovery(change: () => void) {
+  const original = HistoryResourceSets.prototype.recoveryManifest;
+  vi.spyOn(HistoryResourceSets.prototype, "recoveryManifest").mockImplementationOnce(function (
+    this: HistoryResourceSets,
+    ...args
+  ) {
+    const manifest = original.apply(this, args);
+    change();
+    return manifest;
+  });
+}
+
+describe("旧正文缺少当前基线", () => {
+  it.each(["首次启用", "已登记恢复", "备份失败", "同名备份被替换"])(
+    "%s时仅首次成功备份可补建起点",
+    async mode => {
+      const { f, restored } = await missingCurrentBaseline();
+      vi.spyOn(composition, "getLocalContentRuntime").mockReturnValue(f.sessionRuntime);
+      const values = new Map<string, string>();
+      const registrations = new ReplicaRegistrations({
+        read: async key => values.get(key),
+        compare: async (key, expected, value) => {
+          if (values.get(key) !== expected) return false;
+          values.set(key, value);
+          return true;
+        },
+      });
+      const generation = randomUUID();
+      const providerId = "control.bytes";
+      const ready = new Error("模拟正文准备完成后中止登记");
+      let replaced = false;
+      const attempt = (activationId?: string, intentId?: string) =>
+        setDesktopReplicaControl({
+          name: "library",
+          database: f.db,
+          generation,
+          locationId: "location",
+          connection: { databaseName: "library", connectionId: "connection" },
+          registrations,
+          policies: () => ({ content_document_states: {}, resource_blobs: {} }),
+          host: new DesktopReplicaHost(
+            () => undefined,
+            (_, progress) => {
+              if (mode === "同名备份被替换" && progress?.stage === "preparing" && !replaced) {
+                // 同名同字节的文件也不能冒充本轮已校验的原件。
+                const directory = join(host.dir, "backup");
+                const file = join(
+                  directory,
+                  must(readdirSync(directory).find(name => name.endsWith(".db")))
+                );
+                writeFileSync(file + ".replacement", readFileSync(file));
+                renameSync(file + ".replacement", file);
+                replaced = true;
+              }
+              if (progress?.stage === "registering") throw ready;
+            }
+          ),
+          resourceDirectory: join(host.dir, "resources"),
+          request: { enabled: true, providerId, activationId, intentId },
+          signal: activationId ? new AbortController().signal : undefined,
+          check: () => undefined,
+          assertCurrentSchema: () => undefined,
+          provider: async () => {
+            throw new Error("unexpected activation");
+          },
+          report: () => undefined,
+        });
+      if (mode === "备份失败") {
+        writeFileSync(join(host.dir, "backup"), "blocked");
+        await expect(attempt(randomUUID())).rejects.toThrow("REPLICA_BACKUP_FAILED");
+        expect(restored()).toEqual([]);
+      } else if (mode === "同名备份被替换") {
+        await expect(attempt(randomUUID())).rejects.toThrow(
+          /REPLICA_BACKUP_FAILED|REPLICA_CONTENT_HISTORY_HASH_MISMATCH/
+        );
+        expect(replaced).toBe(true);
+        expect(restored()).toEqual([]);
+      } else if (mode === "已登记恢复") {
+        await backupLibrary(f.db);
+        const saved = await requestMainReplicaRegistrationObservation(
+          observeMainReplicaRegistration(f.db, generation),
+          registrations,
+          { initialization: "create", providerId }
+        );
+        await expect(attempt(randomUUID(), saved.intentId)).rejects.toThrow(
+          "REPLICA_CONTENT_HISTORY_HASH_MISMATCH"
+        );
+        expect(restored()).toEqual([]);
+      } else {
+        await expect(attempt()).rejects.toThrow("REPLICA_CONTENT_HISTORY_HASH_MISMATCH");
+        expect(restored()).toEqual([]);
+        await expect(attempt(randomUUID())).rejects.toBe(ready);
+        expect(restored()).toMatchObject([{ previous_id: null, kind: "baseline" }]);
+      }
+    }
+  );
+
+  it.each(["无本轮备份", "可写连接", "异库来源", "检查点缺失", "检查点载荷损坏", "现稿已变化"])(
+    "%s时不得以本机现稿补建起点",
+    async reason => {
+      const { f, prepare, restored } = await missingCurrentBaseline();
+      const path = await backupLibrary(f.db);
+      const edit = new Database(path, { fileMustExist: true });
+      try {
+        if (reason === "异库来源")
+          edit.exec("UPDATE library_identity SET source_id='other-library'");
+        if (reason === "检查点缺失")
+          edit.exec("DELETE FROM content_document_states WHERE content_id=7");
+        if (reason === "检查点载荷损坏")
+          edit.exec("UPDATE content_document_states SET state=X'0000' WHERE content_id=7");
+        if (reason === "现稿已变化") {
+          const session = f.sessionRuntime.requireSession(f.localId);
+          session.doc.getText("title").insert(0, "新输入");
+          f.localStore.compact(f.localId, session.doc);
+          await f.local.project(session);
+          expect(ContentDocumentStateTable.read(f.db, 7)?.hash).not.toBe(
+            ContentDocumentStateTable.read(edit, 7)?.hash
+          );
+        }
+      } finally {
+        edit.close();
+      }
+      const backup = new Database(path, { readonly: reason !== "可写连接", fileMustExist: true });
+      try {
+        expect(await prepare(reason === "无本轮备份" ? undefined : backup)).toMatchObject({
+          status: "failed",
+        });
+        expect(restored()).toEqual([]);
+      } finally {
+        backup.close();
+      }
+    }
+  );
+
+  it("六条旧分支完整且本机与备份一致时自动补独立起点，保留原历史和缓存，重试不重复", async () => {
+    const { f, history, current, prepare, recover, versions, restored } =
+      await missingCurrentBaseline(6);
+    expect(await prepare()).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("REPLICA_CONTENT_HISTORY_HASH_MISMATCH"),
+    });
+    const original = versions();
+    const cached = () =>
+      f.localStore.db
+        .prepare(`SELECT * FROM document_history_entries JOIN document_history_payloads
+          USING(document_id,sequence) WHERE document_id=? ORDER BY sequence,part`)
+        .all(history);
+    const before = cached();
+    addColdContent(f, 8);
+    await f.sessionRuntime.open(f.event, { contentId: 8 });
+    let closing: Promise<void> | undefined;
+    duringBaselineRecovery(() => {
+      // 其他正文可能完成保存并释放缓存，不应让本篇恢复失效。
+      f.db.exec("UPDATE contents SET update_time=update_time+1 WHERE id=8");
+      closing = f.sessionRuntime.removeSession(must(f.sessionRuntime.findContent("library", 8)));
+    });
+    expect(await recover()).toMatchObject({
+      status: "prepared",
+      pending: false,
+      stateHash: current.hash,
+    });
+    await must(closing, "未触发其他正文关闭");
+    const roots = restored();
+    expect(roots).toEqual([
+      { id: expect.any(String), previous_id: null, target_id: null, kind: "baseline" },
+    ]);
+    const proof = new HistoryResourceSets(f.db).replayVerified(roots[0].id, history);
+    try {
+      expect(Y.encodeStateAsUpdate(proof.doc)).toEqual(current.state);
+    } finally {
+      proof.doc.destroy();
+    }
+    expect(await recover()).toMatchObject({ status: "prepared", pending: false });
+    expect(versions()).toEqual([...original, expect.objectContaining({ id: roots[0].id })]);
+    expect(cached()).toEqual(before);
+    expect(ContentDocumentStateTable.read(f.db, 7)?.hash).toBe(current.hash);
+  });
+
+  it("冷启动恢复含本机图片的现稿后，保留原始基线并将原件迁移到托管资源", async () => {
+    const { f, history, current, recover } = await missingCurrentBaseline(1, "available");
+    expect(await recover()).toMatchObject({ status: "prepared", pending: false });
+    const baseline = f.db
+      .prepare(`SELECT v.id FROM content_history_versions v
+      JOIN content_history_resources r ON v.id=r.version_id
+      WHERE v.previous_id IS NULL AND v.metadata ->> '$.kind'='baseline'
+        AND r.data ->> '$.stateHash'=?`)
+      .pluck()
+      .get(current.hash);
+    if (typeof baseline !== "string") throw new Error("缺少迁移前的现稿基线");
+    const original = new HistoryResourceSets(f.db).replayVerified(baseline, history);
+    try {
+      expect(Y.encodeStateAsUpdate(original.doc)).toEqual(current.state);
+    } finally {
+      original.doc.destroy();
+    }
+    const reference = String(stored(f, 7).getMap("meta").get("bannerBg"));
+    expect(reference).toMatch(/^tau-resource:/);
+    const path = await must(host.resources.get("library")).resolve(reference);
+    expect(readFileSync(must(path), "utf8")).toBe("original");
+  });
+
+  it("本机图片仅剩缺件描述时不补建现稿基线", async () => {
+    const { f, current, recover, restored } = await missingCurrentBaseline(1, "missing");
+    expect(await recover()).toMatchObject({ status: "failed" });
+    expect(f.db.prepare("SELECT manifest ->> '$.reason' FROM resource_blobs").pluck().get()).toBe(
+      "legacy-original-missing"
+    );
+    expect(restored()).toEqual([]);
+    expect(ContentDocumentStateTable.read(f.db, 7)?.hash).toBe(current.hash);
+  });
+
+  it.each([
+    "没有旧历史",
+    "现有分支未合并",
+    "异库分支",
+    "祖先清单损坏",
+    "缓存早期编辑分片损坏",
+    "缓存末端编辑分片损坏",
+    "缓存末端把另一条分支的增量当作起点",
+    "耐久缓存缺少删除操作",
+  ])("%s 时不得为现稿补建起点", async reason => {
+    const { f, history, document, current, prepare, recover, restored } =
+      await missingCurrentBaseline(reason === "没有旧历史" ? 0 : 2);
+    expect(await prepare()).toMatchObject({ status: "failed" });
+    if (reason === "缓存早期编辑分片损坏" || reason === "缓存末端编辑分片损坏") {
+      const head = must(f.localStore.history.head(history), "缓存历史");
+      const tampered = f.localStore.db
+        .prepare("UPDATE document_history_payloads SET state=? WHERE document_id=? AND sequence=?")
+        .run(Buffer.from([0, 0]), history, reason === "缓存早期编辑分片损坏" ? 1 : head.sequence);
+      expect(tampered.changes).toBe(1);
+    } else if (reason === "缓存末端把另一条分支的增量当作起点") {
+      const tampered = f.localStore.db
+        .prepare(
+          "UPDATE document_history_entries SET checkpoint=1 WHERE document_id=? AND sequence=3 AND checkpoint=2"
+        )
+        .run(history);
+      expect(tampered.changes).toBe(1);
+    } else if (reason === "祖先清单损坏") {
+      const tampered = f.db
+        .prepare(`UPDATE content_history_resources
+          SET data=json_set(data,'$.payloadHash',?)
+          WHERE version_id=(SELECT previous_id FROM content_history_versions WHERE document_id=?
+            AND previous_id IS NOT NULL ORDER BY sequence LIMIT 1)`)
+        .run(current.hash, document);
+      expect(tampered.changes).toBe(1);
+    } else if (reason === "异库分支") {
+      archiveLegacyBranch(
+        f,
+        document,
+        current,
+        branch => branch.getMap("meta").set("baselineId", randomUUID()),
+        JSON.stringify(["other", document])
+      );
+    } else if (reason === "耐久缓存缺少删除操作") {
+      const session = f.sessionRuntime.requireSession(f.localId);
+      const { doc } = session;
+      const title = doc.getText("title");
+      title.insert(0, "临");
+      const older = ContentDocumentStateTable.restore(ContentDocumentStateTable.capture(doc));
+      title.delete(0, 1);
+      f.localStore.compact(f.localId, older);
+      older.destroy();
+      await f.local.project(session);
+    } else if (reason === "现有分支未合并") {
+      archiveLegacyBranch(f, document, current, branch =>
+        branch.getText("title").insert(0, "未合并")
+      );
+    }
+    expect(await recover()).toMatchObject({ status: "failed" });
+    expect(restored()).toEqual([]);
+  });
+
+  it.each(["主库历史", "耐久缓存", "缓存旧分片"])("自动恢复期间%s变化后不得提交", async input => {
+    const { f, history, current, document, recover, restored } = await missingCurrentBaseline(
+      input === "缓存旧分片" ? 2 : 1
+    );
+    let changed = false;
+    duringBaselineRecovery(() => {
+      if (input === "主库历史") {
+        archiveLegacyBranch(f, document, current, branch =>
+          branch.getMap("meta").set("baselineId", randomUUID())
+        );
+      } else if (input === "缓存旧分片") {
+        const tampered = f.localStore.db
+          .prepare(
+            "UPDATE document_history_payloads SET state=? WHERE document_id=? AND sequence=0 AND part=0"
+          )
+          .run(Buffer.from([0, 0]), history);
+        if (!tampered.changes) throw new Error("未定位到旧分片");
+      } else {
+        const peer = ContentDocumentStateTable.restore(current);
+        try {
+          const vector = Y.encodeStateVector(peer);
+          peer.getText("title").insert(0, "迟到的输入");
+          f.localStore.append(f.localId, Y.encodeStateAsUpdate(peer, vector));
+        } finally {
+          peer.destroy();
+        }
+      }
+      changed = true;
+    });
+    expect(await recover()).toMatchObject({ status: "failed" });
+    expect(changed).toBe(true);
+    expect(restored()).toEqual([]);
+    expect(ContentDocumentStateTable.read(f.db, 7)?.hash).toBe(current.hash);
+  });
+
+  it("启用已取消时不得落盘新的同步起点", async () => {
+    const { prepare, recover, versions } = await missingCurrentBaseline();
+    expect(await prepare()).toMatchObject({ status: "failed" });
+    const original = versions();
+    const controller = new AbortController();
+    duringBaselineRecovery(() => controller.abort());
+    await expect(recover(() => controller.signal.throwIfAborted())).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    expect(versions()).toEqual(original);
+  });
+
+  it.each(["写入失败", "回放不符"])("起点清单%s时回滚历史，重试后可恢复", async reason => {
+    const { f, prepare, recover, versions } = await missingCurrentBaseline();
+    expect(await prepare()).toMatchObject({ status: "failed" });
+    const original = versions();
+    const failure =
+      reason === "写入失败"
+        ? "SELECT RAISE(ABORT,'manifest interrupted')"
+        : "UPDATE content_history_resources SET data='{}' WHERE version_id=new.version_id";
+    f.db.exec(`CREATE TEMP TRIGGER reject_manifest AFTER INSERT ON content_history_resources
+      BEGIN ${failure}; END`);
+    expect(await recover()).toMatchObject({ status: "failed" });
+    expect(versions()).toEqual(original);
+    f.db.exec("DROP TRIGGER reject_manifest");
+    expect(await recover()).toMatchObject({ status: "prepared", pending: false });
+  });
+});
 
 describe("旧正文资源迁移", () => {
   it("多基线只合并当前基线全部编辑，不能忽略未覆盖的同基线分支", async () => {

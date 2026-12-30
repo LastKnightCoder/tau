@@ -84,8 +84,6 @@ Notebook 阅读、跨资料检索、摘录与测验导入闪卡的契约见[桌�
 
 ## tasks/ — 进行中任务
 
-[桌面首次同步的旧正文起点恢复](./tasks/desktop-legacy-history.md) 记录旧历史校验、现稿确认与保全边界。
-
 [资料库资源统一](./tasks/library-resources/README.md) 说明托管附件如何独立于同步保存，以及 HTML 预览、系统打开副本和旧引用转换的分阶段方案。
 
 [公开分享功能](./tasks/public-sharing/README.md) 记录单篇快照分享、动态插件、客户端与运营管理、10 MB 空间额度、多设备授权及资源回收的 UI 和基本功能交接要求。

@@ -22,6 +22,8 @@ import {
   historyCachePrefix,
 } from "./library-history";
 import { historyRecoveryStamp, recoverResourceHistory } from "./resource-history";
+import { initialContentBackup } from "./legacy-resources";
+import { recoverHistoryBaseline } from "./recover-history-baseline";
 import { HistoryResourceSets } from "./history-resources";
 import databaseModule from "../database";
 
@@ -29,7 +31,8 @@ export async function verifyResourceMigration(
   runtime: ContentSessionRuntime,
   db: Database.Database,
   session: RuntimeSession,
-  check: () => void
+  check: () => void,
+  migrated: ReadonlyMap<string, string>
 ) {
   const trace = activationDiagnostics();
   trace?.at("history-migration-source");
@@ -49,7 +52,16 @@ export async function verifyResourceMigration(
   if (
     !before ||
     !Buffer.from(Y.encodeStateAsUpdate(session.doc)).equals(before.state) ||
-    !(await prepareContentHistory(runtime, db, session, document, contentId, before, check))
+    !(await prepareContentHistory(
+      runtime,
+      db,
+      session,
+      document,
+      contentId,
+      before,
+      check,
+      migrated
+    ))
   )
     throw new Error("REPLICA_BASELINE_NOT_READY: 资源迁移前的正文尚未完成校验，原输入保留");
   trace?.at("history-migration-validated");
@@ -75,7 +87,8 @@ export async function prepareContentHistory(
   documentId: string,
   contentId: number,
   checkpoint: ContentDocumentState,
-  checkActivation?: () => void
+  checkActivation?: () => void,
+  migrated?: ReadonlyMap<string, string>
 ): Promise<boolean> {
   const trace = activationDiagnostics();
   trace?.at("history-cache");
@@ -162,7 +175,8 @@ export async function prepareContentHistory(
         Object.assign(detail, counts);
         trace.at("history-identity", detail);
       }
-      const inspection: HistoryProofInspection = { detail };
+      const backup = initialContentBackup(db);
+      const inspection: HistoryProofInspection = { detail, inspectOtherBaselines: !!backup };
       const verify = preparedContentIdentityCheck(
         db,
         id => resources.verifyIdentity(id, history),
@@ -175,18 +189,37 @@ export async function prepareContentHistory(
         issue === "REPLICA_CONTENT_HISTORY_HASH_MISMATCH" ||
         issue === "REPLICA_CONTENT_LEGACY_PROOF_MISSING"
       ) {
-        const recovered = await recoverResourceHistory(
-          runtime,
-          db,
-          session,
-          documentId,
-          checkpoint,
-          current,
-          cachePrefix,
-          checkActivation,
-          inspection,
-          stamp
-        );
+        const recovered =
+          backup && inspection.otherBaselines
+            ? await recoverHistoryBaseline(
+                runtime,
+                db,
+                session,
+                documentId,
+                checkpoint,
+                cachePrefix,
+                checkActivation,
+                inspection.otherBaselines,
+                stamp,
+                backup,
+                migrated
+              ).catch(error => {
+                checkActivation();
+                trace?.at("history-recover-baseline", detail, error);
+                return false;
+              })
+            : await recoverResourceHistory(
+                runtime,
+                db,
+                session,
+                documentId,
+                checkpoint,
+                current,
+                cachePrefix,
+                checkActivation,
+                inspection,
+                stamp
+              );
         if (!recovered && inspection.replayError && detail.multipleHeads)
           trace?.at("history-merge-replay", detail, inspection.replayError);
         if (recovered) {

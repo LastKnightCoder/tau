@@ -203,7 +203,12 @@ export async function prepareContent(
         /^local:[a-f0-9]{64}$/.test(readDocumentIdentity(session.doc).documentId)
       ) {
         const prior = repository.checkpoint();
-        if (!prior || !Buffer.from(Y.encodeStateAsUpdate(session.doc)).equals(prior.state))
+        // 冷打开的缓存即使字节相同，也要在资源迁移前完成首次对账。
+        if (
+          session.projectionDirty ||
+          !prior ||
+          !Buffer.from(Y.encodeStateAsUpdate(session.doc)).equals(prior.state)
+        )
           await runtime.project(session, assertCurrent);
       }
       await prepareReplicaSessionResources(runtime, session, assertCurrent, true);

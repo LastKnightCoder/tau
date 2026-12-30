@@ -54,7 +54,7 @@ import {
 import { type TableDefinition, type TablePolicy } from "@tau/db-schema/replication";
 import replicaSchema from "@tau/db-schema/schema/main-replica.sql?raw";
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
-import type Database from "better-sqlite3";
+import Database from "better-sqlite3";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -68,7 +68,7 @@ import {
   prepareLegacyDescriptions,
 } from "../content-runtime/inline-input";
 import { prepareLegacyLearningResources } from "../content-runtime/learning-resource-input";
-import { withLegacyResourcePreparation } from "../content-runtime/legacy-resources";
+import { backupIdentity, withLegacyResourcePreparation } from "../content-runtime/legacy-resources";
 import { prepareLegacyQuestionText } from "../content-runtime/question-input";
 import { prepareLegacyEbookAnnotations } from "../content-runtime/annotation-input";
 import { prepareLegacyTableResources } from "../content-runtime/table-input";
@@ -173,6 +173,7 @@ type RegistrationInput = {
   readonly activation?: AbortSignal;
   readonly onProgress?: ReplicaProgressListener;
   readonly onMissingSession?: () => void;
+  readonly initialBackup?: { path: string; identity: string };
   readonly registrations: Pick<ReplicaRegistrations, "request">;
   readonly check: () => void;
   readonly policies?: (
@@ -424,7 +425,18 @@ async function register(input: RegistrationInput): Promise<ReplicaRegistration> 
           ([, connection]) => replicaDatabasePhysicalConnection(connection) === database
         )?.[0];
         if (!name) throw new Error("正文准备所属资料库未连接，原材料保留");
-        await prepareRegistrationContent(name, input.database, policies, check, input.onProgress);
+        const prepare = () =>
+          prepareRegistrationContent(name, input.database, policies, check, input.onProgress);
+        const snapshot = input.initialBackup;
+        if (!snapshot) return prepare();
+        if (backupIdentity(snapshot.path) !== snapshot.identity)
+          throw new Error("REPLICA_BACKUP_FAILED");
+        const backup = new Database(snapshot.path, { readonly: true, fileMustExist: true });
+        try {
+          await withLegacyResourcePreparation(database, prepare, backup, snapshot.identity);
+        } finally {
+          backup.close();
+        }
       }
     });
   trace?.phase("operation-counts");

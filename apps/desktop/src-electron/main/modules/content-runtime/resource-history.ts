@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import * as Y from "yjs";
 import { isDeepStrictEqual } from "node:util";
-import { canonicalJson } from "@tau/db-schema/replication";
 import type Database from "better-sqlite3";
 import type { HistoryProofInspection } from "@tau/database-replication/main/content-publication";
 import { activationDiagnostics } from "../database-replication/activation-diagnostics";
@@ -354,25 +353,7 @@ export async function recoverResourceHistory(
         return changed("cachePrefixChanged");
       if (!Buffer.from(Y.encodeStateAsUpdate(session.doc)).equals(checkpoint.state))
         return changed("sessionChanged");
-      for (const { entry, manifest } of prepared) {
-        for (const resource of manifest.resources)
-          if (!db.prepare("SELECT 1 FROM resource_blobs WHERE id=?").get(resource))
-            throw new Error("历史资源缺少清单，原件保留");
-        db.prepare(`INSERT INTO content_history_versions(id,document_id,sequence,version_key,previous_id,checkpoint,metadata,state)
-            SELECT ?,?,coalesce(max(sequence),-1)+1,?,?,1,?,? FROM content_history_versions WHERE document_id=?`).run(
-          entry.id,
-          document,
-          entry.version_key,
-          entry.previous_id,
-          entry.metadata,
-          entry.state,
-          document
-        );
-        db.prepare("INSERT INTO content_history_resources(version_id,data) VALUES(?,?)").run(
-          entry.id,
-          canonicalJson(manifest)
-        );
-      }
+      for (const { entry, manifest } of prepared) resources.insertCheckpoint(entry, manifest);
       return true;
     });
     // 缓存只读锁定，不把恢复结果写回本机编辑日志。

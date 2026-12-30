@@ -77,7 +77,7 @@ export class HistoryResourceSets {
       })
     )
       throw new Error("REPLICA_CONTENT_HISTORY_HASH_MISMATCH: 原始历史尚未封口，保留原输入");
-    return { head, chain, hash: proof.stateHash };
+    return { head, chain, hash: proof.stateHash, manifest: proof };
   }
   replayVerified(id: string, history: string) {
     const { head, chain, hash } = this.verifyIdentity(id, history);
@@ -86,6 +86,28 @@ export class HistoryResourceSets {
   }
   recoveryManifest(version: HistoryResourceVersion, baseline?: HistoryResourceVersion) {
     return this.expected(version, undefined, baseline);
+  }
+  insertCheckpoint(entry: HistoryResourceVersion, manifest: HistoryResourceSet) {
+    if (!this.db.inTransaction || !entry.checkpoint || !entry.state)
+      throw new Error("历史检查点须在事务内与清单一起保存");
+    for (const resource of manifest.resources)
+      if (!this.db.prepare("SELECT 1 FROM resource_blobs WHERE id=?").get(resource))
+        throw new Error("历史资源缺少清单，原件保留");
+    this.db
+      .prepare(`INSERT INTO content_history_versions(id,document_id,sequence,version_key,previous_id,checkpoint,metadata,state)
+            SELECT ?,?,coalesce(max(sequence),-1)+1,?,?,1,?,? FROM content_history_versions WHERE document_id=?`)
+      .run(
+        entry.id,
+        entry.document_id,
+        entry.version_key,
+        entry.previous_id,
+        entry.metadata,
+        entry.state,
+        entry.document_id
+      );
+    this.db
+      .prepare("INSERT INTO content_history_resources(version_id,data) VALUES(?,?)")
+      .run(entry.id, canonicalJson(manifest));
   }
   private expected(
     version: HistoryResourceVersion,

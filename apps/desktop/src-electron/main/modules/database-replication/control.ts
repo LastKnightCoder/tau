@@ -1,3 +1,4 @@
+import { backupIdentity } from "../content-runtime/legacy-resources";
 import { activationDiagnostics, traceActivation } from "./activation-diagnostics";
 import { throttleReplicaProgress } from "@tau/database-replication/progress";
 import { runActivationWorker } from "./activation-worker";
@@ -38,6 +39,14 @@ import type { DesktopReplicaHost, DesktopReplicaRegistration } from "./host";
 export async function backupLibrary(
   database: Database.Database,
   signal?: AbortSignal,
+  filename?: string
+) {
+  return (await createLibraryBackup(database, signal, filename)).path;
+}
+
+async function createLibraryBackup(
+  database: Database.Database,
+  signal?: AbortSignal,
   filename = "before-incremental-sync.db"
 ) {
   const directory = join(dirname(database.name), "backup");
@@ -47,6 +56,8 @@ export async function backupLibrary(
     activationDiagnostics()?.at("backup-copy");
     await database.backup(temporary);
     activationDiagnostics()?.at("backup-verify");
+    const identity = backupIdentity(temporary);
+    if (!identity) throw new Error("REPLICA_BACKUP_FAILED");
     if (process.type === "browser")
       await runActivationWorker({ kind: "verify", file: temporary }, signal);
     else {
@@ -58,8 +69,10 @@ export async function backupLibrary(
       }
     }
     activationDiagnostics()?.at("backup-install");
-    await rename(temporary, join(directory, filename));
-    return join(directory, filename);
+    const path = join(directory, filename);
+    await rename(temporary, path);
+    if (backupIdentity(path) !== identity) throw new Error("REPLICA_BACKUP_FAILED");
+    return { path, identity };
   } catch (cause) {
     activationDiagnostics()?.backupFailed(cause);
     throw new Error("REPLICA_BACKUP_FAILED");
@@ -188,6 +201,7 @@ async function changeControl(input: ControlChange): Promise<MainReplicaControlSt
       assertDatabaseSyncLockOwned(replicaDatabasePhysicalConnection(input.database).name);
   };
   let preparing = false;
+  let initialBackup: Awaited<ReturnType<typeof createLibraryBackup>> | undefined;
   const progress = throttleReplicaProgress(value => {
     check();
     if (value.stage === "registering") preparingInput = false;
@@ -284,8 +298,12 @@ async function changeControl(input: ControlChange): Promise<MainReplicaControlSt
       if (!saved && request.providerId) {
         trace?.phase("backup");
         progress({ stage: "backing-up" });
-        await backupLibrary(replicaDatabasePhysicalConnection(input.database), input.signal);
+        const backup = await createLibraryBackup(
+          replicaDatabasePhysicalConnection(input.database),
+          input.signal
+        );
         check();
+        if (input.signal && request.activationId) initialBackup = backup;
       }
       trace?.phase("plugin-readiness");
       if (request.localReadOnlyPlugins !== undefined) {
@@ -317,6 +335,7 @@ async function changeControl(input: ControlChange): Promise<MainReplicaControlSt
             check,
             onProgress: progress,
             activation: input.signal,
+            initialBackup: saved ? undefined : initialBackup,
           });
           if (saved && requested.intentId !== saved.intentId) throw conflict();
           saved = requested;

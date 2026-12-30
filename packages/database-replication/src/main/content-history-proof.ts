@@ -20,6 +20,8 @@ export interface HistoryProofInspection {
   detail: Record<string, number | boolean>;
   heads?: string[];
   replayError?: Error;
+  inspectOtherBaselines?: boolean;
+  otherBaselines?: { heads: string[]; versions: Set<string> };
   // 仅在所有分支均已核验后交给本机恢复流程，原件和版本标识不进入反馈明细。
   mismatch?: { state: Uint8Array; hash: string; currentHeads: string[] };
 }
@@ -45,7 +47,13 @@ export function mergedHistoryProof(
     inspection.heads = heads;
     inspection.detail.mergeHeads = heads.length;
   }
-  if (heads.length < 2 || heads.length > maxBranches) return;
+  if (
+    !heads.length ||
+    (heads.length === 1 && !inspection?.inspectOtherBaselines) ||
+    heads.length > maxBranches
+  )
+    return;
+  const covered = inspection?.inspectOtherBaselines ? new Set<string>() : undefined;
   const read = db
     .prepare(`SELECT id,document_id,version_key,previous_id,target_id,checkpoint,
     metadata,state,payload_codec,retired FROM content_history_versions WHERE id=? AND document_id=?`)
@@ -84,6 +92,7 @@ export function mergedHistoryProof(
       const head = load(id);
       if (!head) return;
       const chain = historyResourceChain(head, load);
+      if (covered) for (const part of chain) covered.add(part.id);
       const branch = replayHistoryResourceChain(head, chain);
       try {
         const root = chain[0].version_key;
@@ -146,7 +155,12 @@ export function mergedHistoryProof(
       }
     }
     if (detail) detail.mergeCurrentHeads = currentHeads.length;
-    if (!currentHeads.length) return;
+    if (!currentHeads.length) {
+      // 只有完整回放成功才能说明缺少当前基线，空结果也可能是超限或历史损坏。
+      if (inspection && covered) inspection.otherBaselines = { heads, versions: covered };
+      return;
+    }
+    if (heads.length === 1) return;
     if (merged.store.pendingDs || merged.store.pendingStructs) {
       if (detail) {
         detail.mergePendingDeletes = !!merged.store.pendingDs;

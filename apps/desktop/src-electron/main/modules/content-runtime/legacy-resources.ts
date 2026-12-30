@@ -1,4 +1,5 @@
 import { activationDiagnostics } from "../database-replication/activation-diagnostics";
+import { statSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type Database from "better-sqlite3";
 import * as Y from "yjs";
@@ -18,11 +19,47 @@ import { rememberUnavailableResource } from "@tau/database-replication/main/unav
 import { RecoveryRowStore } from "@tau/database-replication/recovery-rows";
 import { replicaDatabasePhysicalConnection } from "../database-replication/managed";
 
-const preparation = new AsyncLocalStorage<Database.Database>();
-export const withLegacyResourcePreparation = <T>(db: Database.Database, body: () => T): T =>
-  preparation.run(replicaDatabasePhysicalConnection(db), body);
+export function backupIdentity(file: string) {
+  const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+  if (stat?.isFile()) return [stat.dev, stat.ino, stat.size, stat.mtimeNs].join(":");
+}
+
+const preparation = new AsyncLocalStorage<{
+  db: Database.Database;
+  backup?: Database.Database;
+  identity?: string;
+}>();
+export function withLegacyResourcePreparation<T>(
+  db: Database.Database,
+  body: () => T,
+  initialBackup?: Database.Database,
+  identity = initialBackup?.open && initialBackup.readonly
+    ? backupIdentity(initialBackup.name)
+    : undefined
+): T {
+  const backup = initialBackup?.readonly && initialBackup.open ? initialBackup : undefined;
+  return preparation.run(
+    {
+      db: replicaDatabasePhysicalConnection(db),
+      backup,
+      identity,
+    },
+    body
+  );
+}
 export const isLegacyResourcePreparation = (db: Database.Database) =>
-  preparation.getStore() === replicaDatabasePhysicalConnection(db);
+  preparation.getStore()?.db === replicaDatabasePhysicalConnection(db);
+
+export function initialContentBackup(db: Database.Database) {
+  const scope = preparation.getStore();
+  if (
+    scope?.backup?.open &&
+    scope.identity &&
+    isLegacyResourcePreparation(db) &&
+    backupIdentity(scope.backup.name) === scope.identity
+  )
+    return scope.backup;
+}
 
 export const missingResourceReason = (reference: string): UnavailableResource["reason"] =>
   isLocalAssetReference(reference) || reference.startsWith(ASSET_PREFIX)
