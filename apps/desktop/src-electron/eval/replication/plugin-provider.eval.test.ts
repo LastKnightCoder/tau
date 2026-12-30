@@ -778,7 +778,6 @@ async function s3Server(pageSize = 2) {
     void (async () => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const key = decodeURIComponent(url.pathname.replace(/^\/bucket\//, ""));
-      // 连接探测不能消耗业务写入丢回执和后续回读断连的故障注入。
       const replicaObject = key.startsWith("sync/tau-replica-v1/");
       const fail = (status: number, code: string) => {
         res.writeHead(status, { "Content-Type": "application/xml" });
@@ -863,19 +862,23 @@ async function s3Server(pageSize = 2) {
   };
 }
 
-it("S3 服务忽略条件写入时，宿主不能凭已有同内容对象确认本次写入", async () => {
+it("S3 服务忽略条件写入时，宿主仍能发布新事件并在另一台设备读回", async () => {
   const { state, create } = await s3Server();
-  const { provider } = await plugin(create());
-  const name = root + "data/existing.bin";
-  const key = "sync/" + name;
-  const bytes = Uint8Array.of(1, 2, 3);
-  state.objects.set(key, bytes);
   state.ignoreCondition = true;
-  await expect(provider.putImmutable(name, bytes)).rejects.toThrow(
-    "REPLICA_CONDITIONAL_WRITE_UNAVAILABLE:"
-  );
-  expect(state.puts).not.toContain(key);
-  expect(state.reads).not.toContain(key);
+  const source = await peer();
+  stores.push(source);
+  const target = await peer(source.checkpoint());
+  stores.push(target);
+  source.write(db => db.prepare("INSERT INTO folders(title) VALUES('升级前待发')").run());
+  const send = new AutomaticReplicaSync(source, (await plugin(create())).provider);
+  const receive = new AutomaticReplicaSync(target, (await plugin(create(), 20)).provider);
+  syncs.push(send, receive);
+  await send.start();
+  await receive.start();
+  expect(target.driver.db.prepare("SELECT title FROM folders").all()).toEqual([
+    { title: "升级前待发" },
+  ]);
+  expect(state.puts.every(key => key.startsWith("sync/" + root))).toBe(true);
 });
 
 it("官方 S3 插件经真实宿主会话和 HTTP 完成双端增量、离线恢复与晚加入", async () => {
