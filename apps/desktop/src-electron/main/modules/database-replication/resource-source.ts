@@ -77,6 +77,9 @@ export async function prepareReplicaFileSource(
   const response = await input.download(reference);
   try {
     input.check();
+    // 只有旧会话保留了展示原行，可把失效的附件地址登记为缺件。
+    if (response.status === 404 && input.unresolved)
+      return input.unresolved(reference, input.check);
     if (!response.ok) throw new Error(`文件来源下载失败: ${response.status}`);
     // 这里请求整份原件，分段的 Content-Length 只能证明本段完整。
     if (response.status !== 200 || response.headers.has("content-range"))

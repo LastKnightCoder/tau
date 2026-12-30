@@ -1130,6 +1130,8 @@ it("普通登记逐条保全PDF对话原文件、分支和附件，失败重试�
       '{"type":"session","version":3,"id":"pdf-session","timestamp":"2026-12-03T00:00:00Z","cwd":"/original/workspace"}';
     const user =
       '{"type":"message","id":"user-1","parentId":null,"timestamp":"2026-12-03T00:00:01Z","message":{"role":"user","content":"原始问题"}}';
+    const expired = "https://example.org/preview.png?expires=1";
+    const permanent = "https://example.org/guide.pdf";
     const display = JSON.stringify({
       type: "custom",
       customType: "desktop-display",
@@ -1145,6 +1147,8 @@ it("普通登记逐条保全PDF对话原文件、分支和附件，失败重试�
           // 旧展示记录可能只剩临时预览或相对文件名，不能让它们阻断整库启用。
           { type: "image", image: "blob:expired-preview", path: attachment },
           { type: "file", file: "old-report.pdf", fileName: "old-report.pdf" },
+          { type: "image", image: expired },
+          { type: "file", file: permanent, fileName: "guide.pdf" },
         ],
       },
     });
@@ -1195,6 +1199,16 @@ it("普通登记逐条保全PDF对话原文件、分支和附件，失败重试�
     expect(db.prepare("SELECT * FROM chat_session").get()).toEqual(rawRow);
     expect(db.prepare("SELECT * FROM chat_session_records").all()).toEqual([]);
     renameSync(path + ".saved", path);
+    // 旧会话临时链接 404 曾阻断整库启用。服务端故障仍须留待重试。
+    let status = 503;
+    sourceHost.download = async url => {
+      if (url !== expired) throw new Error("长期外链不应下载");
+      return new Response(null, { status });
+    };
+    await expect(requestDesktopReplicaRegistration(input)).rejects.toThrow(/503/);
+    expect(db.prepare("SELECT * FROM chat_session_records").all()).toEqual([]);
+    expect(readFileSync(path)).toEqual(original);
+    status = 404;
     db.exec(
       "CREATE TEMP TRIGGER fail_session_material BEFORE INSERT ON chat_session_records WHEN json_extract(NEW.material,'$.kind')='entry' BEGIN SELECT RAISE(ABORT,'session material fault');END"
     );
@@ -1270,12 +1284,15 @@ it("普通登记逐条保全PDF对话原文件、分支和附件，失败重试�
       "data.content.2.image",
       "data.content.2.path",
       "data.content.3.file",
+      "data.content.4.image",
     ]);
     const preview = displayRecord.assets["data.content.2.image"];
     const missingFile = displayRecord.assets["data.content.3.file"];
+    const missingImage = displayRecord.assets["data.content.4.image"];
     for (const [asset, source] of [
       [preview, "blob:expired-preview"],
       [missingFile, "old-report.pdf"],
+      [missingImage, expired],
     ]) {
       const id = resourceReferenceId(asset);
       const manifest = db.prepare("SELECT manifest FROM resource_blobs WHERE id=?").pluck().get(id);
@@ -1290,6 +1307,7 @@ it("普通登记逐条保全PDF对话原文件、分支和附件，失败重试�
     }
     expect(read(displayRecord.assets["data.content.0.file"])).toEqual(attachmentBytes);
     expect(readFileSync(attachment)).toEqual(attachmentBytes);
+    sourceHost.download = undefined;
     expect((await requestDesktopReplicaRegistration(input)).actor).toBe(registration.actor);
     expect(materials()).toEqual(before);
     const next =
@@ -1433,6 +1451,8 @@ it("普通登记逐条保全PDF对话原文件、分支和附件，失败重试�
         { image: reference },
         { image: preview, path: reference },
         { file: missingFile },
+        { image: missingImage },
+        { file: permanent },
       ],
     });
     expect(

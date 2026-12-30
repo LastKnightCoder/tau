@@ -1251,6 +1251,34 @@ it("打开旧链接可原位补回 PDF，哈希不符时只接受匹配的本地
   });
 });
 
+it("普通文件下载和已取消的旧会话准备不能把 404 转为缺件", async () => {
+  const input = {
+    directory: pathFor("remote-not-found"),
+    check: () => undefined,
+    localPath: () => null,
+    download: async () => new Response(null, { status: 404 }),
+    files: { importFile: async (file: string) => readFileSync(file).toString("hex") },
+  };
+  const url = "https://example.org/file.pdf?expires=1";
+  await expect(prepareReplicaFileSource(url, input)).rejects.toThrow(/404/);
+  await expect(
+    prepareReplicaFileSource(url, { ...input, unavailable: () => "missing" })
+  ).rejects.toThrow(/404/);
+  const controller = new AbortController();
+  const cancelled = new Error("cancelled");
+  await expect(
+    prepareReplicaFileSource(url, {
+      ...input,
+      check: () => controller.signal.throwIfAborted(),
+      download: () => {
+        controller.abort(cancelled);
+        return input.download();
+      },
+      unresolved: () => "missing",
+    })
+  ).rejects.toBe(cancelled);
+});
+
 it("整份文件请求拒绝分段与无内容响应，显式零长度原件仍可导入", async () => {
   const directory = pathFor("remote-whole-file");
   const prepare = (response: Response) =>
