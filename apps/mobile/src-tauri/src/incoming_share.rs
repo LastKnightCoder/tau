@@ -1752,7 +1752,7 @@ mod tests {
         let (path, size) = copy_incoming_to_batch(&regular, &target).unwrap();
         assert_eq!(fs::read(path).unwrap(), b"# local copy");
         assert_eq!(size, 12);
-        let oversized = source.join("large.pdf");
+        let oversized = source.join("large.bin");
         fs::File::create(&oversized)
             .unwrap()
             .set_len(MAX_SHARE_FILE_BYTES + 1)
