@@ -821,6 +821,46 @@ it("WASM语句失败与延迟约束COMMIT回滚后保持原行，并允许同一
   }
 });
 
+it.each(["receipts", "RECEIPTS"])(
+  "WASM 核验拒绝触发器对 %s 的未声明写入，回滚后可按完整效果重试",
+  async receiptTable => {
+    const runtime = await WasmReplicaRuntime.create();
+    const driver = runtime.open();
+    const db = driver.db;
+    try {
+      const otherTables = Array.from({ length: 128 }, (_, i) => `other_${i}`);
+      db.exec(otherTables.map(name => `CREATE TABLE ${name}(id INTEGER PRIMARY KEY);`).join(""));
+      db.exec(`CREATE TABLE notes(id INTEGER PRIMARY KEY);
+      CREATE TABLE receipts(id INTEGER PRIMARY KEY);
+      CREATE TABLE local_cache(id INTEGER PRIMARY KEY);
+      CREATE TRIGGER record_note AFTER INSERT ON notes BEGIN
+        INSERT INTO receipts VALUES(NEW.id);
+        INSERT INTO local_cache VALUES(NEW.id);
+      END`);
+      const note = {
+        table: "notes",
+        operation: "insert",
+        indirect: false,
+        primaryKey: [true],
+        oldValues: [undefined],
+        newValues: [1n],
+      } as const;
+      const write = () => db.exec("INSERT INTO notes VALUES(1)");
+      const tables = ["notes", ...otherTables, receiptTable];
+      expect(() => db.transaction(() => driver.runVerified([note], tables, write))()).toThrow();
+      for (const table of ["notes", "receipts", "local_cache"])
+        expect(db.prepare(`SELECT id FROM ${table}`).all()).toEqual([]);
+
+      const receipt = { ...note, table: receiptTable, indirect: true };
+      db.transaction(() => driver.runVerified([note, receipt], tables, write))();
+      for (const table of ["notes", "receipts", "local_cache"])
+        expect(db.prepare(`SELECT id FROM ${table}`).pluck().all()).toEqual([1n]);
+    } finally {
+      driver.close();
+    }
+  }
+);
+
 it("真实WASM的事务、类型、原始捕获和原生端口往返保留同一SQL观察", async () => {
   const runtime = await WasmReplicaRuntime.create(),
     wasm = runtime.open(),

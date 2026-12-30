@@ -121,6 +121,7 @@ const steps = [
   "fact-pages",
   "fact-mirror",
   "capture-queue",
+  "capture-rewind",
   "capture-wait",
   "round-setup",
   "peer-before",

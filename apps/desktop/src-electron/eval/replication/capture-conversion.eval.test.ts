@@ -8,6 +8,10 @@ import {
 import { drainCapturedChanges } from "@tau/database-replication/capture-registration";
 import { readVerifiedChanges, withCapturedChanges } from "@tau/database-replication/changeset";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
+import {
+  ReplicaDiagnostics,
+  type ReplicaDiagnosticEvent,
+} from "@tau/database-replication/diagnostics";
 import { standaloneImage } from "@tau/database-replication/physical";
 import { ReplicaStore } from "@tau/database-replication/store";
 import { AutomaticReplicaSync } from "@tau/database-replication/transport";
@@ -259,7 +263,8 @@ it("旧捕获队列遇到过期快照可继续，真实读页失败保留队首�
   db.prepare(
     "INSERT INTO replica_capture_state VALUES('main',?,(SELECT schema_version FROM pragma_schema_version))"
   ).run(raw);
-  const size = process.env.TAU_RECEIPT_BACKLOG === "1" ? 1331 : 3;
+  const backlog = process.env.TAU_RECEIPT_BACKLOG === "1";
+  const size = backlog ? 1331 : 3;
   for (let id = 1; id <= size; id++) {
     driver.start(configuration.tables);
     db.prepare("INSERT INTO content_document_history_receipts VALUES(?,?)").run(id, "b".repeat(64));
@@ -279,6 +284,10 @@ it("旧捕获队列遇到过期快照可继续，真实读页失败保留队首�
   const runtime = await WasmReplicaRuntime.create();
   const remaining = () =>
     Number(db.prepare("SELECT count(*) FROM replica_capture_batches").pluck().get());
+  const events: ReplicaDiagnosticEvent[] = [];
+  const diagnostics = new ReplicaDiagnostics({ ...namespace, actor }, event => {
+    if (event.phase === "capture") events.push(event);
+  });
   let fault = "REPLICA_PAGES_IO:266";
   const planner = new CapturedSourcePlanner(
     {
@@ -293,6 +302,7 @@ it("旧捕获队列遇到过期快照可继续，真实读页失败保留队首�
         const overlay = new Uint8Array(8 * 1024 * 1024);
         const opened = runtime.openPages(
           {
+            compactCache: true,
             pageSize,
             pages: image.length / pageSize,
             read(first, count) {
@@ -337,14 +347,34 @@ it("旧捕获队列遇到过期快照可继续，真实读页失败保留队首�
         })(),
       check: () => undefined,
     },
-    { configuration, policies, createDriver: image => runtime.open(image) }
+    {
+      configuration,
+      policies,
+      createDriver: image => runtime.open(image),
+      storeOptions: {
+        diagnostics,
+        pageSession: {
+          scope: () => configuration.generation,
+          check: () => undefined,
+          yieldToHost: async () => undefined,
+        },
+      },
+    }
   );
   try {
     await expect(planner.convert()).rejects.toThrow("REPLICA_PAGES_IO:266");
     expect(remaining()).toBe(size);
+    expect(events.some(e => e.step === "capture-rewind" && e.action === "prepared")).toBe(false);
     fault = "REPLICA_PAGES_STALE";
     await drainCapturedChanges(planner, () => undefined);
     expect(remaining()).toBe(0);
+    if (backlog) {
+      const converted = events.findIndex(e => e.action === "converted");
+      expect(converted).toBeGreaterThan(0);
+      const rewind = events.slice(0, converted).filter(e => e.step === "capture-rewind");
+      expect(rewind[0]).toMatchObject({ action: "start", batches: 0 });
+      expect(rewind.at(-1)).toMatchObject({ action: "prepared", batches: size });
+    }
     expect(db.prepare("SELECT body FROM notes").pluck().get()).toBe("saved on phone");
     source.invalidatePlanning();
     source.reconcile();

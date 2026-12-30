@@ -206,9 +206,9 @@ export async function openWithHistoryRecovery<T>(
     try {
       return await open();
     } catch (error) {
-      check();
       const target = historyTarget(error);
       if (!target || attempted.has(target.contentId)) throw error;
+      check();
       attempted.add(target.contentId);
       // 失败的规划连接已关闭，只有主库新增了可复核的历史才重建基线。
       if (!(await recover(target, scope, invoke, check))) throw error;

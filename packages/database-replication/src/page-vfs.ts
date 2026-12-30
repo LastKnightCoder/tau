@@ -37,6 +37,8 @@ class Arena {
   // VFS 回调只能向 SQLite 返回整数，保留首个读页故障供规划器区分过期和真实 I/O 错误。
   failure?: Error;
   private readonly blockPages: number;
+  private lastBlock = -1;
+  private descending = false;
   constructor(
     readonly source: ReplicaPageSource,
     readonly file: ReplicaPageFile
@@ -148,8 +150,14 @@ class Arena {
     const { pageSize, pages } = this.source;
     // 交错扫描索引与正文时按整块淘汰，避免把同一块拆成多次跨端缺页请求。
     const width = this.blockPages;
-    const first = index - (index % width);
+    let first = index - (index % width);
     const offset = (index - first) * pageSize;
+    // 只认实际访问的连续三个块，避免把一次正向预读误判为逆放。
+    const reverse = this.source.compactCache && this.descending && this.lastBlock === first + width;
+    if (this.source.compactCache && this.lastBlock !== first) {
+      this.descending = this.lastBlock === first + width;
+      this.lastBlock = first;
+    }
     const hit = this.cache.get(first);
     if (hit) {
       this.cache.delete(first);
@@ -158,14 +166,20 @@ class Arena {
     }
     // 稀疏访问从请求页向后保留一个小块，跨对齐边界本身不代表长顺序扫描。
     const sequential = index === first && (first === 0 || this.cache.has(first - width));
-    const budget = sequential
-      ? 256 * 1024
-      : first * pageSize < 1024 * 1024
-        ? 64 * 1024
-        : offset + 16 * 1024;
+    const budget =
+      sequential || reverse
+        ? 256 * 1024
+        : first * pageSize < 1024 * 1024
+          ? 64 * 1024
+          : offset + 16 * 1024;
     let count = width;
-    while (count * pageSize < budget && first + count < pages && !this.cache.has(first + count))
+    // 捕获逆放沿相邻块倒序预读，遇到已缓存块时停止。
+    while (count * pageSize < budget) {
+      const next = reverse ? first - width : first + count;
+      if (next < 0 || next >= pages || this.cache.has(next)) break;
+      if (reverse) first = next;
       count += width;
+    }
     count = Math.min(pages - first, count);
     let block: Uint8Array;
     try {
@@ -200,7 +214,8 @@ class Arena {
         if (!oldest.done) this.cache.delete(oldest.value);
       }
     }
-    return block.subarray(offset, offset + pageSize);
+    const start = (index - first) * pageSize;
+    return block.subarray(start, start + pageSize);
   }
 }
 

@@ -434,6 +434,16 @@ async function openObservation(
       driver.close();
       return;
     }
+    // 普通分页观察沿用已读的队首判断积压，不为进度扫描整条队列。
+    const trace =
+      driver.pages && access.localInverse && !options.onRewind && batches.length === capturePageSize
+        ? options.storeOptions?.diagnostics
+        : undefined;
+    trace?.emit("capture", "start", {
+      step: "worker-open",
+      role: "candidate",
+      durationMs: Date.now() - started,
+    });
     const saved = driver.db
       .prepare("SELECT configuration FROM replica_capture_state WHERE id='main'")
       .pluck()
@@ -487,12 +497,29 @@ async function openObservation(
     // 从原生现状开始记录差量。逆放与正放互相抵消，最终只留下需要重绑的业务字段。
     if (recoveryTables) driver.startDelta([...metadata, ...recoveryTables]);
     const verifiedAt = Date.now();
+    let rewound = 0;
+    let lastSample = verifiedAt;
+    const reportRewind = (action: "start" | "summary" | "prepared") => {
+      if (!trace) return;
+      const reads = options.storeOptions?.pageSession?.pageReads?.(driver);
+      lastSample = Date.now();
+      trace.emit("capture", action, {
+        step: "capture-rewind",
+        role: "candidate",
+        batches: rewound,
+        durationMs: lastSample - verifiedAt,
+        verifyMs: verifiedAt - openedAt,
+        fileReads: reads?.count,
+        bytes: reads?.bytes,
+        readMs: reads?.durationMs,
+      });
+    };
+    reportRewind("start");
     let page = prior ? [] : readBatchPage(driver, configuration, true);
     const total =
       options.onRewind && page.length
         ? Number(driver.db.prepare("SELECT count(*) FROM replica_capture_batches").pluck().get())
         : 0;
-    let rewound = 0;
     if (total) options.onRewind?.(0, total);
     const snapshotLast = prior ? "0" : page[0]!.id;
     let verifiedInverse = true;
@@ -504,6 +531,7 @@ async function openObservation(
           access.check();
           if (rewound) options.onRewind?.(rewound, total);
           slice = Date.now();
+          if (trace && slice - lastSample >= 5000) reportRewind("summary");
         }
         if (
           batch.length > streamThreshold &&
@@ -564,6 +592,7 @@ async function openObservation(
           : [];
     }
     if (total) options.onRewind?.(rewound, total);
+    reportRewind("prepared");
     if (options.confirmUpgrade) {
       if (prior || recoveryTables || driver.pages || !access.localInverse || !rewound)
         throw new Error("REPLICA_UPGRADE_STALE");

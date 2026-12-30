@@ -20,6 +20,7 @@ import { standaloneImage } from "./physical";
 import { installPageVfs, type ReplicaPageFile, type ReplicaPageSource } from "./page-vfs";
 
 const textEncoder = new TextEncoder();
+const sqliteTableKey = (name: string) => name.replace(/[A-Z]/g, c => c.toLowerCase());
 
 type RawColumns = {
   sqlite3_column_type(statement: number, column: number): number;
@@ -287,6 +288,7 @@ export class WasmReplicaRuntime {
       database: database as Database.Database,
       auditPageBytes: name && !lease ? 128 * 1024 : undefined,
       command: (name, value) => database.command(name, value),
+      startVerification: (tables, expected) => database.startVerification(tables, expected),
       fork: value => {
         if (typeof value === "string" && value !== ":memory:")
           throw new Error("WASM规划不能打开主机文件");
@@ -566,14 +568,35 @@ class WasmDatabase {
       (_key, value: unknown) => (typeof value === "bigint" ? String(value) : value)
     );
   }
-  private start(tables: readonly string[]): number {
+  startVerification(tables: readonly string[], expected: readonly CapturedRow[]) {
+    this.assertAvailable();
+    if (this.session) throw new Error("WASM捕获已开始");
+    this.session = this.start(tables, expected);
+  }
+  private start(tables: readonly string[], expected?: readonly CapturedRow[]): number {
     const output = this.wasm.alloc(4);
     let session = 0;
     try {
       this.wasm.pokePtr(output, 0);
       this.check(this.capi.sqlite3session_create(this.pointer, "main", output));
       session = this.wasm.peekPtr(output);
-      for (const table of tables) this.check(this.capi.sqlite3session_attach(session, table));
+      // 预期表显式登记以保留配置中的大小写。其余表按实际写入捕获，仍能查出意外副作用。
+      if (expected && tables.length >= 16 && expected.length < tables.length) {
+        const touched = new Set(expected.map(row => sqliteTableKey(row.table)));
+        const names = new Set<string>();
+        for (const table of tables) {
+          const key = sqliteTableKey(table);
+          if (touched.has(key)) this.check(this.capi.sqlite3session_attach(session, table));
+          else names.add(key);
+        }
+        this.capi.sqlite3session_table_filter(
+          session,
+          (_, name) => Number(names.has(sqliteTableKey(name))),
+          0
+        );
+      } else {
+        for (const table of tables) this.check(this.capi.sqlite3session_attach(session, table));
+      }
       return session;
     } catch (error) {
       if (session) this.capi.sqlite3session_delete(session);

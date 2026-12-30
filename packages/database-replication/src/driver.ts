@@ -134,6 +134,8 @@ export interface ReplicaDriverRuntime {
     evidence?: ReplicaImageEvidence
   ) => boolean | "day-changed";
   command(name: string, input?: unknown): unknown;
+  /** 仅供无序的写入效果比对，不能用于生成要保存或传输的变化流。 */
+  startVerification?(tables: readonly string[], expected: readonly CapturedRow[]): void;
   fork(input?: string | Uint8Array): ReplicaDriver;
   scratch?(): ReplicaDriver;
   readonly pages?: {
@@ -345,7 +347,8 @@ export class ReplicaDriver {
     body: () => void
   ): void {
     const matches = capturedEffects(expectedRows);
-    this.start(tables);
+    if (this.runtime.startVerification) this.runtime.startVerification(tables, expectedRows);
+    else this.start(tables);
     try {
       body();
       if (!matches(this.inspect(this.take())))
