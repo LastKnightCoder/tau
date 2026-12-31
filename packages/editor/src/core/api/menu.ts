@@ -29,6 +29,8 @@ export interface EditorMenuEntry {
   when?: (ctx: EditorMenuContext) => boolean;
   /** `false` 时灰显（enablement），打开菜单时求值 */
   disabled?: (ctx: EditorMenuContext) => boolean;
+  /** 可选开关状态：提供时渲染为 menuitemcheckbox 并显示勾选 */
+  checked?: MenuValue<boolean>;
   /** 分组；缺省 `"actions"`（扩展特有条目）。组间画分隔线，组内按 `order` 与声明顺序 */
   group?: string;
   order?: number;
@@ -40,4 +42,5 @@ export interface EditorMenuEntry {
 
 /** 扩展贡献的菜单：静态数组，或需要按 editor 求值的工厂（如过滤服务提供的动作） */
 export type EditorMenuContribution =
-  readonly EditorMenuEntry[] | ((editor: Editor) => readonly EditorMenuEntry[]);
+  | readonly EditorMenuEntry[]
+  | ((editor: Editor) => readonly EditorMenuEntry[]);

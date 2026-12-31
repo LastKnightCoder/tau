@@ -1,6 +1,6 @@
 import Database from "better-sqlite3";
 import * as Y from "yjs";
-import { expect, type Mock } from "vitest";
+import { afterAll, expect, type Mock } from "vitest";
 import { createEditor, type Descendant, type Editor } from "slate";
 import { createEditorKit } from "@tau/editor";
 import { tableExtensions } from "@tau/editor/extensions/table";
@@ -9,6 +9,7 @@ import type { ContentContractDictionary } from "@tau/db-schema/content-contracts
 import { NodeTree, validateNodeDocument, type ContentNode } from "@tau/collaboration";
 import { prepareContentContracts } from "@/services/editorKit";
 import { setChatDatabase } from "@/services/chatDatabase";
+import { flushPerfEvents, flushPerfPhases } from "@/utils/perf-trace";
 import { contentEditToolsProvider } from "../content-edit-tools";
 import {
   contentSession,
@@ -19,6 +20,13 @@ import { ContentDocumentTable } from "../../../../src-electron/main/modules/tabl
 import { registerAgentEditExecution } from "../../../../src-electron/main/modules/agent-run-events";
 import { createContentAgentCommands } from "../../../../src-electron/main/modules/content-runtime/agent/commands";
 import { must } from "../../../../src-electron/main/test-support";
+
+// 性能采样的延迟回调需要在 jsdom 销毁前完成。
+afterAll(() => {
+  flushPerfPhases();
+  flushPerfEvents();
+});
+
 export async function openContentToolHost(
   nodes: Descendant[],
   ipc: Mock,
@@ -136,9 +144,17 @@ export async function openContentToolHost(
   const session = () => must(contentSession(fixture.db, 7), "正文会话");
   const runtime = (active = session()) =>
     active.info.mode === "local" ? fixture.local : fixture.runtime.content;
-  const flush = () => {
+  const flush = async () => {
     const active = session();
-    return runtime(active).project(active);
+    const current = runtime(active);
+    await current.project(active);
+    // 上一轮保存期间到达的输入可能仍待投影，也可能已由 Agent 启动下一轮保存。
+    if (
+      active.info.mode === "local" &&
+      (active.projectionDirty || fixture.sessionRuntime.isProjecting(active))
+    ) {
+      await current.project(active);
+    }
   };
   const reopen = async () => {
     await flush();

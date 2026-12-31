@@ -5,8 +5,9 @@ import type { TableAlign } from "./align";
 
 export type { TableAlign };
 
-/** 行底色取行内着色色板的色相 id */
-export type TableRowColor = HighlightColor;
+/** 行 / 列底色取行内着色色板的色相 id */
+export type TableColor = HighlightColor;
+export type TableRowColor = TableColor;
 
 export interface TableCellElement {
   type: "table-cell";
@@ -20,7 +21,7 @@ export interface TableCellElement {
 export interface TableRowElement {
   type: "table-row";
   /** 整行底色；无色时省略 */
-  color?: TableRowColor;
+  color?: TableColor;
   children: TableCellElement[];
 }
 
@@ -29,6 +30,12 @@ export interface TableElement {
   children: TableRowElement[];
   /** 每列一项，长度与列数一致；全部未指定时省略 */
   align?: TableAlign[];
+  /** 每列一项底色，长度与列数一致；全部无色时省略 */
+  colColors?: Array<TableColor | null>;
+  /** 首行是否为标题行；默认 true（省略），关闭时写 false */
+  headerRow?: boolean;
+  /** 首列是否为标题列；默认 false（省略），开启时写 true */
+  headerCol?: boolean;
 }
 
 export type { ParagraphElement, IBlockPanelListItem } from "@tau/editor/api";

@@ -17,7 +17,7 @@ import {
   useNotifier,
 } from "@tau/editor/api";
 
-import type { TableAlign, TableElement, TableRowColor } from "../../types";
+import type { TableAlign, TableColor, TableElement } from "../../types";
 import {
   clearCells,
   columnCount,
@@ -32,7 +32,10 @@ import {
   moveSplitsMerge,
   selectCell,
   setColumnAlign,
+  setColumnColor,
   setRowColor,
+  setTableHeaderCol,
+  setTableHeaderRow,
   splitCells,
 } from "../../transforms";
 import {
@@ -42,13 +45,20 @@ import {
   selectRows,
   type CellSelection,
 } from "../../selection";
-import { buildCoverMap, originsIn, regionAt, sameRect } from "../../span";
+import {
+  buildCoverMap,
+  isTableHeaderCol,
+  isTableHeaderRow,
+  originsIn,
+  regionAt,
+  sameRect,
+} from "../../span";
 import {
   TableAlignContext,
   TableCoverContext,
-  TableRowTintPreviewContext,
+  TableTintPreviewContext,
   type TableCoverInfo,
-  type TableRowTintPreview,
+  type TableTintPreview,
 } from "../context";
 import { boundaryAt, measureTable, spanIndexAt, type TableGeometry } from "./geometry";
 import { useEditorI18n } from "../../../../../i18n";
@@ -102,15 +112,20 @@ const Table: React.FC<React.PropsWithChildren<ITableProps>> = props => {
   const isLast = useIsLastElement(element);
   const notifier = useNotifier();
   const { t } = useEditorI18n();
+  const headerRow = isTableHeaderRow(element);
+  const headerCol = isTableHeaderCol(element);
   const cover = useMemo<TableCoverInfo>(() => {
     const map = buildCoverMap(element);
     return {
       map,
       rows: element.children.length,
       cols: columnCount(element),
+      headerRow,
+      headerCol,
+      colColors: element.colColors,
       rowIndex: new Map(element.children.map((row, index) => [row, index])),
     };
-  }, [element]);
+  }, [element, headerRow, headerCol]);
 
   const boxRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement | null>(null);
@@ -118,7 +133,7 @@ const Table: React.FC<React.PropsWithChildren<ITableProps>> = props => {
   const [hover, setHover] = useState<{ row: number; col: number } | null>(null);
   const [menu, setMenu] = useState<Range2 | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
-  const [tintPreview, setTintPreview] = useState<TableRowTintPreview | null>(null);
+  const [tintPreview, setTintPreview] = useState<TableTintPreview | null>(null);
   const [geometry, setGeometry] = useState<TableGeometry | null>(null);
 
   const cellSelection = useSlateSelector(
@@ -173,9 +188,9 @@ const Table: React.FC<React.PropsWithChildren<ITableProps>> = props => {
 
   const closeMenu = useCallback(() => setMenu(null), []);
 
-  // 预览只跟随打开的行菜单，菜单一关（含点选、外点、Esc）立即恢复
+  // 预览只跟随打开的行 / 列菜单，菜单一关（含点选、外点、Esc）立即恢复
   useEffect(() => {
-    if (menu?.kind !== "row") setTintPreview(null);
+    if (!menu) setTintPreview(null);
   }, [menu]);
 
   const openMenu = (kind: HandleKind) => {
@@ -254,7 +269,7 @@ const Table: React.FC<React.PropsWithChildren<ITableProps>> = props => {
         withPath(path => {
           setColumnAlign(editor, path, from, to, align);
           selectColumns(editor, path, from, to);
-        }),
+        }, false),
       clear: () =>
         withPath(path => {
           clearCells(editor, path, handleRect(range));
@@ -262,15 +277,32 @@ const Table: React.FC<React.PropsWithChildren<ITableProps>> = props => {
           else selectColumns(editor, path, from, to);
         }),
       remove: () => removeRange(range),
-      setRowColor: (color: TableRowColor | null) => {
+      setRowColor: (color: TableColor | null) => {
         setMenu(null);
         withPath(path => {
           setRowColor(editor, path, from, to, color);
           selectRows(editor, path, from, to);
         });
       },
-      previewRowColor: (color: TableRowColor | null | undefined) =>
-        setTintPreview(color === undefined ? null : { from, to, color }),
+      setColColor: (color: TableColor | null) => {
+        setMenu(null);
+        withPath(path => {
+          setColumnColor(editor, path, from, to, color);
+          selectColumns(editor, path, from, to);
+        });
+      },
+      previewColor: (axis: "row" | "col", color: TableColor | null | undefined) =>
+        setTintPreview(color === undefined ? null : { axis, from, to, color }),
+      toggleHeaderRow: () =>
+        withPath(path => {
+          setTableHeaderRow(editor, path, !headerRow);
+          selectRows(editor, path, from, to);
+        }, false),
+      toggleHeaderCol: () =>
+        withPath(path => {
+          setTableHeaderCol(editor, path, !headerCol);
+          selectColumns(editor, path, from, to);
+        }, false),
       split: () =>
         withPath(path => {
           splitCells(editor, path, handleRect(range));
@@ -426,8 +458,11 @@ const Table: React.FC<React.PropsWithChildren<ITableProps>> = props => {
             kind={kind}
             from={range.from}
             to={range.to}
+            headerRow={headerRow}
+            headerCol={headerCol}
             align={align}
             rowColor={kind === "row" ? commonRowColor(element, range.from, range.to) : undefined}
+            colColor={kind === "col" ? commonColColor(element, range.from, range.to) : undefined}
             mergedCount={mergedCellCount(element, handleRect(range))}
             actions={menuActions(range)}
           />
@@ -548,17 +583,17 @@ const Table: React.FC<React.PropsWithChildren<ITableProps>> = props => {
               "w-full border-separate border-spacing-0",
               "[&_td]:min-w-[4.5em] [&_td]:border-0 [&_td]:border-b [&_td]:border-r [&_td]:border-solid [&_td]:border-[var(--ed-border)] [&_td]:px-3 [&_td]:py-[7px] [&_td]:text-left [&_td]:align-top [&_td]:[word-break:break-word]",
               "[&_td[data-edge-right]]:border-r-0 [&_td[data-edge-bottom]]:border-b-0",
-              "[&_tr:first-child_td]:bg-[var(--ed-bg-hover)] [&_tr:first-child_td]:font-semibold",
-              // 比表头灰底多一级，表头上色时以行色为准
-              "[&_tbody>tr[data-color]_td]:bg-[var(--ed-table-row-tint)]",
+              "[&_td[data-header]]:bg-[var(--ed-bg-hover)] [&_td[data-header]]:font-semibold",
+              // 特异性高于标题灰底，有色标题格保留加粗、底色以行色 > 列色为准
+              "[&_tbody>tr>td[data-color]]:bg-[var(--ed-table-cell-tint)]",
               cellSelection && "caret-transparent [&_*::selection]:bg-transparent"
             )}
           >
             <TableAlignContext.Provider value={element.align}>
               <TableCoverContext.Provider value={cover}>
-                <TableRowTintPreviewContext.Provider value={tintPreview}>
+                <TableTintPreviewContext.Provider value={tintPreview}>
                   <tbody>{children}</tbody>
-                </TableRowTintPreviewContext.Provider>
+                </TableTintPreviewContext.Provider>
               </TableCoverContext.Provider>
             </TableAlignContext.Provider>
           </table>
@@ -610,8 +645,21 @@ function commonRowColor(
   table: TableElement,
   from: number,
   to: number
-): TableRowColor | null | undefined {
+): TableColor | null | undefined {
   const values = table.children.slice(from, to + 1).map(row => row.color ?? null);
+  return values.every(value => value === values[0]) ? values[0] : undefined;
+}
+
+/** 所选列的共同颜色（null 为无色）；不一致时为 undefined */
+function commonColColor(
+  table: TableElement,
+  from: number,
+  to: number
+): TableColor | null | undefined {
+  const values = Array.from(
+    { length: to - from + 1 },
+    (_, i) => table.colColors?.[from + i] ?? null
+  );
   return values.every(value => value === values[0]) ? values[0] : undefined;
 }
 

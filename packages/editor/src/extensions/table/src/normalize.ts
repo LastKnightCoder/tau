@@ -3,7 +3,13 @@ import type { ElementBehaviors } from "@tau/editor/api";
 import { createParagraph } from "@tau/editor/api";
 import { getInlinePaletteEntry } from "@tau/editor/extensions/text-formatting/palette";
 
-import type { TableAlign, TableCellElement, TableElement, TableRowElement } from "./types";
+import type {
+  TableAlign,
+  TableCellElement,
+  TableColor,
+  TableElement,
+  TableRowElement,
+} from "./types";
 import { createTableCell } from "./transforms";
 import { buildCoverMap, cellSpan, isOriginCell } from "./span";
 
@@ -68,6 +74,34 @@ const normalizeTable: ElementBehaviors<TableElement>["normalize"] = (editor, [ta
       Transforms.setNodes<TableElement>(editor, { align }, { at: path });
       return true;
     }
+  }
+
+  if (table.colColors) {
+    const colColors: Array<TableColor | null> = Array.from({ length: cols }, (_, i) => {
+      const value = table.colColors?.[i];
+      return value && getInlinePaletteEntry(value) ? value : null;
+    });
+    if (!colColors.some(value => value !== null)) {
+      Transforms.unsetNodes(editor, "colColors", { at: path });
+      return true;
+    }
+    if (
+      colColors.length !== table.colColors.length ||
+      colColors.some((v, i) => v !== table.colColors?.[i])
+    ) {
+      Transforms.setNodes<TableElement>(editor, { colColors }, { at: path });
+      return true;
+    }
+  }
+
+  if (table.headerRow !== undefined && table.headerRow !== false) {
+    Transforms.unsetNodes(editor, "headerRow", { at: path });
+    return true;
+  }
+
+  if (table.headerCol !== undefined && table.headerCol !== true) {
+    Transforms.unsetNodes(editor, "headerCol", { at: path });
+    return true;
   }
   return false;
 };

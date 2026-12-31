@@ -3,7 +3,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor, Transforms, createEditor, type BaseSelection, type Descendant } from "slate";
 import { ReactEditor } from "slate-react";
-import type { TableRowElement } from "@tau/editor/extensions/table";
+import type { TableElement, TableRowElement } from "@tau/editor/extensions/table";
 import {
   renderControllerOn,
   setupToolbarControllerHost,
@@ -193,6 +193,37 @@ describe("useMobileEditorToolbarController", () => {
       expect(getController().isRowColorSheetOpen).toBe(false);
       expect(editor.selection).toEqual(selection);
       expect(ReactEditor.focus).toHaveBeenCalled();
+    });
+
+    it("列颜色面板与标题行/列开关在菜单失焦后仍作用于保存的表格选区", () => {
+      const selection = caret([1, 1, 1, 0]);
+      const editor = createTableDoc(selection);
+      const getController = renderController(editor);
+      act(() => {
+        getController().openTableMenu();
+        vi.runAllTimers();
+      });
+      editor.selection = null;
+      act(() => {
+        getController().toggleTableHeaderRow();
+        getController().toggleTableHeaderCol();
+      });
+      expect((Editor.node(editor, [1])[0] as TableElement).headerRow).toBe(false);
+      expect((Editor.node(editor, [1])[0] as TableElement).headerCol).toBe(true);
+      expect(getController().getTableHeaderRow()).toBe(false);
+      expect(getController().getTableHeaderCol()).toBe(true);
+
+      act(() => {
+        getController().requestColColorSheet();
+        getController().closeTableMenu();
+      });
+      expect(getController().isColColorSheetOpen).toBe(true);
+      act(() => getController().setTableColumnColor("green"));
+      expect((Editor.node(editor, [1])[0] as TableElement).colColors).toEqual([null, "green"]);
+      expect(getController().getTableColumnColor()).toBe("green");
+      act(() => getController().closeTableMenu());
+      expect(getController().isColColorSheetOpen).toBe(false);
+      expect(editor.selection).toEqual(selection);
     });
 
     it("焦点进入代码块 textarea 时 Slate 失焦仍显示配件栏，离开后一帧收起", () => {

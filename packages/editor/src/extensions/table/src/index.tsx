@@ -9,7 +9,7 @@ import Table from "./components/Table";
 import TableRow from "./components/TableRow";
 import TableCell from "./components/TableCell";
 import { tableCellBehaviors, tableForParagraph } from "./behaviors";
-import { tableCommands, tableHotkeys } from "./commands";
+import { tableBlockCommands, tableCommands, tableHotkeys, tableMenuItems } from "./commands";
 import { withTableCellSelection } from "./selection";
 import { withTablePaste } from "./paste";
 import { tableCellNormalize, tableNormalize, tableRowNormalize } from "./normalize";
@@ -58,6 +58,8 @@ export const tableExtension = defineExtension({
     }),
   ],
   blockPanel: blockPanelItems,
+  commands: tableBlockCommands,
+  menu: tableMenuItems,
   // 格选区的删除 / 输入 / 复制与表格粘贴改写的是编辑器级方法，不在 ElementBehaviors 方法面上，
   // 保留为受信任层插件（ER-005）
   plugins: [withTableCellSelection, withTablePaste],
@@ -107,9 +109,11 @@ export type {
   TableRowElement,
   TableCellElement,
   TableAlign,
+  TableColor,
   TableRowColor,
 } from "./types";
 export * from "./transforms";
+export { isTableHeaderCol, isTableHeaderRow, resolveTableCellColor } from "./span";
 export {
   getCellSelection,
   selectCells,

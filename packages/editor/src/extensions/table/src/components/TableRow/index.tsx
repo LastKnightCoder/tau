@@ -1,9 +1,8 @@
 import React, { useContext } from "react";
 import type { RenderElementProps } from "slate-react";
-import { inlineRowTint } from "@tau/editor/extensions/text-formatting/palette";
 
 import type { TableRowElement } from "../../types";
-import { TableCoverContext, TableRowContext, TableRowTintPreviewContext } from "../context";
+import { TableCoverContext, TableRowContext, TableTintPreviewContext } from "../context";
 
 interface ITableRowProps {
   attributes: RenderElementProps["attributes"];
@@ -15,20 +14,15 @@ const TableRow: React.FC<React.PropsWithChildren<ITableRowProps>> = ({
   element,
   children,
 }) => {
-  const preview = useContext(TableRowTintPreviewContext);
+  const preview = useContext(TableTintPreviewContext);
   const cover = useContext(TableCoverContext);
   const index = cover?.rowIndex.get(element);
   const previewing =
-    preview !== null && index !== undefined && index >= preview.from && index <= preview.to;
+    preview?.axis === "row" && index !== undefined && index >= preview.from && index <= preview.to;
   const color = previewing ? preview.color : element.color;
-  const tint = inlineRowTint(color);
   return (
-    // 底色交给格去画（表格用 border-separate，tr 底色会被表头格的底色盖住）
-    <tr
-      {...attributes}
-      data-color={tint ? (color ?? undefined) : undefined}
-      style={tint ? ({ "--ed-table-row-tint": tint } as React.CSSProperties) : undefined}
-    >
+    // 实际底色统一由单元格绘制，以保证行色 > 列色 > 标题灰底优先级
+    <tr {...attributes} data-color={color ?? undefined}>
       <TableRowContext.Provider value={element}>{children}</TableRowContext.Provider>
     </tr>
   );

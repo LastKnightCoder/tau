@@ -149,6 +149,8 @@
   "menu.columnsEqualize": "Distribute evenly",
   "menu.columnsUnwrap": "Remove columns layout",
   "menu.columnsRemove": "Delete column",
+  "menu.headerRow": "Header row",
+  "menu.headerCol": "Header column",
   "insert.upload": "Upload file",
   "insert.url": "Web URL",
   "insert.uploadDescription": "Choose a local {{type}} file to upload",

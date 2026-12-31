@@ -1,17 +1,23 @@
+import React from "react";
+import { PanelLeft, PanelTop } from "lucide-react";
 import { Editor, Node, Range, Transforms } from "slate";
 
-import type { EditorCommand, EditorHotkey } from "@tau/editor/api";
-import { insertParagraphAndFocus } from "@tau/editor/api";
+import type { EditorCommand, EditorHotkey, EditorMenuEntry } from "@tau/editor/api";
+import { getCommandElementPath, insertParagraphAndFocus } from "@tau/editor/api";
+import { menuText } from "../../../menu-i18n";
 import type { TableElement } from "./types";
 import {
   columnCount,
   getCellPosition,
   getTableAt,
   insertRows,
+  isTableElement,
   selectCell,
+  setTableHeaderCol,
+  setTableHeaderRow,
   type CellPosition,
 } from "./transforms";
-import { buildCoverMap, isOriginCell, regionAt } from "./span";
+import { buildCoverMap, isOriginCell, isTableHeaderCol, isTableHeaderRow, regionAt } from "./span";
 import { selectCells } from "./selection";
 
 /** 单元格内的导航动作；返回 true 表示已处理（阻止默认按键行为） */
@@ -123,4 +129,46 @@ export const tableHotkeys: EditorHotkey[] = [
   { key: "ArrowDown", command: "tau.table.move-down" },
   { key: "ArrowUp", command: "tau.table.move-up" },
   { key: "escape", command: "tau.table.select-merged-cell" },
+];
+
+export const tableBlockCommands: EditorCommand[] = [
+  {
+    id: "tau.table.toggle-header-row",
+    title: "切换标题行",
+    run: (editor, ctx) => {
+      if (!ctx.element || !isTableElement(ctx.element)) return;
+      const path = getCommandElementPath(editor, ctx);
+      if (!path) return;
+      setTableHeaderRow(editor, path, !isTableHeaderRow(ctx.element));
+    },
+  },
+  {
+    id: "tau.table.toggle-header-col",
+    title: "切换标题列",
+    run: (editor, ctx) => {
+      if (!ctx.element || !isTableElement(ctx.element)) return;
+      const path = getCommandElementPath(editor, ctx);
+      if (!path) return;
+      setTableHeaderCol(editor, path, !isTableHeaderCol(ctx.element));
+    },
+  },
+];
+
+export const tableMenuItems: EditorMenuEntry[] = [
+  {
+    id: "tau.table.toggle-header-row",
+    title: menuText("menu.headerRow"),
+    icon: React.createElement(PanelTop, { size: 16 }),
+    command: "tau.table.toggle-header-row",
+    checked: ctx => isTableElement(ctx.element) && isTableHeaderRow(ctx.element),
+    order: 10,
+  },
+  {
+    id: "tau.table.toggle-header-col",
+    title: menuText("menu.headerCol"),
+    icon: React.createElement(PanelLeft, { size: 16 }),
+    command: "tau.table.toggle-header-col",
+    checked: ctx => isTableElement(ctx.element) && isTableHeaderCol(ctx.element),
+    order: 20,
+  },
 ];

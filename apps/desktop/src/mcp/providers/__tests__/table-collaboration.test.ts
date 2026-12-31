@@ -173,6 +173,63 @@ it.each(humanCases)("Agent 先改色，人工离线$name 后合入不复活已�
     host.stop();
   }
 });
+it("Agent 修改标题和单列样式后可重读、清除并撤销，保留其他列、行色和节点身份", async () => {
+  const value = initial();
+  (value[1] as TableElement).colColors = ["yellow", null];
+  const host = await openContentToolHost(value, ipc);
+  try {
+    const original = await host.current();
+    const editTable = async (change: (table: TableElement) => void) => {
+      const snapshot = await read(host);
+      const table = decodeTauMarkdown(snapshot.markdown, { processor: desktopMarkdown })
+        .content[1] as TableElement;
+      change(table);
+      const result = await apply(host, {
+        snapshotId: snapshot.snapshotId,
+        operations: [
+          {
+            op: "replace",
+            locator: { kind: "block-id", blockId: original[1].collabId },
+            text: encodeTauMarkdown([table], { processor: desktopMarkdown, fragment: true }),
+          },
+        ],
+      });
+      applied(result);
+      return result;
+    };
+    const changed = await editTable(table => {
+      table.headerRow = false;
+      table.headerCol = true;
+      must(table.colColors, "列底色")[1] = "green";
+      must(table.align, "列对齐")[1] = null;
+    });
+    const expected = structuredClone(original);
+    Object.assign(expected[1], {
+      headerRow: false,
+      headerCol: true,
+      colColors: ["yellow", "green"],
+      align: ["center", null],
+    });
+    await saved(host, expected);
+    const cleared = await editTable(table => {
+      delete table.headerRow;
+      delete table.headerCol;
+      delete table.colColors;
+      delete table.align;
+    });
+    const reset = structuredClone(original);
+    delete reset[1].colColors;
+    delete reset[1].align;
+    await saved(host, reset);
+    await undo(host, cleared);
+    await saved(host, expected);
+    await undo(host, changed);
+    await saved(host, original);
+  } finally {
+    host.stop();
+  }
+});
+
 it("两名 Agent 同时修改同表不相交文字，两个独立对话均落盘且可分别撤销", async () => {
   const host = await openContentToolHost(initial(), ipc);
   try {

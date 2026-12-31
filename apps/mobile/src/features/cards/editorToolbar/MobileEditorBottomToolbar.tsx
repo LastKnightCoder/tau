@@ -32,6 +32,8 @@ import {
   Mic,
   MessageSquarePlus,
   PaintBucket,
+  PanelLeft,
+  PanelTop,
   Plus,
   Replace,
   Sigma,
@@ -487,8 +489,8 @@ const ALIGN_LABELS = {
 
 const MENU_ICON_SIZE = 18;
 
-/** 行颜色色块：与文档行底色同色相，浓一档便于辨认；色值属文档内容色 */
-function RowColorChip({ color }: { color: TableRowColor | null }) {
+/** 行 / 列颜色色块：与文档单元格底色同色相，浓一档便于辨认；色值属文档内容色 */
+function TableColorChip({ color }: { color: TableRowColor | null }) {
   if (!color) return <Ban size={MENU_ICON_SIZE} />;
   return (
     <span
@@ -498,11 +500,11 @@ function RowColorChip({ color }: { color: TableRowColor | null }) {
   );
 }
 
-const rowColorLabel = (color: TableRowColor | null) =>
+const tableColorLabel = (color: TableRowColor | null) =>
   color ? t(`palette.${color}`) : t("table.rowColorNone");
 
-/** 行颜色面板：无 + 行内着色 7 色，当前值打勾 */
-function buildRowColorItems(
+/** 行 / 列颜色面板：无 + 行内着色 7 色，当前值打勾 */
+function buildTableColorItems(
   current: TableRowColor | null,
   apply: (color: TableRowColor | null) => void
 ): ActionSheetItem[][] {
@@ -511,9 +513,9 @@ function buildRowColorItems(
     options.map(color => ({
       key: color ?? "none",
       get label() {
-        return rowColorLabel(color);
+        return tableColorLabel(color);
       },
-      icon: <RowColorChip color={color} />,
+      icon: <TableColorChip color={color} />,
       selected: color === current,
       onClick: () => apply(color),
     })),
@@ -524,8 +526,16 @@ function buildRowColorItems(
 function buildTableMenuItems(
   context: TableEditingContext,
   run: (id: TableActionId) => void,
-  rowColor: TableRowColor | null,
-  openRowColor: () => void
+  style: {
+    rowColor: TableRowColor | null;
+    colColor: TableRowColor | null;
+    headerRow: boolean;
+    headerCol: boolean;
+    openRowColor: () => void;
+    openColColor: () => void;
+    toggleHeaderRow: () => void;
+    toggleHeaderCol: () => void;
+  }
 ): ActionSheetItem[][] {
   const moveItems: Array<{ id: TableActionId; label: string; icon: ReactNode }> = [
     {
@@ -564,8 +574,32 @@ function buildTableMenuItems(
           return t("table.rowColor");
         },
         icon: <PaintBucket size={MENU_ICON_SIZE} />,
-        trailing: rowColorLabel(rowColor),
-        onClick: openRowColor,
+        trailing: tableColorLabel(style.rowColor),
+        onClick: style.openRowColor,
+      },
+      {
+        get label() {
+          return t("table.colColor");
+        },
+        icon: <PaintBucket size={MENU_ICON_SIZE} />,
+        trailing: tableColorLabel(style.colColor),
+        onClick: style.openColColor,
+      },
+      {
+        get label() {
+          return t("table.headerRow");
+        },
+        icon: <PanelTop size={MENU_ICON_SIZE} />,
+        trailing: t(style.headerRow ? "table.on" : "table.off"),
+        onClick: style.toggleHeaderRow,
+      },
+      {
+        get label() {
+          return t("table.headerCol");
+        },
+        icon: <PanelLeft size={MENU_ICON_SIZE} />,
+        trailing: t(style.headerCol ? "table.on" : "table.off"),
+        onClick: style.toggleHeaderCol,
       },
     ],
     moveItems
@@ -1274,12 +1308,16 @@ export function MobileEditorBottomToolbar(props: MobileEditorBottomToolbarProps)
         title={t("table.title")}
         groups={
           editingContext.kind === "table"
-            ? buildTableMenuItems(
-                editingContext,
-                controller.runTableAction,
-                controller.getTableRowColor(),
-                controller.requestRowColorSheet
-              )
+            ? buildTableMenuItems(editingContext, controller.runTableAction, {
+                rowColor: controller.getTableRowColor(),
+                colColor: controller.getTableColumnColor(),
+                headerRow: controller.getTableHeaderRow(),
+                headerCol: controller.getTableHeaderCol(),
+                openRowColor: controller.requestRowColorSheet,
+                openColColor: controller.requestColColorSheet,
+                toggleHeaderRow: controller.toggleTableHeaderRow,
+                toggleHeaderCol: controller.toggleTableHeaderCol,
+              })
             : []
         }
         onClose={controller.closeTableMenu}
@@ -1287,7 +1325,16 @@ export function MobileEditorBottomToolbar(props: MobileEditorBottomToolbarProps)
       <ActionSheet
         open={controller.isRowColorSheetOpen}
         title={t("table.rowColor")}
-        groups={buildRowColorItems(controller.getTableRowColor(), controller.setTableRowColor)}
+        groups={buildTableColorItems(controller.getTableRowColor(), controller.setTableRowColor)}
+        onClose={controller.closeTableMenu}
+      />
+      <ActionSheet
+        open={controller.isColColorSheetOpen}
+        title={t("table.colColor")}
+        groups={buildTableColorItems(
+          controller.getTableColumnColor(),
+          controller.setTableColumnColor
+        )}
         onClose={controller.closeTableMenu}
       />
       <ActionSheet

@@ -81,6 +81,8 @@ function renderEntry(
     icon: resolveMenuValue(entry.icon, ctx),
     danger: entry.danger,
     disabled: entry.disabled ? safePredicate(entry.disabled, ctx, owner, true) : false,
+    checked:
+      entry.checked !== undefined ? Boolean(resolveMenuValue(entry.checked, ctx)) : undefined,
     children: children.length ? children : undefined,
     onSelect: command
       ? () => ctx.editor.commands?.execute(command, entry.payload, ctx.element, ctx.path)

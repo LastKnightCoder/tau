@@ -5,6 +5,7 @@ import { createParagraph } from "@tau/editor/api";
 import type {
   TableAlign,
   TableCellElement,
+  TableColor,
   TableElement,
   TableRowColor,
   TableRowElement,
@@ -82,6 +83,14 @@ const writeAlign = (editor: Editor, tablePath: Path, align: TableAlign[]) => {
     Transforms.setNodes<TableElement>(editor, { align }, { at: tablePath });
   } else {
     Transforms.unsetNodes(editor, "align", { at: tablePath });
+  }
+};
+
+const writeColColors = (editor: Editor, tablePath: Path, colColors: Array<TableColor | null>) => {
+  if (colColors.some(value => value !== null)) {
+    Transforms.setNodes<TableElement>(editor, { colColors }, { at: tablePath });
+  } else {
+    Transforms.unsetNodes(editor, "colColors", { at: tablePath });
   }
 };
 
@@ -309,6 +318,11 @@ export function insertColumns(editor: Editor, tablePath: Path, index: number, co
       align.splice(index, 0, ...Array<TableAlign>(count).fill(null));
       writeAlign(editor, tablePath, align);
     }
+    if (table.colColors) {
+      const colColors = [...table.colColors];
+      colColors.splice(index, 0, ...Array<TableColor | null>(count).fill(null));
+      writeColColors(editor, tablePath, colColors);
+    }
   });
   return true;
 }
@@ -349,6 +363,11 @@ export function deleteColumns(editor: Editor, tablePath: Path, from: number, to 
       align.splice(start, end - start + 1);
       writeAlign(editor, tablePath, align);
     }
+    if (table.colColors) {
+      const colColors = [...table.colColors];
+      colColors.splice(start, end - start + 1);
+      writeColColors(editor, tablePath, colColors);
+    }
   });
   return true;
 }
@@ -378,6 +397,12 @@ export function moveColumn(editor: Editor, tablePath: Path, from: number, to: nu
       const [moved] = align.splice(from, 1);
       align.splice(to, 0, moved);
       writeAlign(editor, tablePath, align);
+    }
+    if (table.colColors) {
+      const colColors = [...table.colColors];
+      const [moved] = colColors.splice(from, 1);
+      colColors.splice(to, 0, moved);
+      writeColColors(editor, tablePath, colColors);
     }
   });
   return true;
@@ -421,6 +446,41 @@ export function setRowColor(
       else Transforms.unsetNodes(editor, "color", { at });
     }
   });
+  return true;
+}
+
+/** 设置 [from, to] 列的底色；null 清除。全部无色时省略 colColors */
+export function setColumnColor(
+  editor: Editor,
+  tablePath: Path,
+  from: number,
+  to: number,
+  color: TableColor | null
+): boolean {
+  const table = writableTable(editor, tablePath);
+  if (!table) return false;
+  const cols = columnCount(table);
+  const [start, end] = clampRange(from, to, cols);
+  if (start > end) return false;
+  const next = table.colColors ? [...table.colColors] : Array<TableColor | null>(cols).fill(null);
+  for (let col = start; col <= end; col++) next[col] = color;
+  writeColColors(editor, tablePath, next);
+  return true;
+}
+
+/** 开关首行标题行；开启按默认 true 省略存储 */
+export function setTableHeaderRow(editor: Editor, tablePath: Path, enabled: boolean): boolean {
+  if (!writableTable(editor, tablePath)) return false;
+  if (enabled) Transforms.unsetNodes(editor, "headerRow", { at: tablePath });
+  else Transforms.setNodes<TableElement>(editor, { headerRow: false }, { at: tablePath });
+  return true;
+}
+
+/** 开关首列标题列；关闭按默认 false 省略存储 */
+export function setTableHeaderCol(editor: Editor, tablePath: Path, enabled: boolean): boolean {
+  if (!writableTable(editor, tablePath)) return false;
+  if (enabled) Transforms.setNodes<TableElement>(editor, { headerCol: true }, { at: tablePath });
+  else Transforms.unsetNodes(editor, "headerCol", { at: tablePath });
   return true;
 }
 

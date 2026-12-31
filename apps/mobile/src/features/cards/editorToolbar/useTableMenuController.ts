@@ -1,14 +1,20 @@
 import { useCallback, useRef, useState, type RefObject } from "react";
 import type { EditorRef } from "@tau/editor";
-import type { TableAlign, TableRowColor } from "@tau/editor/extensions/table";
+import type { TableAlign, TableColor, TableRowColor } from "@tau/editor/extensions/table";
 import { Editor as SlateEditor, Transforms, type BaseSelection } from "slate";
 
 import { restoreSelectionAndFocus } from "./toolbarActions";
 import { resolveTableContext, type CodeEditingContext } from "./editingContext";
 import { setCodeBlockLanguage as setCodeBlockLanguageOnEditor } from "./codeBlockInput";
 import {
+  applyColumnColor,
+  applyHeaderCol,
+  applyHeaderRow,
   applyRowColor,
   getColumnAlign,
+  getColumnColor,
+  getHeaderCol,
+  getHeaderRow,
   getRowColor,
   runTableAction as runTableActionOnEditor,
   type TableActionId,
@@ -27,7 +33,7 @@ type TableMenuControllerOptions = {
   tableMenuSelectionRef: RefObject<BaseSelection | null>;
 };
 
-/** 表格域：表格动作执行、列对齐 / 行颜色查询、「⋯」菜单与行颜色面板开合（含代码块语言设置） */
+/** 表格域：表格动作执行、列对齐 / 行列颜色 / 标题开关查询、「⋯」菜单与色板面板开合（含代码块语言设置） */
 export function useTableMenuController({
   editorRef,
   openSheetNextTick,
@@ -39,9 +45,9 @@ export function useTableMenuController({
   tableMenuSelectionRef,
 }: TableMenuControllerOptions) {
   const [isTableMenuOpen, setIsTableMenuOpen] = useState(false);
-  const [isRowColorSheetOpen, setIsRowColorSheetOpen] = useState(false);
-  // 「⋯」菜单里点了「行颜色」：菜单退场后接着打开颜色面板，期间保持菜单选区、不聚焦
-  const pendingRowColorRef = useRef(false);
+  const [activeColorSheet, setActiveColorSheet] = useState<"row" | "col" | null>(null);
+  // 「⋯」菜单里点了「行颜色 / 列颜色」：菜单退场后接着打开颜色面板，期间保持菜单选区、不聚焦
+  const pendingColorSheetRef = useRef<"row" | "col" | null>(null);
 
   const runTableAction = useCallback(
     (actionId: TableActionId) => {
@@ -69,6 +75,14 @@ export function useTableMenuController({
     [editorRef]
   );
 
+  const currentMenuTable = useCallback(() => {
+    void selectionVersion;
+    const editor = getEditorFromRef(editorRef);
+    const selection = tableMenuOpenRef.current ? tableMenuSelectionRef.current : editor?.selection;
+    const tableContext = editor && selection ? resolveTableContext(editor, selection) : null;
+    return editor && tableContext ? { editor, tableContext } : null;
+  }, [editorRef, selectionVersion, tableMenuOpenRef, tableMenuSelectionRef]);
+
   const getTableColumnAlign = useCallback((): TableAlign => {
     void selectionVersion;
     const editor = getEditorFromRef(editorRef);
@@ -77,12 +91,9 @@ export function useTableMenuController({
   }, [editorRef, selectionVersion]);
 
   const getTableRowColor = useCallback((): TableRowColor | null => {
-    void selectionVersion;
-    const editor = getEditorFromRef(editorRef);
-    const selection = tableMenuOpenRef.current ? tableMenuSelectionRef.current : editor?.selection;
-    const tableContext = editor && selection ? resolveTableContext(editor, selection) : null;
-    return editor && tableContext ? getRowColor(editor, tableContext) : null;
-  }, [editorRef, selectionVersion, tableMenuOpenRef, tableMenuSelectionRef]);
+    const active = currentMenuTable();
+    return active ? getRowColor(active.editor, active.tableContext) : null;
+  }, [currentMenuTable]);
 
   const setTableRowColor = useCallback(
     (color: TableRowColor | null) => {
@@ -95,8 +106,54 @@ export function useTableMenuController({
     [markSelectionDirty, restoreEditorSelection]
   );
 
+  const getTableColumnColor = useCallback((): TableColor | null => {
+    const active = currentMenuTable();
+    return active ? getColumnColor(active.editor, active.tableContext) : null;
+  }, [currentMenuTable]);
+
+  const setTableColumnColor = useCallback(
+    (color: TableColor | null) => {
+      const editor = restoreEditorSelection();
+      const tableContext = editor ? resolveTableContext(editor) : null;
+      if (!editor || !tableContext) return;
+      applyColumnColor(editor, tableContext, color);
+      markSelectionDirty();
+    },
+    [markSelectionDirty, restoreEditorSelection]
+  );
+
+  const getTableHeaderRow = useCallback((): boolean => {
+    const active = currentMenuTable();
+    return active ? getHeaderRow(active.editor, active.tableContext) : true;
+  }, [currentMenuTable]);
+
+  const getTableHeaderCol = useCallback((): boolean => {
+    const active = currentMenuTable();
+    return active ? getHeaderCol(active.editor, active.tableContext) : false;
+  }, [currentMenuTable]);
+
+  const toggleTableHeaderRow = useCallback(() => {
+    const editor = restoreEditorSelection();
+    const tableContext = editor ? resolveTableContext(editor) : null;
+    if (!editor || !tableContext) return;
+    applyHeaderRow(editor, tableContext, !getHeaderRow(editor, tableContext));
+    markSelectionDirty();
+  }, [markSelectionDirty, restoreEditorSelection]);
+
+  const toggleTableHeaderCol = useCallback(() => {
+    const editor = restoreEditorSelection();
+    const tableContext = editor ? resolveTableContext(editor) : null;
+    if (!editor || !tableContext) return;
+    applyHeaderCol(editor, tableContext, !getHeaderCol(editor, tableContext));
+    markSelectionDirty();
+  }, [markSelectionDirty, restoreEditorSelection]);
+
   const requestRowColorSheet = useCallback(() => {
-    pendingRowColorRef.current = true;
+    pendingColorSheetRef.current = "row";
+  }, []);
+
+  const requestColColorSheet = useCallback(() => {
+    pendingColorSheetRef.current = "col";
   }, []);
 
   const openTableMenu = useCallback(() => {
@@ -110,13 +167,14 @@ export function useTableMenuController({
   const closeTableMenu = useCallback(() => {
     if (!tableMenuOpenRef.current) return;
     setIsTableMenuOpen(false);
-    if (pendingRowColorRef.current) {
-      pendingRowColorRef.current = false;
-      setIsRowColorSheetOpen(true);
+    if (pendingColorSheetRef.current) {
+      const next = pendingColorSheetRef.current;
+      pendingColorSheetRef.current = null;
+      setActiveColorSheet(next);
       return;
     }
     tableMenuOpenRef.current = false;
-    setIsRowColorSheetOpen(false);
+    setActiveColorSheet(null);
     const editor = getEditorFromRef(editorRef);
     const saved = tableMenuSelectionRef.current;
     tableMenuSelectionRef.current = null;
@@ -138,9 +196,17 @@ export function useTableMenuController({
     getTableColumnAlign,
     openTableMenu,
     closeTableMenu,
-    isRowColorSheetOpen,
+    isRowColorSheetOpen: activeColorSheet === "row",
+    isColColorSheetOpen: activeColorSheet === "col",
     getTableRowColor,
     setTableRowColor,
+    getTableColumnColor,
+    setTableColumnColor,
+    getTableHeaderRow,
+    getTableHeaderCol,
+    toggleTableHeaderRow,
+    toggleTableHeaderCol,
     requestRowColorSheet,
+    requestColColorSheet,
   };
 }

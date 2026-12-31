@@ -189,3 +189,66 @@ it("拒绝借原生属性更新更换身份或覆盖已经变化的目标", asyn
     document.destroy();
   }
 });
+
+it("表级标题开关、列颜色与对齐属性可通过原生范围对账修改并清除", async () => {
+  const { document, tree } = await fixture();
+  try {
+    const before = [tree.read()[0]] as (ContentNode & { collabId: string })[];
+    const next = structuredClone(before);
+    next[0].headerRow = false;
+    next[0].headerCol = true;
+    next[0].colColors = ["green", null];
+    next[0].align = [null, "right"];
+    const { update } = await buildScopedContentUpdate(document, {
+      edits: [
+        {
+          kind: "blocks",
+          id: "table-style",
+          left: null,
+          right: "tail",
+          expected: before,
+          nodes: next,
+          reconcile: true,
+        },
+      ],
+    });
+    Y.applyUpdate(document, update);
+    await validateNodeDocument(document);
+    expect(tree.read()[0]).toMatchObject({
+      collabId: "table",
+      headerRow: false,
+      headerCol: true,
+      colColors: ["green", null],
+      align: [null, "right"],
+    });
+
+    const cleared = structuredClone(next);
+    delete cleared[0].headerRow;
+    delete cleared[0].headerCol;
+    delete cleared[0].colColors;
+    delete cleared[0].align;
+    const clearResult = await buildScopedContentUpdate(document, {
+      edits: [
+        {
+          kind: "blocks",
+          id: "table-style-clear",
+          left: null,
+          right: "tail",
+          expected: next,
+          nodes: cleared,
+          reconcile: true,
+        },
+      ],
+    });
+    Y.applyUpdate(document, clearResult.update);
+    await validateNodeDocument(document);
+    const finalTable = tree.read()[0];
+    expect("headerRow" in finalTable).toBe(false);
+    expect("headerCol" in finalTable).toBe(false);
+    expect("colColors" in finalTable).toBe(false);
+    expect("align" in finalTable).toBe(false);
+  } finally {
+    tree.dispose();
+    document.destroy();
+  }
+});

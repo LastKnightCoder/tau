@@ -49,6 +49,8 @@ import {
   undoContentEdit,
 } from "../contentEditEngine";
 import { AiToolRegistry, type AiToolApprovalChoice } from "@tau/ai/tools";
+import { decodeTauMarkdown, encodeTauMarkdown } from "@tau/markdown";
+import { mobileMarkdown } from "../../editorMarkdown";
 import { prepareContentContract } from "@tau/db-schema/content-contracts";
 import { mobileContentPlugins } from "../../../app/plugins/content";
 import { getMobileContentKit } from "../../editorKit";
@@ -120,6 +122,67 @@ describe("contentEditEngine & apply_content_edit_operations 契约", () => {
       approve: async () => approve(),
     });
   }
+
+  it("审批表格样式修改时保留单元格和其他列，撤销恢复原标题与列样式", async () => {
+    const catalog = await mobileContentPlugins.prepareEditorContracts(
+      getMobileContentKit().extensions
+    );
+    const original = await catalog.repairDocument([
+      {
+        type: "table",
+        collabId: "table-a",
+        colColors: ["blue", null],
+        children: [
+          {
+            type: "table-row",
+            children: ["名称", "数量"].map(text => ({
+              type: "table-cell",
+              children: [{ type: "formatted", text }],
+            })),
+          },
+        ],
+      },
+    ]);
+    let stored = { ...version, ...original, contentId: 42 };
+    mocks.getContentDetail.mockImplementation(async () => stored);
+    mocks.updateContent.mockImplementation(async payload => {
+      stored = {
+        ...stored,
+        content: payload.content,
+        contracts: payload.contracts,
+        revision: "r2",
+      };
+      return stored;
+    });
+    const snapshot = JSON.parse(
+      (await getContentMarkdownTool.execute({ contentId: 42 }, makeCtx())).content
+    );
+    const [table] = decodeTauMarkdown(snapshot.markdown, { processor: mobileMarkdown }).content;
+    const style = {
+      headerRow: false,
+      headerCol: true,
+      colColors: ["blue", "green"],
+      align: [null, "right"],
+    };
+    const result = await runEdit({
+      snapshotId: snapshot.snapshotId,
+      operations: [
+        {
+          op: "replace",
+          locator: { kind: "block-id", blockId: "table-a" },
+          text: encodeTauMarkdown([{ ...table, ...style }], {
+            processor: mobileMarkdown,
+            fragment: true,
+          }),
+        },
+      ],
+    });
+    const applied = JSON.parse(result.content);
+    expect(applied, result.content).toMatchObject({ success: true });
+    expect(stored.content).toEqual([{ ...original.content[0], ...style }]);
+    expect(await undoContentEdit(applied.undoToken, false)).toMatchObject({ ok: true });
+    expect(stored.content).toEqual(original.content);
+  });
 
   it("续读绑定原文快照，重读期间正文变化也不会把两个版本拼在一起", async () => {
     const catalog = await mobileContentPlugins.prepareEditorContracts(

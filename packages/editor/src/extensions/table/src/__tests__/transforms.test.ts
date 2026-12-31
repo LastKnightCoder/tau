@@ -15,6 +15,9 @@ import {
   moveColumn,
   moveRow,
   setColumnAlign,
+  setColumnColor,
+  setTableHeaderCol,
+  setTableHeaderRow,
 } from "../transforms";
 import type { TableElement } from "../types";
 
@@ -103,6 +106,27 @@ describe("表格结构不变式", () => {
     expect(tableAt(editor).align).toEqual(["center", null]);
     expect("align" in tableAt(editor, [1])).toBe(false);
   });
+
+  it("列颜色清理未知色相且全空省略；标题布尔值只在非默认时保留", () => {
+    const editor = setup([
+      grid([["a", "b"]], {
+        colColors: ["green", "unknown-color"] as unknown as TableElement["colColors"],
+        headerRow: true,
+        headerCol: false,
+      }),
+      grid([["c"]], {
+        colColors: ["bogus"] as unknown as TableElement["colColors"],
+        headerRow: false,
+        headerCol: true,
+      }),
+    ]);
+    expect(tableAt(editor).colColors).toEqual(["green", null]);
+    expect("headerRow" in tableAt(editor)).toBe(false);
+    expect("headerCol" in tableAt(editor)).toBe(false);
+    expect("colColors" in tableAt(editor, [1])).toBe(false);
+    expect(tableAt(editor, [1]).headerRow).toBe(false);
+    expect(tableAt(editor, [1]).headerCol).toBe(true);
+  });
 });
 
 describe("按下标的行列变换", () => {
@@ -179,6 +203,25 @@ describe("按下标的行列变换", () => {
     const editor = base();
     Transforms.select(editor, { path: [0, 2, 1, 0], offset: 1 });
     expect(getCellPosition(editor)).toEqual({ tablePath: [0], row: 2, col: 1 });
+  });
+
+  it("列颜色随列插入、删除和移动同步，新列不继承颜色，全部无色时移除", () => {
+    const editor = base();
+    setColumnColor(editor, [0], 2, 2, "green");
+    insertColumns(editor, [0], 0);
+    expect(tableAt(editor).colColors).toEqual([null, null, null, "green"]);
+    moveColumn(editor, [0], 3, 1);
+    expect(tableAt(editor).colColors).toEqual([null, "green", null, null]);
+    deleteColumns(editor, [0], 1);
+    expect("colColors" in tableAt(editor)).toBe(false);
+    setTableHeaderRow(editor, [0], false);
+    setTableHeaderCol(editor, [0], true);
+    expect(tableAt(editor).headerRow).toBe(false);
+    expect(tableAt(editor).headerCol).toBe(true);
+    setTableHeaderRow(editor, [0], true);
+    setTableHeaderCol(editor, [0], false);
+    expect("headerRow" in tableAt(editor)).toBe(false);
+    expect("headerCol" in tableAt(editor)).toBe(false);
   });
 });
 

@@ -140,7 +140,8 @@ th {
   vertical-align: top;
   word-break: break-word;
 }
-.table tr:first-child .table-cell {
+.table-header-cell,
+th {
   font-weight: 600;
   background: #f8fafc;
 }

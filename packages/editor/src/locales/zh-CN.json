@@ -149,6 +149,8 @@
   "menu.columnsEqualize": "均分列宽",
   "menu.columnsUnwrap": "取消分栏",
   "menu.columnsRemove": "删除此列",
+  "menu.headerRow": "标题行",
+  "menu.headerCol": "标题列",
   "insert.upload": "本地上传",
   "insert.url": "网络地址",
   "insert.uploadDescription": "从本地选择{{type}}文件上传",

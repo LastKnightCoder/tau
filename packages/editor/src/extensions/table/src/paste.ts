@@ -22,6 +22,8 @@ import {
   getTableAt,
   isTableElement,
   selectCell,
+  setColumnAlign,
+  setColumnColor,
   setRowColor,
   type CellContent,
   type CellPosition,
@@ -171,7 +173,8 @@ function fillAndSelect(
   target: CellPosition,
   grid: CellContent[][],
   spans?: Array<Array<CellSpanProps | undefined>>,
-  rowColors?: Array<TableRowColor | null>
+  rowColors?: Array<TableRowColor | null>,
+  wholeColumns?: Pick<TableElement, "align" | "colColors">
 ) {
   Editor.withoutNormalizing(editor, () => {
     if (!fillCells(editor, target.tablePath, target.row, target.col, grid, spans)) return;
@@ -179,6 +182,18 @@ function fillAndSelect(
       setRowColor(editor, target.tablePath, target.row + index, target.row + index, color)
     );
     const width = Math.max(...grid.map(row => row.length));
+    if (wholeColumns) {
+      const table = getTableAt(editor, target.tablePath);
+      for (let i = 0; i < width; i++) {
+        const col = target.col + i;
+        const color = wholeColumns.colColors?.[i] ?? null;
+        const align = wholeColumns.align?.[i] ?? null;
+        if (color !== (table?.colColors?.[col] ?? null))
+          setColumnColor(editor, target.tablePath, col, col, color);
+        if (align !== (table?.align?.[col] ?? null))
+          setColumnAlign(editor, target.tablePath, col, col, align);
+      }
+    }
     selectCells(editor, target.tablePath, {
       rowStart: target.row,
       rowEnd: target.row + grid.length - 1,
@@ -255,9 +270,14 @@ export const withTablePaste: Plugin = editor => {
     if (!target) {
       return insertFragment(
         fragment.map(node => {
-          if (!isTableElement(node) || !("copiedWholeRows" in node)) return node;
+          if (
+            !isTableElement(node) ||
+            (!("copiedWholeRows" in node) && !("copiedWholeCols" in node))
+          )
+            return node;
           const table = { ...node };
           Reflect.deleteProperty(table, "copiedWholeRows");
+          Reflect.deleteProperty(table, "copiedWholeCols");
           return table;
         }),
         options
@@ -270,13 +290,18 @@ export const withTablePaste: Plugin = editor => {
       const source = fragment.length === 1 && isTableElement(fragment[0]) ? fragment[0] : undefined;
       const wholeRows =
         !source || !("copiedWholeRows" in source) || source.copiedWholeRows !== false;
-      const columns = Math.max(columnCount(table), ...rows.map(row => row.children.length));
+      const wholeCols = !!source && "copiedWholeCols" in source && source.copiedWholeCols !== false;
+      const width = Math.max(0, ...rows.map(row => row.children.length));
+      const columns = Math.max(columnCount(table), width);
+      const totalRows = Math.max(table.children.length, target.row + rows.length);
       const rowColors =
         wholeRows && target.col === 0 && rows.every(row => row.children.length === columns)
           ? rows.map(row => row.color ?? null)
           : undefined;
+      const wholeColumns =
+        wholeCols && target.row === 0 && rows.length === totalRows ? source : undefined;
       const grid = rows.map(row => row.children.map(cell => cell.children));
-      return fillAndSelect(editor, target, grid, spanGrid(rows), rowColors);
+      return fillAndSelect(editor, target, grid, spanGrid(rows), rowColors, wholeColumns);
     }
     // 格选区上粘贴普通内容：清空所选格，内容落进左上格
     const cellSelection = getCellSelection(editor);

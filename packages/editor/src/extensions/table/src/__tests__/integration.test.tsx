@@ -216,6 +216,23 @@ it("悬停出现行列手柄；点击选中整列并打开菜单，菜单内 ⌫
   }
 });
 
+async function selectByKeyboard(menu: HTMLElement, target: HTMLElement) {
+  const itemCount = menu.querySelectorAll('[role^="menuitem"], [role="radio"]').length;
+  for (
+    let step = 0;
+    step < itemCount && menu.getAttribute("aria-activedescendant") !== target.id;
+    step++
+  ) {
+    await act(async () =>
+      menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
+    );
+  }
+  expect(document.getElementById(menu.getAttribute("aria-activedescendant") ?? "")).toBe(target);
+  await act(async () =>
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+  );
+}
+
 // 色板曾未进入菜单导航，方向键会跳过所有颜色。
 it("行颜色可用菜单方向键选择并撤销", async () => {
   const value = table();
@@ -234,25 +251,71 @@ it("行颜色可用菜单方向键选择并撤销", async () => {
       (item, index) => index > 0 && item.getAttribute("aria-checked") === "false"
     );
     if (!target) throw new Error("缺少未选中的颜色");
-    const itemCount = menu.querySelectorAll('[role^="menuitem"], [role="radio"]').length;
-    for (
-      let step = 0;
-      step < itemCount && menu.getAttribute("aria-activedescendant") !== target.id;
-      step++
-    ) {
-      await act(async () =>
-        menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
-      );
-    }
-    expect(document.getElementById(menu.getAttribute("aria-activedescendant") ?? "")).toBe(target);
-    await act(async () =>
-      menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
-    );
+    await selectByKeyboard(menu, target);
     expect(tableAt(view.editor).children[1].color).toEqual(expect.any(String));
     expect(tableAt(view.editor).children[1].color).not.toBe("blue");
     expect(view.dismissals.size).toBe(0);
     await act(async () => view.editor.undo());
     expect(tableAt(view.editor).children[1].color).toBe("blue");
+  } finally {
+    await view.dispose();
+  }
+});
+
+it("列菜单支持列颜色、单行对齐分段按钮、标题列开关，且交叉格行色优先", async () => {
+  const value = table();
+  value.children[1].color = "yellow";
+  const view = await mount([value]);
+  try {
+    await hoverCell(view.host, 1, 0);
+    const colGrip = view.host.querySelector<HTMLButtonElement>('[aria-label="列操作"]');
+    await act(async () => colGrip?.click());
+
+    // jsdom 下 getBoundingClientRect 全为 0，hoverCell 命中最后一列下标
+    const activeCol = getCellSelection(view.editor)?.colStart ?? 0;
+    const menu = document.querySelector<HTMLElement>('[role="menu"][data-open="true"]');
+    const center = menu
+      ?.querySelector<HTMLElement>('[role="group"][aria-label="对齐"] [title="居中"]')
+      ?.closest<HTMLElement>('[role="menuitemradio"]');
+    if (!menu || !center) throw new Error("缺少居中对齐菜单项");
+    await selectByKeyboard(menu, center);
+    expect(center.getAttribute("aria-checked")).toBe("true");
+    expect(tableAt(view.editor).align?.[activeCol]).toBe("center");
+
+    // 对齐后保持菜单展开，直接点色块生效并关闭菜单
+    const greenOption = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="radio"], [role="menuitemradio"]')
+    ).find(el => el.textContent?.includes("绿色"));
+    if (!greenOption) throw new Error("缺少绿色色块");
+    await act(async () => greenOption.click());
+    expect(tableAt(view.editor).colColors?.[activeCol]).toBe("green");
+
+    // 通过块菜单命令切换标题列 / 标题行开关
+    await act(async () => {
+      view.editor.commands?.execute(
+        "tau.table.toggle-header-col",
+        undefined,
+        tableAt(view.editor),
+        [0]
+      );
+    });
+    await act(async () => {
+      view.editor.commands?.execute(
+        "tau.table.toggle-header-row",
+        undefined,
+        tableAt(view.editor),
+        [0]
+      );
+    });
+    expect(tableAt(view.editor).headerCol).toBe(true);
+    expect(tableAt(view.editor).headerRow).toBe(false);
+
+    const cells = view.host.querySelectorAll("tbody td");
+    // (0, 0) 为标题列格；(0, activeCol) 带列色 green；(1, activeCol) 行色 yellow 覆盖列色 green
+    expect(cells[0].getAttribute("data-header")).toBe("true");
+    expect(cells[1].getAttribute("data-header")).toBeNull();
+    expect(cells[activeCol].getAttribute("data-color")).toBe("green");
+    expect(cells[2 + activeCol].getAttribute("data-color")).toBe("yellow");
   } finally {
     await view.dispose();
   }

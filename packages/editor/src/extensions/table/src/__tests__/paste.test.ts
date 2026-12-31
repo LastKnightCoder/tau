@@ -4,7 +4,14 @@ import { describe, expect, it } from "vitest";
 
 import { withNormalize } from "../../../../core/plugins/withNormalize";
 import { parseHtmlTable, parseTsv, withTablePaste } from "../paste";
-import { getCellSelection, selectCells, selectRows, withTableCellSelection } from "../selection";
+import {
+  getCellSelection,
+  selectCells,
+  selectColumns,
+  selectRows,
+  toHtmlTable,
+  withTableCellSelection,
+} from "../selection";
 import type { TableElement } from "../types";
 
 const grid = (rows: string[][]) =>
@@ -177,6 +184,77 @@ describe("粘贴", () => {
     expect(pasted.type).toBe("table");
     expect(Object.keys(pasted).sort()).toEqual(Object.keys(source).sort());
     expect(pasted.children[0].color).toBe("blue");
+  });
+
+  it.each([false, true])("仅复制正文行生成新表时不将其升为标题行（原标题行 %s）", headerRow => {
+    const source = grid([
+      ["a", "b"],
+      ["c", "d"],
+    ]) as TableElement;
+    if (!headerRow) source.headerRow = false;
+    const editor = setup([source, paragraph("")]);
+    selectRows(editor, [0], 1);
+    const fragment = editor.getFragment();
+    Transforms.select(editor, { path: [1, 0], offset: 0 });
+    editor.insertFragment(fragment);
+    expect(texts(editor, [1])).toEqual([["c", "d"]]);
+    expect((editor.children[1] as TableElement).headerRow).toBe(false);
+  });
+
+  it("整列覆盖同步列色和对齐（含清除），部分行粘贴保留目标列样式", () => {
+    const source = grid([
+      ["a", "b"],
+      ["c", "d"],
+    ]) as TableElement;
+    source.colColors = ["green", null];
+    source.align = ["right", null];
+    const destination = grid([
+      ["h1", "h2", "h3"],
+      ["x1", "x2", "x3"],
+    ]) as TableElement;
+    destination.colColors = ["red", "blue", "purple"];
+    destination.align = ["center", "center", "right"];
+    const editor = setup([source, destination]);
+
+    selectColumns(editor, [0], 0, 1);
+    const wholeColsFragment = JSON.parse(JSON.stringify(editor.getFragment())) as Descendant[];
+    Transforms.select(editor, { path: [1, 0, 1, 0], offset: 0 });
+    editor.insertFragment(wholeColsFragment);
+    expect((editor.children[1] as TableElement).colColors).toEqual(["red", "green", null]);
+
+    expect((editor.children[1] as TableElement).align).toEqual(["center", "right", null]);
+
+    const partialEditor = setup([source, destination]);
+    selectCells(partialEditor, [0], { rowStart: 0, rowEnd: 0, colStart: 0, colEnd: 0 });
+    const partialFragment = JSON.parse(JSON.stringify(partialEditor.getFragment())) as Descendant[];
+    Transforms.select(partialEditor, { path: [1, 0, 0, 0], offset: 0 });
+    partialEditor.insertFragment(partialFragment);
+    expect((partialEditor.children[1] as TableElement).align).toEqual([
+      "center",
+      "center",
+      "right",
+    ]);
+    expect((partialEditor.children[1] as TableElement).colColors).toEqual([
+      "red",
+      "blue",
+      "purple",
+    ]);
+  });
+
+  it("剪贴板 HTML 输出 th scope、text-align 且行色优先于列色", () => {
+    const source = grid([
+      ["维度", "数值"],
+      ["总计", "42"],
+    ]) as TableElement;
+    source.headerCol = true;
+    source.align = [null, "right"];
+    source.colColors = [null, "green"];
+    source.children[1].color = "yellow";
+    const html = toHtmlTable(source, true, true);
+    expect(html).toContain('<th scope="col" style="text-align:left">维度</th>');
+    expect(html).toContain('<th scope="col" style="text-align:right;background:#eaf6e9">数值</th>');
+    expect(html).toContain('<th scope="row" style="text-align:left;background:#fcf5e6">总计</th>');
+    expect(html).toContain('<td style="text-align:right;background:#fcf5e6">42</td>');
   });
 
   it("编辑器内复制的子表片段按格填充；普通块片段摊平为行内", () => {

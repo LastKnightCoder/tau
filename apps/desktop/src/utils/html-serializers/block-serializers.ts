@@ -1,5 +1,5 @@
 import { escapeHtml } from "@tau/shared/escape-html";
-import { HtmlSerializer } from "../htmlSerializerRegistry";
+import { HtmlSerializer, type TableCellExportMeta } from "../htmlSerializerRegistry";
 import { renderBlockMath } from "./mathjax-renderer";
 import { renderCodeWithShiki } from "./shiki-renderer";
 import { buildPlantumlSvgUrl } from "@tau/editor/extensions/diagram/plantuml";
@@ -8,6 +8,9 @@ import {
   buildCoverMap,
   cellSpan,
   isOriginCell,
+  isTableHeaderCol,
+  isTableHeaderRow,
+  resolveTableCellColor,
   type TableCellElement,
   type TableElement,
   type TableRowElement,
@@ -206,12 +209,24 @@ export const blockSerializers: HtmlSerializer[] = [
       const table = element as unknown as TableElement;
       const map = buildCoverMap(table);
       const excludedElements = new Set<TableCellElement>();
+      const tableCells = new Map<TableCellElement, TableCellExportMeta>();
+      const headerRow = isTableHeaderRow(table);
+      const headerCol = isTableHeaderCol(table);
       table.children.forEach((row, r) =>
         row.children.forEach((cell, c) => {
-          if (!isOriginCell(map, r, c)) excludedElements.add(cell);
+          if (!isOriginCell(map, r, c)) {
+            excludedElements.add(cell);
+            return;
+          }
+          tableCells.set(cell, {
+            isHeaderRow: headerRow && r === 0,
+            isHeaderCol: headerCol && c === 0,
+            align: table.align?.[c] ?? null,
+            tint: exportRowTint(resolveTableCellColor(table, r, c)),
+          });
         })
       );
-      return { excludedElements };
+      return { excludedElements, tableCells };
     },
     toHtml: (_element, childrenHtml) => {
       return `<table class="table"><tbody>${childrenHtml}</tbody></table>`;
@@ -230,13 +245,29 @@ export const blockSerializers: HtmlSerializer[] = [
   // Table Cell
   {
     type: "table-cell",
-    toHtml: (element: TableCellElement, childrenHtml, parent?: TableRowElement) => {
+    toHtml: (
+      element: TableCellElement,
+      childrenHtml,
+      parent?: TableRowElement,
+      _options?,
+      context?
+    ) => {
       const [rowSpan, colSpan] = cellSpan(element);
       const spans = `${rowSpan > 1 ? ` rowspan="${rowSpan}"` : ""}${colSpan > 1 ? ` colspan="${colSpan}"` : ""}`;
-      // 行底色画在格上（压过表头灰底）；公众号等目标不支持 CSS 变量，写浅色档具体色值
-      const tint = exportRowTint(parent?.color);
-      const style = tint ? ` style="background:${tint}"` : "";
-      return `<td class="table-cell"${spans}${style}>${childrenHtml}</td>`;
+      const meta = context?.tableCells?.get(element);
+      const isHeader = Boolean(meta?.isHeaderRow || meta?.isHeaderCol);
+      const tag = isHeader ? "th" : "td";
+      const scope = meta?.isHeaderRow ? ' scope="col"' : meta?.isHeaderCol ? ' scope="row"' : "";
+      const cls = isHeader ? "table-cell table-header-cell" : "table-cell";
+      const styles: string[] = [];
+      if (meta?.align === "center" || meta?.align === "right")
+        styles.push(`text-align:${meta.align}`);
+      else if (isHeader) styles.push("text-align:left");
+      // 行/列底色画在格上（行色优先，压过表头灰底）；公众号等目标不支持 CSS 变量，写浅色档具体色值
+      const tint = meta ? meta.tint : exportRowTint(parent?.color);
+      if (tint) styles.push(`background:${tint}`);
+      const style = styles.length ? ` style="${styles.join(";")}"` : "";
+      return `<${tag} class="${cls}"${scope}${spans}${style}>${childrenHtml}</${tag}>`;
     },
   },
 

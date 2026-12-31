@@ -1,0 +1,1460 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper" data-mode="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>表格 · 标题列、列颜色与列对齐 mockup</title>
+<style>
+  /* 取值同 packages/themes/src/tokens.css（mint / paper × light / dark） */
+  [data-theme="mint"][data-mode="light"] {
+    --page:#eef4ee; --surface:#fbfefb; --sunken:#d9e6da; --track:#d4dfd5; --surface-hover:#f3f8f3;
+    --hover:rgba(46,61,49,.05); --press:rgba(46,61,49,.09);
+    --ink-1:#2e3d31; --ink-2:#526350; --ink-3:#a5b3a3; --ink-inv:#f6fbf7;
+    --line-1:#dfe9df;
+    --accent:hsl(153 40% 33%); --accent-hover:hsl(153 40% 26%); --accent-soft:hsla(153,40%,33%,.12); --accent-text:#2f6b50;
+    --ring:0 0 0 3px rgba(74,157,120,.28);
+    --danger:#b0584f; --danger-soft:#f5e3e0;
+    --shadow-float:0 16px 40px -12px rgba(60,90,70,.4); --shadow-card:0 1px 2px rgba(60,90,70,.06),0 10px 24px -14px rgba(60,90,70,.2);
+    --shadow-lift:0 2px 4px rgba(60,90,70,.07),0 16px 32px -14px rgba(60,90,70,.28);
+    --tip-bg:#2e3d31; --tip-ink:#f6fbf7;
+  }
+  [data-theme="mint"][data-mode="dark"] {
+    --page:#151b18; --surface:#1e2521; --sunken:#0a0f0c; --track:#34403a; --surface-hover:#252d28;
+    --hover:rgba(224,234,227,.06); --press:rgba(224,234,227,.11);
+    --ink-1:#e0eae3; --ink-2:#98a69c; --ink-3:#728078; --ink-inv:#0f1612;
+    --line-1:#29322d;
+    --accent:hsl(155 36% 58%); --accent-hover:hsl(155 36% 65%); --accent-soft:hsla(155,36%,58%,.16); --accent-text:hsl(155 42% 64%);
+    --ring:0 0 0 3px hsla(155,36%,58%,.4);
+    --danger:#df8a80; --danger-soft:#35211e;
+    --shadow-float:0 16px 40px -12px rgba(0,0,0,.65); --shadow-card:0 1px 2px rgba(0,0,0,.24),0 10px 24px -14px rgba(0,0,0,.5);
+    --shadow-lift:0 2px 4px rgba(0,0,0,.3),0 16px 32px -14px rgba(0,0,0,.6);
+    --tip-bg:#e0eae3; --tip-ink:#0f1612;
+  }
+  [data-theme="paper"][data-mode="light"] {
+    --page:#f3eee2; --surface:#fffdf9; --sunken:#e7dbc8; --track:#e0d6c3; --surface-hover:#f8f3ea;
+    --hover:rgba(67,57,44,.05); --press:rgba(67,57,44,.09);
+    --ink-1:#43392c; --ink-2:#6a5c49; --ink-3:#a89a85; --ink-inv:#fff8ef;
+    --line-1:#e9e1d2;
+    --accent:hsl(22 58% 42%); --accent-hover:hsl(22 58% 35%); --accent-soft:hsla(22,58%,42%,.12); --accent-text:#a05236;
+    --ring:0 0 0 3px rgba(217,119,87,.28);
+    --danger:#b0564d; --danger-soft:#f6e3e0;
+    --shadow-float:0 16px 40px -12px rgba(120,100,70,.4); --shadow-card:0 1px 2px rgba(120,100,70,.05),0 10px 24px -14px rgba(120,100,70,.18);
+    --shadow-lift:0 2px 4px rgba(120,100,70,.06),0 16px 32px -14px rgba(120,100,70,.26);
+    --tip-bg:#43392c; --tip-ink:#fff8ef;
+  }
+  [data-theme="paper"][data-mode="dark"] {
+    --page:#221d16; --surface:#2e2820; --sunken:#100d08; --track:#463d31; --surface-hover:#362f26;
+    --hover:rgba(236,226,208,.06); --press:rgba(236,226,208,.11);
+    --ink-1:#ece2d0; --ink-2:#a89a85; --ink-3:#857768; --ink-inv:#241a10;
+    --line-1:#3a3227;
+    --accent:hsl(22 62% 65%); --accent-hover:hsl(22 62% 72%); --accent-soft:hsla(22,62%,65%,.16); --accent-text:hsl(22 66% 70%);
+    --ring:0 0 0 3px hsla(22,62%,65%,.4);
+    --danger:#d97e66; --danger-soft:#34201a;
+    --shadow-float:0 16px 40px -12px rgba(0,0,0,.65); --shadow-card:0 1px 2px rgba(0,0,0,.24),0 10px 24px -14px rgba(0,0,0,.5);
+    --shadow-lift:0 2px 4px rgba(0,0,0,.3),0 16px 32px -14px rgba(0,0,0,.6);
+    --tip-bg:#ece2d0; --tip-ink:#241a10;
+  }
+
+  /* 行内着色色板：与 packages/editor/src/extensions/text-formatting/styles.css 一致 */
+  [data-mode="light"] {
+    --pal-gray:#8f959e;
+    --pal-red:#e33a32;
+    --pal-orange:#e57d05;
+    --pal-yellow:#dc9b04;
+    --pal-green:#2ea121;
+    --pal-blue:#245bdb;
+    --pal-purple:#6425d0;
+    --tint-mix:10%;
+  }
+  [data-mode="dark"] {
+    --pal-gray:#9a9a9a;
+    --pal-red:#fa7873;
+    --pal-orange:#f5a54a;
+    --pal-yellow:#fcd456;
+    --pal-green:#6dd162;
+    --pal-blue:#70a0ff;
+    --pal-purple:#a472fc;
+    --tint-mix:15%;
+  }
+
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html { background:var(--page); color:var(--ink-1); }
+  body { font:14px/1.7 -apple-system,"PingFang SC","HarmonyOS Sans SC","Microsoft YaHei",sans-serif; -webkit-font-smoothing:antialiased; padding:36px 5vw 200px; transition:background .2s; }
+  button { font:inherit; color:inherit; background:none; border:0; cursor:pointer; }
+  svg { flex:none; }
+  code { font:12.5px ui-monospace,Menlo,monospace; background:var(--hover); padding:1px 5px; border-radius:4px; }
+  kbd { font:500 11.5px ui-monospace,monospace; padding:1px 6px; border-radius:5px; background:var(--surface); border:1px solid var(--line-1); color:var(--ink-2); }
+
+  .top { display:flex; align-items:flex-end; justify-content:space-between; gap:24px; flex-wrap:wrap; }
+  .top h1 { font-size:21px; font-weight:600; }
+  .top p { color:var(--ink-2); font-size:13.5px; margin-top:4px; max-width:92ch; }
+  .switch { display:flex; gap:4px; padding:3px; border-radius:10px; border:1px solid var(--line-1); background:var(--surface); }
+  .switch button { padding:3px 12px; border-radius:7px; font-size:12.5px; color:var(--ink-2); transition:background .15s,color .15s; white-space:nowrap; }
+  .switch button:hover { color:var(--ink-1); }
+  .switch button.on { background:var(--accent-soft); color:var(--accent-text); font-weight:500; }
+  .switch.sm button { padding:2px 9px; font-size:12px; }
+  .switches { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+
+  section { margin-top:60px; }
+  section > h2 { font-size:17px; font-weight:600; display:flex; align-items:baseline; gap:10px; }
+  section > h2 .no { font:600 12.5px ui-monospace,monospace; color:var(--accent-text); }
+  .desc { color:var(--ink-2); font-size:13.5px; max-width:96ch; margin:6px 0 20px; }
+  .desc b, .notes b, .mat b { color:var(--ink-1); font-weight:600; }
+  .notes { color:var(--ink-2); font-size:13px; padding-left:18px; max-width:96ch; }
+  .notes li { margin:6px 0; }
+  .grid { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(320px,1fr); gap:28px; align-items:start; }
+  .grid2 { display:grid; grid-template-columns:repeat(auto-fill,minmax(310px,1fr)); gap:20px; align-items:start; }
+  .grid-mobile { display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:28px; align-items:start; max-width:900px; }
+  @media (max-width:1080px) { .grid { grid-template-columns:1fr; } }
+
+  .tag { font:500 11px/1 -apple-system,sans-serif; padding:3px 7px; border-radius:99px; background:var(--accent-soft); color:var(--accent-text); }
+  .tag.muted { background:var(--hover); color:var(--ink-2); }
+  .tag.warn { background:var(--danger-soft); color:var(--danger); }
+
+  .specbox { background:var(--surface); border-radius:14px; box-shadow:var(--shadow-card); padding:32px 44px 30px 56px; font-size:15px; line-height:1.85; }
+  .specbox > p { margin:0 0 6px; }
+  .specbox > p.after { margin-top:10px; color:var(--ink-2); font-size:14px; }
+  .try { font-size:12.5px; color:var(--ink-2); background:var(--surface); border:1px dashed var(--line-1); border-radius:10px; padding:10px 14px; margin-bottom:14px; line-height:1.85; }
+  .try b { color:var(--accent-text); font-weight:600; }
+
+  .ctrl-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
+  .ctrl-group { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12.5px; color:var(--ink-2); }
+  .ib { height:28px; padding:0 10px; border-radius:8px; display:inline-flex; align-items:center; gap:5px; color:var(--ink-2); font-size:12.5px; background:var(--surface); border:1px solid var(--line-1); transition:background .15s,color .15s,border-color .15s; white-space:nowrap; }
+  .ib:hover { background:var(--surface-hover); color:var(--ink-1); }
+  .ib.on { background:var(--accent-soft); border-color:transparent; color:var(--accent-text); font-weight:500; }
+  .ib.ghost { background:transparent; border-color:transparent; }
+  .ib.ghost:hover { background:var(--hover); }
+
+  .mat { width:100%; border-collapse:collapse; font-size:13px; background:var(--surface); border-radius:12px; box-shadow:var(--shadow-card); overflow:hidden; }
+  .mat th, .mat td { text-align:left; padding:10px 14px; border-bottom:1px solid var(--line-1); vertical-align:top; }
+  .mat tr:last-child td { border-bottom:0; }
+  .mat th { color:var(--ink-2); font-weight:500; font-size:12.5px; background:var(--hover); }
+  .mat td:first-child { white-space:nowrap; font-weight:500; color:var(--ink-1); }
+  .mat td:last-child { color:var(--ink-2); }
+
+  .status-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(290px,1fr)); gap:18px; }
+  .card { background:var(--surface); border-radius:12px; box-shadow:var(--shadow-card); padding:16px 20px; font-size:13.5px; }
+  .card h4 { font-size:14px; font-weight:600; margin-bottom:6px; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .card p { color:var(--ink-2); font-size:13px; line-height:1.65; }
+  .card .rec { margin-top:10px; font-size:12.5px; color:var(--accent-text); font-weight:500; }
+  .card .meta { margin-top:8px; font-size:12px; color:var(--ink-3); }
+  .pc { list-style:none; font-size:12.5px; color:var(--ink-2); margin-top:8px; }
+  .pc li { padding-left:16px; position:relative; margin:3px 0; }
+  .pc li::before { position:absolute; left:0; font-weight:700; }
+  .pc li.p::before { content:"+"; color:var(--accent-text); }
+  .pc li.c::before { content:"−"; color:var(--danger); }
+
+  /* ════ 表格：与 packages/editor/src/extensions/table/src/components/Table 一致 ════ */
+  .blk { position:relative; margin:16px 0 32px; }
+  .block-grip { position:absolute; left:-32px; top:2px; width:22px; height:26px; border-radius:6px; display:flex; align-items:center; justify-content:center; color:var(--ink-3); opacity:.55; transition:background .12s,color .12s,opacity .12s; z-index:5; }
+  .blk:hover .block-grip, .block-grip.on { opacity:1; }
+  .block-grip:hover, .block-grip.on { background:var(--hover); color:var(--ink-1); }
+
+  .tw { position:relative; }
+  .tclip { overflow-x:auto; border:1px solid var(--line-1); border-radius:10px; background:var(--surface); }
+  table.t { border-collapse:separate; border-spacing:0; width:100%; font-size:14.5px; line-height:1.6; }
+  table.t td, table.t th { padding:7px 12px; vertical-align:top; text-align:left; outline:none; min-width:76px; word-break:break-word; caret-color:var(--accent); border-right:1px solid var(--line-1); border-bottom:1px solid var(--line-1); font-weight:400; background:var(--surface); }
+  table.t .er { border-right:0; }
+  table.t .eb { border-bottom:0; }
+  table.t .hd { font-weight:600; background:var(--hover); }
+  table.t [data-al="center"] { text-align:center; }
+  table.t [data-al="right"] { text-align:right; }
+  table.t .tinted { background:var(--cell-tint); }
+  table.t .hd.tinted { background:var(--cell-tint); font-weight:600; }
+
+  .tw.cellsel { user-select:none; }
+  .tw.cellsel td, .tw.cellsel th { caret-color:transparent; }
+  .sel { position:absolute; pointer-events:none; border-radius:3px; box-shadow:0 0 0 1.5px var(--accent); background:var(--accent-soft); z-index:3; display:none; }
+
+  /* 选区角标：格选区 ≥2 格或单合并格时贴在右下角 */
+  .chip { position:absolute; z-index:8; display:none; align-items:center; gap:5px; height:26px; padding:0 9px 0 7px; border-radius:8px; background:var(--surface); color:var(--ink-1); font-size:12.5px; white-space:nowrap; box-shadow:0 0 0 1px var(--line-1), var(--shadow-float); transform:translate(-100%, 6px); transition:background .12s,color .12s; }
+  .chip:hover { background:var(--accent); color:var(--ink-inv); box-shadow:none; }
+
+  /* 行 / 列手柄（同定稿方向 A） */
+  .grip { position:absolute; z-index:6; display:none; align-items:center; justify-content:center; border-radius:6px; color:var(--ink-3); background:var(--surface); box-shadow:0 0 0 1px var(--line-1), 0 1px 3px rgba(0,0,0,.06); cursor:grab; transition:background .12s,color .12s; }
+  .grip:hover, .grip.on { background:var(--accent); color:var(--ink-inv); box-shadow:none; }
+  .grip.col { width:26px; height:14px; }
+  .grip.row { width:14px; height:26px; }
+  .add { position:absolute; z-index:4; display:flex; align-items:center; justify-content:center; color:var(--ink-3); border-radius:6px; opacity:0; transition:opacity .15s, background .15s, color .15s; }
+  .tw:hover .add { opacity:1; }
+  .add:hover { background:var(--hover); color:var(--ink-1); }
+  .add.r { top:0; right:-24px; width:18px; bottom:0; }
+  .add.b { left:0; right:0; bottom:-22px; height:16px; }
+  .dropline { position:absolute; z-index:7; background:var(--accent); border-radius:2px; display:none; pointer-events:none; }
+  .dropline.bad { background:var(--danger); }
+
+  /* 浮层菜单（纸面一致，不含凹槽 page 底） */
+  .pm { position:absolute; z-index:50; min-width:236px; padding:5px; border-radius:12px; background:var(--surface); box-shadow:0 0 0 1px var(--line-1), var(--shadow-float); display:none; font-size:13px; }
+  .pm .it { display:flex; align-items:center; gap:9px; width:100%; height:30px; padding:0 9px; border-radius:7px; color:var(--ink-1); text-align:left; transition:background .12s,color .12s; }
+  .pm .it:hover { background:var(--hover); }
+  .pm .it svg { color:var(--ink-2); }
+  .pm .it .kb { margin-left:auto; font:11.5px ui-monospace,monospace; color:var(--ink-3); }
+  .pm .it .ck { margin-left:auto; color:var(--accent-text); display:flex; align-items:center; }
+  .pm .it.radio-on { color:var(--accent-text); font-weight:500; }
+  .pm .it.radio-on svg { color:var(--accent-text); }
+  .pm .it.danger:hover { background:var(--danger-soft); color:var(--danger); }
+  .pm .it.danger:hover svg { color:var(--danger); }
+  .pm .sep { height:1px; background:var(--line-1); margin:4px 6px; }
+  .pm .hd { font-size:11.5px; color:var(--ink-3); padding:3px 9px 2px; font-weight:600; }
+
+  /* 菜单顶部色板（复刻 RowColorPalette 尺寸与选中环） */
+  .pal-wrap { padding:2px 4px 6px; }
+  .pal-head { display:flex; align-items:center; justify-content:space-between; padding:0 6px 6px; font-size:11.5px; color:var(--ink-3); }
+  .pal-head .pal-title { font-weight:600; letter-spacing:.03em; }
+  .pal-head .pal-val { color:var(--ink-2); }
+  .pal-row { display:flex; gap:2px; }
+  .swatch-btn { width:28px; height:28px; border-radius:7px; display:flex; align-items:center; justify-content:center; transition:background .12s; flex:none; }
+  .swatch-btn:hover { background:var(--hover); }
+  .swatch-btn.on { background:var(--accent-soft); box-shadow:inset 0 0 0 1.5px var(--accent); }
+  .swatch-dot { width:16px; height:16px; border-radius:5px; }
+  .swatch-btn .ban { color:var(--ink-3); }
+
+  /* 菜单内单行分段对齐控件 */
+  .seg-row { display:flex; align-items:center; justify-content:space-between; gap:10px; height:32px; padding:0 6px 0 9px; }
+  .seg-label { display:flex; align-items:center; gap:9px; color:var(--ink-1); font-size:13px; white-space:nowrap; }
+  .seg-label svg { color:var(--ink-2); }
+  .seg-pills { display:flex; gap:2px; padding:2px; border-radius:8px; border:1px solid var(--line-1); background:var(--surface); }
+  .seg-pills button { width:28px; height:22px; border-radius:6px; display:flex; align-items:center; justify-content:center; color:var(--ink-2); transition:background .12s,color .12s; }
+  .seg-pills button:hover { background:var(--hover); color:var(--ink-1); }
+  .seg-pills button.on { background:var(--accent-soft); color:var(--accent-text); }
+
+  /* 开关控件（纸面一致，--track → --accent） */
+  .toggle-row { display:flex; align-items:center; justify-content:space-between; gap:10px; width:100%; height:32px; padding:0 9px; border-radius:7px; transition:background .12s; text-align:left; }
+  .toggle-row:hover { background:var(--hover); }
+  .toggle-left { display:flex; align-items:center; gap:9px; font-size:13px; color:var(--ink-1); }
+  .toggle-left svg { color:var(--ink-2); }
+  .sw-track { position:relative; width:30px; height:18px; border-radius:99px; background:var(--track); transition:background .15s; flex:none; }
+  .sw-track::after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:99px; background:var(--surface); box-shadow:0 1px 2px rgba(0,0,0,.18); transition:transform .15s; }
+  .sw-track.on { background:var(--accent); }
+  .sw-track.on::after { transform:translateX(12px); }
+
+  /* 实时数据面板 */
+  .panel { background:var(--surface); border-radius:12px; box-shadow:var(--shadow-card); overflow:hidden; }
+  .panel .ph { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 12px; border-bottom:1px solid var(--line-1); font-size:12.5px; color:var(--ink-2); flex-wrap:wrap; }
+  .panel pre { margin:0; padding:14px 16px; font:12px/1.6 ui-monospace,Menlo,monospace; color:var(--ink-1); max-height:460px; overflow:auto; white-space:pre; }
+  .panel pre .k { color:var(--accent-text); }
+  .panel pre .s { color:var(--ink-2); }
+  .panel pre .dim { color:var(--ink-3); }
+
+  /* ════ 移动端预览卡片 ════ */
+  .phone-card { background:var(--surface); border-radius:18px; box-shadow:var(--shadow-card); border:1px solid var(--line-1); padding:16px; display:flex; flex-direction:column; gap:12px; }
+  .phone-title { font-size:12.5px; font-weight:600; color:var(--ink-2); display:flex; align-items:center; justify-content:space-between; }
+  .m-sheet { background:var(--surface); border:1px solid var(--line-1); border-radius:16px; padding:6px; box-shadow:var(--shadow-lift); }
+  .m-group { padding:2px 0; }
+  .m-group + .m-group { border-top:1px solid var(--line-1); margin-top:4px; padding-top:4px; }
+  .m-item { display:flex; align-items:center; gap:11px; width:100%; height:42px; padding:0 12px; border-radius:10px; font-size:14px; color:var(--ink-1); text-align:left; transition:background .12s; }
+  .m-item:hover { background:var(--hover); }
+  .m-item svg { color:var(--ink-2); }
+  .m-item .trail { margin-left:auto; font-size:12.5px; color:var(--ink-3); display:flex; align-items:center; gap:6px; }
+  .m-item.danger { color:var(--danger); }
+  .m-item.danger svg { color:var(--danger); }
+  .m-chip { width:18px; height:18px; border-radius:6px; display:inline-block; flex:none; }
+  .m-chip.none { border:1px solid var(--line-1); display:inline-flex; align-items:center; justify-content:center; color:var(--ink-3); }
+  .m-bar { display:flex; align-items:center; gap:4px; padding:7px 8px; border-radius:16px; background:var(--surface); border:1px solid var(--line-1); box-shadow:var(--shadow-lift); overflow-x:auto; }
+  .m-bar button { height:34px; padding:0 9px; border-radius:10px; font-size:13px; font-weight:600; color:var(--ink-1); white-space:nowrap; display:inline-flex; align-items:center; justify-content:center; gap:4px; transition:background .12s,color .12s; }
+  .m-bar button:hover { background:var(--hover); }
+  .m-bar button.on { background:var(--accent-soft); color:var(--accent-text); }
+  .m-bar .sep { width:1px; height:18px; background:var(--line-1); margin:0 2px; flex:none; }
+
+  .legend-row { display:flex; gap:14px; flex-wrap:wrap; font-size:12px; color:var(--ink-2); margin-top:10px; }
+  .legend-row span { display:inline-flex; align-items:center; gap:6px; }
+  .legend-dot { width:10px; height:10px; border-radius:3px; display:inline-block; border:1px solid var(--line-1); }
+
+  .toast { position:fixed; left:50%; bottom:28px; transform:translate(-50%,12px); padding:7px 14px; border-radius:9px; background:var(--tip-bg); color:var(--tip-ink); font-size:12.5px; opacity:0; transition:opacity .18s, transform .18s; pointer-events:none; z-index:60; }
+  .toast.on { opacity:1; transform:translate(-50%,0); }
+</style>
+</head>
+<body>
+
+<div class="top">
+  <div>
+    <h1>表格 · 标题列、列颜色与列对齐</h1>
+    <p>基于现有 <code>packages/editor/src/extensions/table</code>（边缘手柄 + 细框线 + 行颜色 + 合并单元格），补充<b>标题列</b>（并支持关闭标题行）、<b>列颜色</b>，以及<b>列对齐菜单与导出修复</b>。下面桌面与移动端均可直接操作。</p>
+  </div>
+  <div class="switches">
+    <div class="switch" id="sw-theme"><button data-v="paper" class="on">Paper</button><button data-v="mint">Mint</button></div>
+    <div class="switch" id="sw-mode"><button data-v="light" class="on">浅色</button><button data-v="dark">深色</button></div>
+  </div>
+</div>
+
+<section>
+  <h2><span class="no">00</span>现状与缺口</h2>
+  <p class="desc">开工前核对代码，三项需求里并非都是从零开始——列对齐与行底色已有实现，真正缺的是对称能力与导出闭环。</p>
+  <div class="status-grid">
+    <div class="card">
+      <h4>列对齐 <span class="tag">已存在 · 待优化</span></h4>
+      <p>桌面端在列手柄菜单中有 3 个纵向单选项；移动端底栏有对齐循环按钮。存储在 <code>TableElement.align</code>（左对齐存 <code>null</code>）。</p>
+      <p class="meta"><b>缺口：</b>① 列菜单加上色板与标题列开关后纵向偏长，建议改为单行三段式分段按钮；② <b>HTML 剪贴板 / PDF / 公众号导出漏了 <code>text-align</code></b>（<code>selection.ts</code> 与 <code>block-serializers.ts</code> 均未输出）。</p>
+    </div>
+    <div class="card">
+      <h4>列颜色 <span class="tag warn">缺失</span></h4>
+      <p>行底色已上线：行手柄菜单顶部有「行颜色」色板（无 + 7 色，悬停实时预览），存在 <code>TableRowElement.color</code>。</p>
+      <p class="meta"><b>缺口：</b>缺少对称的列颜色（<code>TableElement.colColors</code>）。复用同一套 7 色行内色板与 10% / 15% 混色公式，不引入新色板。</p>
+    </div>
+    <div class="card">
+      <h4>标题列 &amp; 标题行开关 <span class="tag warn">缺失</span></h4>
+      <p>目前 CSS 写死 <code>tr:first-child</code> 灰底加粗，无法关闭表头行，也没有标题列概念。</p>
+      <p class="meta"><b>缺口：</b>无法表达「键值属性表（仅标题列）」「对比矩阵（双标题）」或「无标题纯网格」。建议表级新增可选 <code>headerRow</code> 与 <code>headerCol</code>。</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="no">01</span>桌面端交互 <span class="tag">可操作</span></h2>
+  <p class="desc">把鼠标移到表格任意单元格上，会浮出顶边<b>列手柄</b>与左边<b>行手柄</b>；点击打开对应菜单。左上角 <code>⋮⋮</code> 是块级手柄的入口对比预览。</p>
+
+  <div class="ctrl-bar">
+    <div class="ctrl-group" id="presets">
+      <span>场景预设：</span>
+      <button class="ib on" data-preset="matrix">对比矩阵（双标题）</button>
+      <button class="ib" data-preset="kv">键值属性表（仅标题列）</button>
+      <button class="ib" data-preset="merged">含合并单元格</button>
+      <button class="ib ghost" id="reset">重置</button>
+    </div>
+    <div class="ctrl-group">
+      <span>交叉格规则：</span>
+      <div class="switch sm" id="sw-priority">
+        <button data-v="row" class="on">行色优先（推荐）</button>
+        <button data-v="col">列色优先</button>
+      </div>
+      <span>列对齐菜单：</span>
+      <div class="switch sm" id="sw-align-ui">
+        <button data-v="seg" class="on">单行分段（推荐）</button>
+        <button data-v="radio">三行单选（现行）</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div>
+      <div class="try">
+        试试：点<b>「推荐」列的顶边手柄</b> → 悬停色板实时预览列颜色、切换单行对齐按钮 · 点<b>第 1 列手柄</b> → 切换「标题列」开关 · 点<b>第 1 行手柄</b> → 切换「标题行」开关 · 观察<b>「总计」行与「推荐」列交叉格</b>在上方切换「行色优先 / 列色优先」时的变化 · 拖动行列手柄排序（颜色与对齐跟随移动） · 点左上 <code>⋮⋮</code> 体验块级快捷开关 · <kbd>⌘Z</kbd> 撤销
+      </div>
+      <div class="specbox">
+        <p>方案对比：</p>
+        <div class="blk" id="demo">
+          <button class="block-grip" id="block-grip" type="button" title="块操作（对比入口）" aria-label="块操作"></button>
+          <div id="table-host"></div>
+        </div>
+        <p class="after">表格后的正文段落。</p>
+        <div class="legend-row">
+          <span><i class="legend-dot" style="background:var(--hover)"></i>标题行 / 标题列默认底色</span>
+          <span><i class="legend-dot" style="background:color-mix(in srgb,var(--pal-green) var(--tint-mix),var(--surface))"></i>列颜色（绿色示例）</span>
+          <span><i class="legend-dot" style="background:color-mix(in srgb,var(--pal-yellow) var(--tint-mix),var(--surface))"></i>行颜色（黄色示例）</span>
+          <span>交叉格跟随右上角「行色优先 / 列色优先」即时切换</span>
+        </div>
+      </div>
+    </div>
+    <div>
+      <div class="panel">
+        <div class="ph">
+          <span>实时数据与导出</span>
+          <div class="switch sm" id="sw-view">
+            <button data-v="slate" class="on">Slate 模型</button>
+            <button data-v="md">Markdown</button>
+            <button data-v="html">HTML 导出</button>
+            <button data-v="tau">Tau MD</button>
+          </div>
+        </div>
+        <pre id="out"></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="no">02</span>移动端交互预览 <span class="tag">可操作</span></h2>
+  <p class="desc">复用现有底部表格配件栏与「⋯」ActionSheet 结构，新增「列颜色」「标题行」「标题列」三项；列颜色二级面板沿用 <code>RowColorChip</code> 色块列表。点击下方按钮体验状态联动。</p>
+
+  <div class="grid-mobile">
+    <div class="phone-card">
+      <div class="phone-title">
+        <span>表格配件栏 +「⋯」菜单</span>
+        <span class="tag muted" id="m-pos-label">当前：第 3 列 · 第 2 行</span>
+      </div>
+      <div class="m-sheet" id="m-main-sheet"></div>
+      <div class="m-bar" id="m-bar"></div>
+    </div>
+    <div class="phone-card">
+      <div class="phone-title">
+        <span>二级面板 · 列颜色</span>
+        <span class="tag muted" id="m-col-label">当前：绿色</span>
+      </div>
+      <div class="m-sheet" id="m-color-sheet"></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="no">03</span>行为与边界规则</h2>
+  <table class="mat">
+    <tr><th style="width:150px">场景</th><th>规则</th><th style="width:32%">理由</th></tr>
+    <tr><td>标题行 / 标题列语义</td><td><code>headerRow</code> 默认 <code>true</code>（省略时为开，仅关闭时写 <code>false</code>）；<code>headerCol</code> 默认 <code>false</code>（仅开启时写 <code>true</code>）。标题格渲染加粗（<code>font-weight: 600</code>）与淡灰底（<code>--ed-bg-hover</code>），HTML 导出使用 <code>&lt;th&gt;</code>（标题行加 <code>scope="col"</code>，标题列加 <code>scope="row"</code>）。</td><td>零迁移兼容全部历史文档；无障碍与语义化导出同步受益。</td></tr>
+    <tr><td>底色优先级</td><td><b>有色（行色 / 列色）&gt; 默认标题灰底 &gt; 纸白。</b>行色与列色同时存在时，推荐<b>行色优先</b>（上方可切换对比）。有色的标题格保留加粗字重，仅底色被色相覆盖。</td><td>与现有「行色压过表头灰底」一致；表头行、重点汇总行横贯不断裂。</td></tr>
+    <tr><td>合并单元格</td><td>合并格的标题样式与底色均按<b>左上原点格</b>所属的行列判定（例如原点格在列 0 且开启 <code>headerCol</code>，整块按标题列样式渲染）。</td><td>与现有列对齐、表头判定口径完全一致，渲染无分裂。</td></tr>
+    <tr><td>插入 / 删除 / 排序</td><td>新增行/列<b>不继承</b>相邻色与对齐（保持 <code>null</code>）。删除列同步移除 <code>colColors</code> / <code>align</code> 对应项，全为 <code>null</code> 时 <code>unsetNodes</code> 省略数组。拖动列时颜色与对齐跟随列移动；拖动行时行色跟随移动。</td><td>与现有 <code>align</code>、<code>row.color</code> 行为完全对称。</td></tr>
+    <tr><td>多选行列与混合态</td><td>多选列时若各列颜色不一致，色板右上显示「混合」且不高亮任何色块；对齐不一致时三个分段按钮都不高亮。点击任一值即批量写入所选全部列。首行/首列开关仅在单选第 1 行 / 第 1 列时出现（块菜单里不受选区限制）。</td><td>沿用现有行颜色混合态交互，避免误改语义。</td></tr>
+    <tr><td>悬停预览</td><td>行/列菜单里悬停色块只做本地渲染预览（<code>TableRowTintPreviewContext</code> 扩展为同时承载 <code>axis: "row" | "col"</code> 或独立 <code>TableColTintPreviewContext</code>），不写入文档、不进撤销栈；移出或关菜单立即恢复。</td><td>所见即所得，同时避免污染协同操作历史与 Undo 栈。</td></tr>
+    <tr><td>复制与粘贴</td><td>与现有 <code>copiedWholeRows</code> 对称：新增 <code>copiedWholeCols</code> 标记。整列复制从首行覆盖目标整列时同步 <code>colColors</code> 与 <code>align</code>；部分行/列片段不覆盖目标色。插入新表前移除内部标记，不落盘。</td><td>防止局部单元格复制粘贴意外冲掉整行/整列配色。</td></tr>
+    <tr><td>导出与往返</td><td><b>Tau Markdown</b>：<code>:::tau</code> 属性行自动无损携带 <code>headerRow</code> / <code>headerCol</code> / <code>colColors</code> / <code>align</code>。<br><b>HTML / 剪贴板 / PDF / 公众号</b>：补齐 <code>text-align</code>、<code>&lt;th&gt;</code>、浅色档具体色值 <code>background</code>。<br><b>GFM Markdown</b>：仅保留列对齐（<code>:---:</code> / <code>---:</code>），其余样式按规范降级丢弃。</td><td>编辑真相源与 Tau MD 无损，外部粘贴与导出不再丢对齐和标题语义。</td></tr>
+  </table>
+</section>
+
+<section>
+  <h2><span class="no">04</span>数据结构方案对比</h2>
+  <p class="desc">推荐方案 A，与现有 <code>TableElement.align</code> 完全同构。</p>
+  <div class="grid2">
+    <div class="card">
+      <h4>A · 表级 <code>colColors</code> + <code>headerRow</code> / <code>headerCol</code> <span class="tag">推荐</span></h4>
+      <p>在 <code>TableElement</code> 上增加三个可选字段：<code>headerRow?: boolean</code>（默认 true 省略）、<code>headerCol?: boolean</code>（默认 false 省略）、<code>colColors?: TableColor[]</code>（每列一项，全 null 省略）。</p>
+      <ul class="pc">
+        <li class="p">与现有 <code>align</code> 同构，<code>normalize.ts</code> 与 <code>transforms.ts</code> 沿用同一套增删移逻辑</li>
+        <li class="p">存量文档零迁移，未启用时 JSON 字节完全不变</li>
+        <li class="p">Tau Markdown 原生属性行自动无损往返</li>
+        <li class="c">需为 <code>colColors</code> 补齐列增删移和整列复制粘贴维护</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h4>B · 单元格级 <code>cell.color</code> / <code>cell.header</code></h4>
+      <p>把颜色和标题标记下沉到每个 <code>TableCellElement</code>。</p>
+      <ul class="pc">
+        <li class="p">理论上支持任意单格涂色</li>
+        <li class="c">插入新行时「新格是否继承所在列色」变成复杂边界，用户需求是列级配色</li>
+        <li class="c">改一次列色要 N 次 <code>setNodes</code>，协同冲突面与 JSON 体积放大 N 倍</li>
+        <li class="c">无法表达「行色与列色独立叠加、删行后列色还在」的语义</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h4>C · 新增 <code>table-col</code> 元数据节点</h4>
+      <p>在 <code>table.children</code> 里增加列定义子节点，模拟 HTML <code>&lt;colgroup&gt;</code>。</p>
+      <ul class="pc">
+        <li class="p">贴近 HTML DOM 语义</li>
+        <li class="c">直接破坏 <code>table → row → cell</code> 严格三层不变式与 Slate 路径寻址</li>
+        <li class="c">所有遍历 <code>table.children</code> 的模块（导出、协作、搜索、移动端）都必须大改</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2><span class="no">05</span>需要你拍板</h2>
+  <div class="grid2">
+    <div class="card">
+      <h4>① 行色与列色交叉格优先级</h4>
+      <p>同一单元格同时命中行色和列色时，哪一个盖住另一个？可在上方 Demo 右上角实时切换对比效果。</p>
+      <p class="rec">推荐：行色优先（表头行与汇总行横贯整表不断裂）。</p>
+    </div>
+    <div class="card">
+      <h4>② 标题行 / 标题列开关入口</h4>
+      <p>方案 A：放在第 1 行 / 第 1 列手柄菜单里，就近开关。方案 B：在表格块手柄 <code>⋮⋮</code> 菜单里也放两个快捷开关，方便光标在任意格时也能切换（Demo 左上角可试）。</p>
+      <p class="rec">推荐：手柄菜单为主 + 块手柄菜单同步提供（两处读写同一状态）。</p>
+    </div>
+    <div class="card">
+      <h4>③ 列对齐在列菜单中的形态</h4>
+      <p>列菜单加上色板和标题列开关后，保留现行三行单选会使菜单偏高；收拢为单行三段式图标按钮（<code>对齐 [左|中|右]</code>）更紧凑直观。可在上方 Demo 切换对比。</p>
+      <p class="rec">推荐：改为单行三段式分段按钮。</p>
+    </div>
+    <div class="card">
+      <h4>④ 顺带支持关闭标题行 + 修复导出对齐</h4>
+      <p>本次是否一并支持关闭首行表头（用于键值属性表/纯网格表），以及顺手补齐 <code>toHtmlTable</code> / <code>block-serializers.ts</code> 缺失的 <code>text-align</code> 输出？</p>
+      <p class="rec">推荐：一并纳入，改动小且一次解决三处不一致。</p>
+    </div>
+    <div class="card">
+      <h4>⑤ 移动端是否本期同步</h4>
+      <p>移动端表格「⋯」菜单已有行颜色入口，补齐列颜色、标题行、标题列只需复用同一套 ActionSheet 与模型字段。</p>
+      <p class="rec">推荐：本期桌面与移动同步交付，保持跨端一致。</p>
+    </div>
+  </div>
+</section>
+
+<div class="pm" id="pm" role="menu"></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const S = (p, w = 15) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
+const dots = (pts, w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="currentColor">${pts.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="1.8"/>`).join("")}</svg>`;
+
+const IC = {
+  gripV: dots([[9, 6], [15, 6], [9, 12], [15, 12], [9, 18], [15, 18]], 13),
+  gripH: dots([[6, 9], [12, 9], [18, 9], [6, 15], [12, 15], [18, 15]], 13),
+  gripBlock: dots([[9, 5], [15, 5], [9, 12], [15, 12], [9, 19], [15, 19]], 14),
+  plus: S('<path d="M12 5v14M5 12h14"/>', 14),
+  up: S('<path d="M12 19V5M5 12l7-7 7 7"/>'),
+  down: S('<path d="M12 5v14M19 12l-7 7-7-7"/>'),
+  left: S('<path d="M19 12H5M12 19l-7-7 7-7"/>'),
+  right: S('<path d="M5 12h14M12 5l7 7-7 7"/>'),
+  alLeft: S('<path d="M17 10H3M21 6H3M21 14H3M17 18H3"/>', 14),
+  alCenter: S('<path d="M18 10H6M21 6H3M21 14H3M18 18H6"/>', 14),
+  alRight: S('<path d="M21 10H7M21 6H3M21 14H3M21 18H7"/>', 14),
+  alignIcon: S('<path d="M17 10H3M21 6H3M21 14H3M17 18H3"/>', 15),
+  ban: S('<circle cx="12" cy="12" r="9"/><path d="m5.6 5.6 12.8 12.8"/>', 15),
+  check: S('<path d="M20 6 9 17l-5-5"/>', 14),
+  erase: S('<path d="m7 21-4.3-4.3a2.4 2.4 0 0 1 0-3.4l9.6-9.6a2.4 2.4 0 0 1 3.4 0l5.6 5.6a2.4 2.4 0 0 1 0 3.4L13 21"/><path d="M22 21H7M5 11l9 9"/>'),
+  trash: S('<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>'),
+  merge: S('<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 21v-6M12 9V3M3 15h18M3 9h18"/>', 14),
+  split: S('<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M12 15V9M3 15h18M3 9h18"/>', 14),
+  headerRow: S('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18"/><path d="M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4H3Z" fill="currentColor" fill-opacity=".22"/>'),
+  headerCol: S('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/><path d="M5 4h4v16H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z" fill="currentColor" fill-opacity=".22"/>'),
+  bucket: S('<path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11Z"/><path d="m5 2 5 5"/><path d="M2 13h15"/><path d="M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4Z"/>', 16),
+  copy: S('<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>'),
+  chevR: S('<path d="m9 18 6-6-6-6"/>', 14),
+  more: S('<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>', 16),
+};
+
+/* 与 packages/shared/inline-palette.ts 一致 */
+const PALETTE = [
+  { id: "gray", label: "灰色", light: "#8f959e", dark: "#9a9a9a" },
+  { id: "red", label: "红色", light: "#e33a32", dark: "#fa7873" },
+  { id: "orange", label: "橙色", light: "#e57d05", dark: "#f5a54a" },
+  { id: "yellow", label: "黄色", light: "#dc9b04", dark: "#fcd456" },
+  { id: "green", label: "绿色", light: "#2ea121", dark: "#6dd162" },
+  { id: "blue", label: "蓝色", light: "#245bdb", dark: "#70a0ff" },
+  { id: "purple", label: "紫色", light: "#6425d0", dark: "#a472fc" },
+];
+const PALETTE_LABEL = Object.fromEntries(PALETTE.map(p => [p.id, p.label]));
+const PALETTE_BY_ID = Object.fromEntries(PALETTE.map(p => [p.id, p]));
+
+const cellOf = (text, span = {}) => ({ text, ...span });
+
+const PRESETS = {
+  matrix: {
+    headerRow: true,
+    headerCol: true,
+    align: [null, "center", "right", "right"],
+    colColors: [null, null, "green", null],
+    rows: [
+      { cells: [cellOf("维度"), cellOf("基础版"), cellOf("推荐版"), cellOf("企业版")] },
+      { cells: [cellOf("离线存储"), cellOf("本地 SQLite"), cellOf("本地 + 增量同步"), cellOf("本地 + 私有部署")] },
+      { cells: [cellOf("协作人数"), cellOf("1 人"), cellOf("5 人"), cellOf("不限")] },
+      { cells: [cellOf("单月费用"), cellOf("¥0"), cellOf("¥29"), cellOf("¥199")] },
+      { color: "yellow", cells: [cellOf("总计评分"), cellOf("78"), cellOf("94"), cellOf("91")] },
+    ],
+  },
+  kv: {
+    headerRow: false,
+    headerCol: true,
+    align: [null, null],
+    colColors: [null, null],
+    rows: [
+      { cells: [cellOf("文档标题"), cellOf("表格样式与对齐规范")] },
+      { cells: [cellOf("负责人"), cellOf("设计系统组")] },
+      { color: "blue", cells: [cellOf("当前状态"), cellOf("评审中 · 待拍板交叉格优先级")] },
+      { cells: [cellOf("涉及包"), cellOf("@tau/editor / @tau/markdown")] },
+    ],
+  },
+  merged: {
+    headerRow: true,
+    headerCol: true,
+    align: [null, "center", "right", "right"],
+    colColors: [null, null, "blue", null],
+    rows: [
+      { cells: [cellOf("阶段"), cellOf("负责人"), cellOf("工时"), cellOf("备注")] },
+      { cells: [cellOf("设计", { rowSpan: 2 }), cellOf("阿树"), cellOf("4h"), cellOf("交互稿")] },
+      { cells: [cellOf(""), cellOf("林夕"), cellOf("2h"), cellOf("视觉走查")] },
+      { color: "orange", cells: [cellOf("开发"), cellOf("模型与变换", { colSpan: 2 }), cellOf(""), cellOf("含导出修复")] },
+      { cells: [cellOf("验收"), cellOf("阿树"), cellOf("3h"), cellOf("桌面 + 移动")] },
+    ],
+  },
+};
+
+const clone = v => JSON.parse(JSON.stringify(v));
+const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const px = obj => Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, typeof v === "number" ? `${v}px` : v]));
+
+let activePreset = "matrix";
+let state = clone(PRESETS.matrix);
+let history = [];
+let view = "slate";
+let colorPriority = "row"; // "row" | "col"
+let alignUi = "seg";       // "seg" | "radio"
+let sel = null;            // { r0, c0, r1, c1, kind: "cells" | "row" | "col" }
+let hover = null;          // [r, c]
+let menuState = null;      // { kind: "row" | "col" | "block", from, to }
+let previewTint = null;    // { axis: "row" | "col", from, to, color: string | null }
+let dragSel = null;
+let gdrag = null;
+let tw = null, table = null;
+
+const host = document.getElementById("table-host");
+const blockGrip = document.getElementById("block-grip");
+const pm = document.getElementById("pm");
+const toastEl = document.getElementById("toast");
+blockGrip.innerHTML = IC.gripBlock;
+
+function toast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add("on");
+  clearTimeout(toastEl._t);
+  toastEl._t = setTimeout(() => toastEl.classList.remove("on"), 1900);
+}
+
+/* ─── 模型辅助 ─── */
+const R = () => state.rows.length;
+const C = () => state.rows[0]?.cells.length ?? 0;
+const spanOf = cell => [cell.rowSpan ?? 1, cell.colSpan ?? 1];
+const spanProps = (rs, cs) => ({ ...(rs > 1 ? { rowSpan: rs } : {}), ...(cs > 1 ? { colSpan: cs } : {}) });
+const snapshot = () => { history.push(clone(state)); if (history.length > 50) history.shift(); };
+
+function coverMap() {
+  const map = state.rows.map(row => row.cells.map(() => null));
+  state.rows.forEach((row, r) => row.cells.forEach((cell, c) => {
+    if (map[r][c]) return;
+    const [rs, cs] = spanOf(cell);
+    for (let i = r; i < Math.min(r + rs, R()); i++) {
+      for (let j = c; j < Math.min(c + cs, C()); j++) {
+        if (!map[i][j]) map[i][j] = [r, c];
+      }
+    }
+  }));
+  return map;
+}
+const isOrigin = (map, r, c) => map[r][c][0] === r && map[r][c][1] === c;
+const origins = () => {
+  const map = coverMap(), out = [];
+  state.rows.forEach((row, r) => row.cells.forEach((_, c) => isOrigin(map, r, c) && out.push([r, c])));
+  return out;
+};
+const regionOf = (r, c) => {
+  const [rs, cs] = spanOf(state.rows[r].cells[c]);
+  return { r0: r, c0: c, r1: r + rs - 1, c1: c + cs - 1 };
+};
+const regionAt = (r, c) => {
+  const [ar, ac] = coverMap()[r][c];
+  return regionOf(ar, ac);
+};
+const originsIn = rect => origins().filter(([r, c]) => r >= rect.r0 && r <= rect.r1 && c >= rect.c0 && c <= rect.c1);
+const mergedIn = rect => originsIn(rect).filter(([r, c]) => spanOf(state.rows[r].cells[c]).some(n => n > 1));
+
+function ensureArrays() {
+  if (!state.align) state.align = Array(C()).fill(null);
+  if (!state.colColors) state.colColors = Array(C()).fill(null);
+  while (state.align.length < C()) state.align.push(null);
+  while (state.colColors.length < C()) state.colColors.push(null);
+  state.align.length = C();
+  state.colColors.length = C();
+}
+
+function normalize() {
+  ensureArrays();
+  state.rows.forEach((row, r) => row.cells.forEach((cell, c) => {
+    if (cell.rowSpan && r + cell.rowSpan > R()) cell.rowSpan = R() - r;
+    if (cell.colSpan && c + cell.colSpan > C()) cell.colSpan = C() - c;
+    if (cell.rowSpan <= 1) delete cell.rowSpan;
+    if (cell.colSpan <= 1) delete cell.colSpan;
+  }));
+  const map = coverMap();
+  state.rows.forEach((row, r) => row.cells.forEach((_, c) => {
+    if (!isOrigin(map, r, c)) row.cells[c] = cellOf("");
+  }));
+}
+
+function expand(rect) {
+  let { r0, c0, r1, c1 } = rect, changed = true;
+  const map = coverMap();
+  while (changed) {
+    changed = false;
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+      const g = regionOf(...map[r][c]);
+      const next = [Math.min(r0, g.r0), Math.min(c0, g.c0), Math.max(r1, g.r1), Math.max(c1, g.c1)];
+      if (next.join() !== [r0, c0, r1, c1].join()) { [r0, c0, r1, c1] = next; changed = true; }
+    }
+  }
+  return { r0, c0, r1, c1 };
+}
+
+function effectiveColor(r, c) {
+  let rColor = state.rows[r]?.color ?? null;
+  let cColor = state.colColors?.[c] ?? null;
+  if (previewTint) {
+    if (previewTint.axis === "row" && r >= previewTint.from && r <= previewTint.to) {
+      rColor = previewTint.color;
+    }
+    if (previewTint.axis === "col" && c >= previewTint.from && c <= previewTint.to) {
+      cColor = previewTint.color;
+    }
+  }
+  return colorPriority === "row" ? (rColor ?? cColor) : (cColor ?? rColor);
+}
+
+function exportTintLight(id) {
+  const entry = PALETTE_BY_ID[id];
+  if (!entry) return null;
+  const n = parseInt(entry.light.slice(1), 16);
+  const ratio = 0.1;
+  const ch = v => Math.round(v * ratio + 255 * (1 - ratio)).toString(16).padStart(2, "0");
+  return `#${[n >> 16, (n >> 8) & 255, n & 255].map(ch).join("")}`;
+}
+
+function isHeaderCell(r, c) {
+  return (state.headerRow !== false && r === 0) || (state.headerCol === true && c === 0);
+}
+
+function commonRowColor(from, to) {
+  const vals = state.rows.slice(from, to + 1).map(r => r.color ?? null);
+  return vals.every(v => v === vals[0]) ? vals[0] : undefined;
+}
+function commonColColor(from, to) {
+  const vals = Array.from({ length: to - from + 1 }, (_, i) => state.colColors?.[from + i] ?? null);
+  return vals.every(v => v === vals[0]) ? vals[0] : undefined;
+}
+function commonAlign(from, to) {
+  const vals = Array.from({ length: to - from + 1 }, (_, i) => state.align?.[from + i] ?? null);
+  return vals.every(v => v === vals[0]) ? vals[0] : undefined;
+}
+
+/* ─── 变换 ─── */
+function mergeCells(rect) {
+  snapshot();
+  const texts = originsIn(rect).map(([r, c]) => state.rows[r].cells[c].text).filter(t => t.trim());
+  for (let r = rect.r0; r <= rect.r1; r++) for (let c = rect.c0; c <= rect.c1; c++) state.rows[r].cells[c] = cellOf("");
+  state.rows[rect.r0].cells[rect.c0] = cellOf(texts.join("\n"), spanProps(rect.r1 - rect.r0 + 1, rect.c1 - rect.c0 + 1));
+}
+function splitCells(rect) {
+  snapshot();
+  originsIn(rect).forEach(([r, c]) => { delete state.rows[r].cells[c].rowSpan; delete state.rows[r].cells[c].colSpan; });
+}
+function insertRow(i) {
+  snapshot();
+  origins().forEach(([r, c]) => { const [rs] = spanOf(state.rows[r].cells[c]); if (r < i && i < r + rs) state.rows[r].cells[c].rowSpan = rs + 1; });
+  state.rows.splice(i, 0, { cells: Array.from({ length: C() }, () => cellOf("")) });
+}
+function insertCol(i) {
+  snapshot();
+  origins().forEach(([r, c]) => { const [, cs] = spanOf(state.rows[r].cells[c]); if (c < i && i < c + cs) state.rows[r].cells[c].colSpan = cs + 1; });
+  state.rows.forEach(row => row.cells.splice(i, 0, cellOf("")));
+  state.align.splice(i, 0, null);
+  state.colColors.splice(i, 0, null);
+}
+function deleteRows(a, b) {
+  if (a === 0 && b === R() - 1) { toast("示例保留至少 1 行"); return; }
+  snapshot();
+  origins().forEach(([r, c]) => {
+    const cell = state.rows[r].cells[c], [rs] = spanOf(cell), end = r + rs - 1;
+    const overlap = Math.max(0, Math.min(end, b) - Math.max(r, a) + 1);
+    if (!overlap || overlap === rs) return;
+    if (r >= a) { state.rows[b + 1].cells[c] = { ...cell, rowSpan: rs - overlap }; state.rows[r].cells[c] = cellOf(""); }
+    else cell.rowSpan = rs - overlap;
+  });
+  state.rows.splice(a, b - a + 1);
+}
+function deleteCols(a, b) {
+  if (a === 0 && b === C() - 1) { toast("示例保留至少 1 列"); return; }
+  snapshot();
+  origins().forEach(([r, c]) => {
+    const cell = state.rows[r].cells[c], [, cs] = spanOf(cell), end = c + cs - 1;
+    const overlap = Math.max(0, Math.min(end, b) - Math.max(c, a) + 1);
+    if (!overlap || overlap === cs) return;
+    if (c >= a) { state.rows[r].cells[b + 1] = { ...cell, colSpan: cs - overlap }; state.rows[r].cells[c] = cellOf(""); }
+    else cell.colSpan = cs - overlap;
+  });
+  state.rows.forEach(row => row.cells.splice(a, b - a + 1));
+  state.align.splice(a, b - a + 1);
+  state.colColors.splice(a, b - a + 1);
+}
+function moveBlocked(kind, from, boundary) {
+  const isRow = kind === "row";
+  for (const [r, c] of origins()) {
+    const [rs, cs] = spanOf(state.rows[r].cells[c]);
+    const [start, span] = isRow ? [r, rs] : [c, cs];
+    if (span < 2) continue;
+    if (from >= start && from < start + span) return `该${isRow ? "行" : "列"}包含合并单元格，请先拆分再移动`;
+    if (boundary > start && boundary < start + span) return "不能插入合并单元格中间";
+  }
+  return null;
+}
+function moveLine(kind, from, to) {
+  snapshot();
+  const mv = arr => { const [x] = arr.splice(from, 1); arr.splice(to, 0, x); };
+  if (kind === "row") mv(state.rows);
+  else {
+    state.rows.forEach(row => mv(row.cells));
+    mv(state.align);
+    mv(state.colColors);
+  }
+}
+
+/* ─── 渲染 ─── */
+const tdEl = (r, c) => table?.querySelector(`[data-r="${r}"][data-c="${c}"]`);
+
+function applyCellAppearance() {
+  if (!table) return;
+  const map = coverMap();
+  table.querySelectorAll("[data-r][data-c]").forEach(el => {
+    const r = Number(el.dataset.r), c = Number(el.dataset.c);
+    if (el.hidden || !isOrigin(map, r, c)) return;
+    const tint = effectiveColor(r, c);
+    el.classList.toggle("tinted", !!tint);
+    if (tint) el.style.setProperty("--cell-tint", `color-mix(in srgb, var(--pal-${tint}) var(--tint-mix), var(--surface))`);
+    else el.style.removeProperty("--cell-tint");
+    el.classList.toggle("hd", isHeaderCell(r, c));
+    const al = state.align?.[c];
+    if (al) el.dataset.al = al;
+    else delete el.dataset.al;
+  });
+}
+
+function render() {
+  normalize();
+  const map = coverMap();
+  host.innerHTML = `<div class="tw"><div class="tclip"><table class="t"><tbody>${state.rows.map((row, r) => `<tr>${row.cells.map((cell, c) => {
+    if (!isOrigin(map, r, c)) return `<td hidden data-r="${r}" data-c="${c}"></td>`;
+    const g = regionOf(r, c), [rs, cs] = spanOf(cell);
+    const isHd = isHeaderCell(r, c);
+    const tag = isHd ? "th" : "td";
+    const cls = [isHd && "hd", g.c1 === C() - 1 && "er", g.r1 === R() - 1 && "eb"].filter(Boolean).join(" ");
+    const al = state.align?.[c];
+    return `<${tag} contenteditable="true" spellcheck="false" data-r="${r}" data-c="${c}"${rs > 1 ? ` rowspan="${rs}"` : ""}${cs > 1 ? ` colspan="${cs}"` : ""}${al ? ` data-al="${al}"` : ""} class="${cls}">${esc(cell.text).replace(/\n/g, "<br>")}</${tag}>`;
+  }).join("")}</tr>`).join("")}</tbody></table></div>
+    <div class="sel"></div>
+    <button class="chip" type="button"></button>
+    <button class="grip col" type="button" aria-label="列操作">${IC.gripH}</button>
+    <button class="grip row" type="button" aria-label="行操作">${IC.gripV}</button>
+    <div class="dropline"></div>
+    <button class="add r" type="button" title="添加列">${IC.plus}</button>
+    <button class="add b" type="button" title="添加行">${IC.plus}</button></div>`;
+  tw = host.querySelector(".tw");
+  table = host.querySelector("table");
+  applyCellAppearance();
+  bindTable();
+  drawSel();
+  placeGrips();
+  dump();
+}
+
+function geo() {
+  const base = tw.getBoundingClientRect();
+  const rowsG = Array.from(table.rows, tr => { const b = tr.getBoundingClientRect(); return { top: b.top - base.top, bottom: b.bottom - base.top }; });
+  const cols = [];
+  for (let c = 0; c < C(); c++) {
+    let hit = null;
+    for (let r = 0; r < R() && !hit; r++) {
+      const el = tdEl(r, c);
+      if (el && !el.hidden && (state.rows[r].cells[c].colSpan ?? 1) === 1) hit = el.getBoundingClientRect();
+    }
+    if (!hit) {
+      const g = state.rows.map((_, r) => regionAt(r, c)).sort((x, y) => (x.c1 - x.c0) - (y.c1 - y.c0))[0];
+      const b = tdEl(g.r0, g.c0).getBoundingClientRect();
+      const w = b.width / (g.c1 - g.c0 + 1);
+      hit = { left: b.left + w * (c - g.c0), right: b.left + w * (c - g.c0 + 1) };
+    }
+    cols.push({ left: hit.left - base.left, right: hit.right - base.left });
+  }
+  return { rows: rowsG, cols, width: cols.at(-1).right, height: rowsG.at(-1).bottom };
+}
+const indexAt = (spans, pos) => { const i = spans.findIndex(s => pos < s.end); return i === -1 ? spans.length - 1 : Math.max(0, i); };
+
+function drawSel() {
+  const box = tw.querySelector(".sel"), chip = tw.querySelector(".chip");
+  tw.classList.toggle("cellsel", !!sel);
+  if (!sel) { box.style.display = chip.style.display = "none"; return; }
+  const g = geo();
+  const top = g.rows[sel.r0].top, bottom = g.rows[sel.r1].bottom, left = g.cols[sel.c0].left, right = g.cols[sel.c1].right;
+  Object.assign(box.style, px({ display: "block", top, left, width: right - left, height: bottom - top }));
+  const count = originsIn(sel).length, merged = mergedIn(sel);
+  const single = count === 1 && merged.length === 1;
+  if (sel.kind !== "cells" || (count < 2 && !single)) { chip.style.display = "none"; return; }
+  chip.innerHTML = single ? `${IC.split}拆分单元格` : `${IC.merge}合并 ${count} 格`;
+  Object.assign(chip.style, px({ display: "flex", left: right, top: bottom }));
+  chip.onmousedown = e => e.preventDefault();
+  chip.onclick = () => {
+    const rect = { ...sel };
+    if (single) { splitCells(rect); toast("已拆分，内容留在左上格"); }
+    else { mergeCells(rect); toast(`已合并 ${count} 格`); }
+    sel = { ...rect, kind: "cells" };
+    render();
+  };
+}
+
+function placeGrips() {
+  if (!tw) return;
+  const colG = tw.querySelector(".grip.col"), rowG = tw.querySelector(".grip.row");
+  const activeMenu = menuState && menuState.kind !== "block" ? menuState : null;
+  const anchor = activeMenu ? { kind: activeMenu.kind, idx: activeMenu.to } : (gdrag && { kind: gdrag.kind, idx: gdrag.from });
+  const show = (el, kind, idx) => {
+    if (idx == null) { el.style.display = "none"; return; }
+    const g = geo();
+    if (kind === "col") Object.assign(el.style, px({ display: "flex", left: (g.cols[idx].left + g.cols[idx].right) / 2 - 13, top: -7 }));
+    else Object.assign(el.style, px({ display: "flex", top: (g.rows[idx].top + g.rows[idx].bottom) / 2 - 13, left: -7 }));
+    el.classList.toggle("on", anchor?.kind === kind || sel?.kind === kind);
+    el.dataset.idx = idx;
+  };
+  const pick = kind => anchor ? (anchor.kind === kind ? anchor.idx : null)
+    : sel && sel.kind !== "cells" ? (sel.kind === kind ? (kind === "row" ? sel.r1 : sel.c1) : null)
+    : hover ? (kind === "row" ? hover[0] : hover[1]) : null;
+  show(colG, "col", pick("col"));
+  show(rowG, "row", pick("row"));
+  blockGrip.classList.toggle("on", menuState?.kind === "block");
+}
+
+function setSel(rect, kind = "cells") {
+  sel = kind === "cells" ? { ...expand(rect), kind } : { ...rect, kind };
+  getSelection().removeAllRanges();
+  drawSel();
+  placeGrips();
+}
+function clearSel() { if (!sel) return; sel = null; drawSel(); placeGrips(); }
+
+function bindTable() {
+  table.querySelectorAll("[data-r][data-c]:not([hidden])").forEach(el => {
+    el.addEventListener("input", () => {
+      const r = Number(el.dataset.r), c = Number(el.dataset.c);
+      state.rows[r].cells[c].text = el.innerText.replace(/\n$/, "");
+      dump();
+    });
+    el.addEventListener("focus", () => clearSel());
+  });
+  table.addEventListener("mousedown", e => {
+    const el = e.target.closest("td,th");
+    if (!el) return;
+    closeMenu();
+    dragSel = [Number(el.dataset.r), Number(el.dataset.c)];
+    if (sel) { sel = null; drawSel(); placeGrips(); }
+  });
+  tw.addEventListener("mousemove", e => {
+    if (gdrag) return;
+    const el = e.target.closest("td,th");
+    if (el && !el.hidden) {
+      const g = geo(), base = tw.getBoundingClientRect();
+      const r = indexAt(g.rows.map(s => ({ end: s.bottom })), e.clientY - base.top);
+      const c = indexAt(g.cols.map(s => ({ end: s.right })), e.clientX - base.left);
+      if (!hover || hover[0] !== r || hover[1] !== c) { hover = [r, c]; placeGrips(); }
+    }
+    if (dragSel && e.buttons === 1 && el) {
+      const r = Number(el.dataset.r), c = Number(el.dataset.c);
+      if (r === dragSel[0] && c === dragSel[1] && !sel) return;
+      e.preventDefault();
+      const a = regionAt(...dragSel), b = regionAt(r, c);
+      setSel({ r0: Math.min(a.r0, b.r0), c0: Math.min(a.c0, b.c0), r1: Math.max(a.r1, b.r1), c1: Math.max(a.c1, b.c1) });
+    }
+  });
+  tw.addEventListener("mouseleave", () => { if (!menuState && !gdrag) { hover = null; placeGrips(); } });
+  tw.querySelectorAll(".grip").forEach(el => {
+    el.onmousedown = e => e.preventDefault();
+    el.onpointerdown = e => gripDown(el.classList.contains("col") ? "col" : "row", Number(el.dataset.idx), e);
+  });
+  tw.querySelector(".add.r").onclick = () => { insertCol(C()); render(); toast("已添加列（不继承前例颜色与对齐）"); };
+  tw.querySelector(".add.b").onclick = () => { insertRow(R()); render(); toast("已添加行（不继承上一行颜色）"); };
+}
+
+document.addEventListener("mouseup", () => { dragSel = null; });
+
+/* ─── 手柄菜单 ─── */
+function paletteHtml(title, value, axis, from, to) {
+  const valLabel = value === undefined ? "混合" : value === null ? "无颜色" : PALETTE_LABEL[value];
+  const opts = [{ id: null, label: "无颜色" }, ...PALETTE];
+  return `<div class="pal-wrap" data-pal-axis="${axis}" data-from="${from}" data-to="${to}">
+    <div class="pal-head"><span class="pal-title">${title}</span><span class="pal-val">${valLabel}</span></div>
+    <div class="pal-row">${opts.map(o => {
+      const on = value === o.id ? " on" : "";
+      const inner = o.id
+        ? `<span class="swatch-dot" style="background:color-mix(in srgb, var(--pal-${o.id}) 32%, var(--surface))"></span>`
+        : `<span class="ban" style="display:flex">${IC.ban}</span>`;
+      return `<button type="button" class="swatch-btn${on}" data-color="${o.id ?? "none"}" title="${o.label}" aria-label="${o.label}">${inner}</button>`;
+    }).join("")}</div>
+  </div>`;
+}
+
+function alignControlHtml(alignVal) {
+  if (alignUi === "seg") {
+    const items = [
+      { id: "left", label: "左对齐", icon: IC.alLeft },
+      { id: "center", label: "居中", icon: IC.alCenter },
+      { id: "right", label: "右对齐", icon: IC.alRight },
+    ];
+    return `<div class="seg-row">
+      <span class="seg-label">${IC.alignIcon}<span>对齐</span></span>
+      <div class="seg-pills">${items.map(it => {
+        const isActive = alignVal !== undefined && (alignVal ?? "left") === it.id;
+        return `<button type="button" class="${isActive ? "on" : ""}" data-align="${it.id}" title="${it.label}" aria-label="${it.label}">${it.icon}</button>`;
+      }).join("")}</div>
+    </div>`;
+  }
+  const items = [
+    { id: "left", label: "左对齐", icon: IC.alLeft },
+    { id: "center", label: "居中", icon: IC.alCenter },
+    { id: "right", label: "右对齐", icon: IC.alRight },
+  ];
+  return items.map(it => {
+    const isActive = alignVal !== undefined && (alignVal ?? "left") === it.id;
+    return `<button type="button" class="it${isActive ? " radio-on" : ""}" data-align="${it.id}">${it.icon}<span>${it.label}</span>${isActive ? `<span class="ck">${IC.check}</span>` : ""}</button>`;
+  }).join("");
+}
+
+function toggleRowHtml(id, icon, label, on) {
+  return `<button type="button" class="toggle-row" data-toggle="${id}" role="switch" aria-checked="${on}">
+    <span class="toggle-left">${icon}<span>${label}</span></span>
+    <span class="sw-track${on ? " on" : ""}"></span>
+  </button>`;
+}
+
+function menuTitle(kind, from, to) {
+  const count = to - from + 1;
+  if (kind === "col") {
+    if (count > 1) return `已选 ${count} 列`;
+    return from === 0 && state.headerCol ? "标题列" : `第 ${from + 1} 列`;
+  }
+  if (count > 1) return `已选 ${count} 行`;
+  return from === 0 && state.headerRow !== false ? "标题行" : `第 ${from + (state.headerRow !== false ? 0 : 1)} 行`;
+}
+
+function positionMenu(anchorEl, kind) {
+  const a = anchorEl.getBoundingClientRect();
+  const left = a.left + scrollX + (kind === "col" ? -12 : kind === "block" ? 26 : 20);
+  const top = a.top + scrollY + (kind === "col" ? 20 : -6);
+  const maxLeft = Math.max(12, document.documentElement.clientWidth - 260);
+  Object.assign(pm.style, px({ display: "block", left: Math.min(left, maxLeft), top }));
+}
+
+function openMenu(kind, from, to, anchorEl) {
+  menuState = { kind, from, to };
+  previewTint = null;
+
+  if (kind === "block") {
+    pm.innerHTML = `<div class="hd">表格块菜单（对比入口）</div>`
+      + toggleRowHtml("headerRow", IC.headerRow, "标题行", state.headerRow !== false)
+      + toggleRowHtml("headerCol", IC.headerCol, "标题列", state.headerCol === true)
+      + `<div class="sep"></div>`
+      + `<button type="button" class="it" data-act="copy">${IC.copy}<span>复制表格</span></button>`
+      + `<button type="button" class="it danger" data-act="noop-del">${IC.trash}<span>删除表格</span></button>`;
+    positionMenu(anchorEl, kind);
+    bindMenuEvents(anchorEl);
+    placeGrips();
+    return;
+  }
+
+  const isCol = kind === "col";
+  const count = to - from + 1;
+  const rect = isCol ? { r0: 0, r1: R() - 1, c0: from, c1: to } : { r0: from, r1: to, c0: 0, c1: C() - 1 };
+  const merged = mergedIn(rect).length;
+  const isFirstSingle = from === 0 && to === 0;
+
+  let html = `<div class="hd">${menuTitle(kind, from, to)}</div>`;
+  if (isCol) {
+    html += paletteHtml("列颜色", commonColColor(from, to), "col", from, to);
+    html += `<div class="sep"></div>`;
+    html += alignControlHtml(commonAlign(from, to));
+    if (isFirstSingle) {
+      html += `<div class="sep"></div>`;
+      html += toggleRowHtml("headerCol", IC.headerCol, "标题列", state.headerCol === true);
+    }
+  } else {
+    html += paletteHtml("行颜色", commonRowColor(from, to), "row", from, to);
+    if (isFirstSingle) {
+      html += `<div class="sep"></div>`;
+      html += toggleRowHtml("headerRow", IC.headerRow, "标题行", state.headerRow !== false);
+    }
+  }
+  html += `<div class="sep"></div>`
+    + `<button type="button" class="it" data-act="ins-before">${isCol ? IC.left : IC.up}<span>${isCol ? "在左侧插入列" : "在上方插入行"}</span></button>`
+    + `<button type="button" class="it" data-act="ins-after">${isCol ? IC.right : IC.down}<span>${isCol ? "在右侧插入列" : "在下方插入行"}</span></button>`
+    + `<div class="sep"></div>`
+    + (merged ? `<button type="button" class="it" data-act="split">${IC.split}<span>拆分合并单元格${merged > 1 ? `（${merged}）` : ""}</span></button>` : "")
+    + `<button type="button" class="it" data-act="clear">${IC.erase}<span>清空内容</span></button>`
+    + `<button type="button" class="it danger" data-act="del">${IC.trash}<span>${count > 1 ? `删除 ${count} ${isCol ? "列" : "行"}` : isCol ? "删除列" : "删除行"}</span><span class="kb">⌫</span></button>`;
+
+  pm.innerHTML = html;
+  positionMenu(anchorEl, kind);
+  setSel(rect, kind);
+  bindMenuEvents(anchorEl);
+}
+
+function bindMenuEvents(anchorEl) {
+  pm.querySelectorAll("button").forEach(b => b.onmousedown = e => e.preventDefault());
+
+  const palWrap = pm.querySelector(".pal-wrap");
+  if (palWrap) {
+    const axis = palWrap.dataset.palAxis;
+    const from = Number(palWrap.dataset.from);
+    const to = Number(palWrap.dataset.to);
+    palWrap.addEventListener("pointerleave", () => {
+      previewTint = null;
+      applyCellAppearance();
+    });
+    palWrap.querySelectorAll(".swatch-btn").forEach(btn => {
+      const color = btn.dataset.color === "none" ? null : btn.dataset.color;
+      btn.addEventListener("pointerenter", () => {
+        previewTint = { axis, from, to, color };
+        applyCellAppearance();
+      });
+      btn.addEventListener("click", () => {
+        snapshot();
+        if (axis === "row") {
+          for (let r = from; r <= to; r++) {
+            if (color) state.rows[r].color = color;
+            else delete state.rows[r].color;
+          }
+        } else {
+          for (let c = from; c <= to; c++) state.colColors[c] = color;
+        }
+        previewTint = null;
+        closeMenu();
+        render();
+        toast(`${axis === "row" ? "行" : "列"}颜色已设为「${color ? PALETTE_LABEL[color] : "无颜色"}」`);
+      });
+    });
+  }
+
+  pm.querySelectorAll("[data-align]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (!menuState || menuState.kind !== "col") return;
+      const val = btn.dataset.align === "left" ? null : btn.dataset.align;
+      snapshot();
+      for (let c = menuState.from; c <= menuState.to; c++) state.align[c] = val;
+      const { kind, from, to } = menuState;
+      render();
+      openMenu(kind, from, to, tw.querySelector(".grip.col"));
+    });
+  });
+
+  pm.querySelectorAll("[data-toggle]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.toggle;
+      snapshot();
+      if (key === "headerRow") state.headerRow = state.headerRow === false ? true : false;
+      if (key === "headerCol") state.headerCol = !state.headerCol;
+      const m = menuState;
+      render();
+      if (m) openMenu(m.kind, m.from, m.to, m.kind === "block" ? blockGrip : tw.querySelector(`.grip.${m.kind}`));
+      toast(`${key === "headerRow" ? "标题行" : "标题列"}已${(key === "headerRow" ? state.headerRow !== false : state.headerCol) ? "开启" : "关闭"}`);
+    });
+  });
+
+  pm.querySelectorAll("[data-act]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (!menuState) return;
+      const { kind, from, to } = menuState;
+      const isCol = kind === "col";
+      const act = btn.dataset.act;
+      if (act === "copy") { toast("已复制表格（设计稿演示）"); closeMenu(); return; }
+      if (act === "noop-del") { toast("设计稿保留示例表格"); closeMenu(); return; }
+      const rect = isCol ? { r0: 0, r1: R() - 1, c0: from, c1: to } : { r0: from, r1: to, c0: 0, c1: C() - 1 };
+      if (act === "ins-before") isCol ? insertCol(from) : insertRow(from);
+      else if (act === "ins-after") isCol ? insertCol(to + 1) : insertRow(to + 1);
+      else if (act === "split") splitCells(expand(rect));
+      else if (act === "clear") { snapshot(); originsIn(rect).forEach(([r, c]) => state.rows[r].cells[c].text = ""); }
+      else if (act === "del") { isCol ? deleteCols(from, to) : deleteRows(from, to); sel = null; }
+      closeMenu();
+      sel = null;
+      render();
+    });
+  });
+}
+
+function closeMenu() {
+  if (!menuState) return;
+  pm.style.display = "none";
+  menuState = null;
+  previewTint = null;
+  applyCellAppearance();
+  placeGrips();
+}
+
+blockGrip.addEventListener("click", e => {
+  e.stopPropagation();
+  if (menuState?.kind === "block") { closeMenu(); return; }
+  openMenu("block", 0, 0, blockGrip);
+});
+
+document.addEventListener("mousedown", e => {
+  if (menuState && !pm.contains(e.target) && !e.target.closest(".grip") && !e.target.closest(".block-grip")) {
+    closeMenu();
+    clearSel();
+  }
+});
+
+document.addEventListener("keydown", e => {
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === "z" && history.length) {
+    e.preventDefault();
+    state = history.pop();
+    closeMenu();
+    sel = null;
+    render();
+    toast("已撤销");
+    return;
+  }
+  if (e.key === "Escape") { closeMenu(); clearSel(); return; }
+  if (menuState && menuState.kind !== "block" && (e.key === "Backspace" || e.key === "Delete")) {
+    e.preventDefault();
+    const { kind, from, to } = menuState;
+    kind === "col" ? deleteCols(from, to) : deleteRows(from, to);
+    closeMenu();
+    sel = null;
+    render();
+  }
+});
+
+/* ─── 拖动排序 ─── */
+function gripDown(kind, idx, e) {
+  e.preventDefault();
+  const el = e.currentTarget, startX = e.clientX, startY = e.clientY;
+  gdrag = { kind, from: idx, target: null, moved: false };
+  const line = tw.querySelector(".dropline");
+  const g = geo(), base = tw.getBoundingClientRect();
+  const spans = kind === "row" ? g.rows.map(s => (s.top + s.bottom) / 2) : g.cols.map(s => (s.left + s.right) / 2);
+
+  const onMove = ev => {
+    if (!gdrag.moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+    if (!gdrag.moved) { gdrag.moved = true; closeMenu(); }
+    const pos = kind === "row" ? ev.clientY - base.top : ev.clientX - base.left;
+    const boundary = spans.filter(mid => mid < pos).length;
+    gdrag.target = boundary;
+    gdrag.blocked = moveBlocked(kind, idx, boundary);
+    const edge = kind === "row" ? (boundary < R() ? g.rows[boundary].top : g.height) : (boundary < C() ? g.cols[boundary].left : g.width);
+    line.classList.toggle("bad", !!gdrag.blocked);
+    Object.assign(line.style, px(kind === "row"
+      ? { display: "block", top: edge - 1.5, left: 0, width: g.width, height: 3 }
+      : { display: "block", left: edge - 1.5, top: 0, height: g.height, width: 3 }));
+  };
+
+  const onUp = () => {
+    removeEventListener("pointermove", onMove);
+    removeEventListener("pointerup", onUp);
+    line.style.display = "none";
+    const d = gdrag; gdrag = null;
+    if (!d.moved) {
+      const s = sel && sel.kind === kind && (kind === "row" ? sel.r0 <= idx && idx <= sel.r1 : sel.c0 <= idx && idx <= sel.c1) ? sel : null;
+      const [from, to] = s
+        ? (kind === "row" ? [s.r0, s.r1] : [s.c0, s.c1])
+        : sel && sel.kind === "cells"
+          ? (kind === "row" ? [sel.r0, sel.r1] : [sel.c0, sel.c1])
+          : [idx, idx];
+      openMenu(kind, from, to, el);
+      return;
+    }
+    if (d.blocked) { toast(d.blocked); placeGrips(); return; }
+    const to = d.target > idx ? d.target - 1 : d.target;
+    if (to === idx) { placeGrips(); return; }
+    moveLine(kind, idx, to);
+    sel = null; hover = null;
+    render();
+    toast(`${kind === "col" ? "列（含颜色与对齐）" : "行（含行色）"}已移动`);
+  };
+  addEventListener("pointermove", onMove);
+  addEventListener("pointerup", onUp);
+}
+
+/* ─── 实时数据面板 ─── */
+function tableAttrs() {
+  const obj = { type: "table" };
+  if (state.headerRow === false) obj.headerRow = false;
+  if (state.headerCol === true) obj.headerCol = true;
+  if (state.align?.some(Boolean)) obj.align = state.align;
+  if (state.colColors?.some(Boolean)) obj.colColors = state.colColors;
+  return obj;
+}
+
+function slateJson() {
+  const attrs = tableAttrs();
+  const head = Object.entries(attrs).map(([k, v]) => `<span class="k">"${k}"</span>: ${esc(JSON.stringify(v))}`).join(", ");
+  const lines = [`{ ${head}, <span class="k">"children"</span>: [`];
+  state.rows.forEach((row, r) => {
+    const colorPart = row.color ? `, <span class="k">"color"</span>: "${row.color}"` : "";
+    lines.push(`  { "type": "table-row"${colorPart}, "children": [`);
+    const cells = row.cells.map((cell, c) => {
+      const [rs, cs] = spanOf(cell);
+      const sp = `${rs > 1 ? `,"rowSpan":${rs}` : ""}${cs > 1 ? `,"colSpan":${cs}` : ""}`;
+      return `{ "type": "table-cell"${sp}, "text": ${JSON.stringify(cell.text)} }`;
+    });
+    lines.push(`    ${cells.join(",\n    ")}`);
+    lines.push(`  ]}${r < R() - 1 ? "," : ""}`);
+  });
+  lines.push(`] }`);
+  return lines.join("\n");
+}
+
+function markdownOut() {
+  const map = coverMap();
+  const sep = { null: "---", left: ":---", center: ":---:", right: "---:" };
+  const text = (r, c) => isOrigin(map, r, c) ? state.rows[r].cells[c].text.replace(/\|/g, "\\|").replace(/\n/g, "<br>") : "";
+  const lines = state.rows.map((row, r) => `| ${row.cells.map((_, c) => text(r, c)).join(" | ")} |`);
+  lines.splice(1, 0, `| ${Array.from({ length: C() }, (_, c) => sep[state.align?.[c] ?? null]).join(" | ")} |`);
+  return `<span class="dim">&lt;!-- GFM 仅保留列对齐；标题列、行色、列色与合并均会降级 --&gt;</span>\n` + esc(lines.join("\n"));
+}
+
+function htmlOut() {
+  const map = coverMap();
+  const body = state.rows.map((row, r) => {
+    const cells = row.cells.map((cell, c) => {
+      if (!isOrigin(map, r, c)) return "";
+      const [rs, cs] = spanOf(cell);
+      const isHR = state.headerRow !== false && r === 0;
+      const isHC = state.headerCol === true && c === 0;
+      const tag = isHR || isHC ? "th" : "td";
+      const scope = isHR ? ` scope="col"` : isHC ? ` scope="row"` : "";
+      const styles = [];
+      const al = state.align?.[c];
+      if (al) styles.push(`text-align:${al}`);
+      const color = colorPriority === "row" ? (row.color ?? state.colColors?.[c] ?? null) : (state.colColors?.[c] ?? row.color ?? null);
+      const tint = color ? exportTintLight(color) : null;
+      if (tint) styles.push(`background:${tint}`);
+      const stAttr = styles.length ? ` style="${styles.join(";")}"` : "";
+      const sp = `${rs > 1 ? ` rowspan="${rs}"` : ""}${cs > 1 ? ` colspan="${cs}"` : ""}`;
+      return `<${tag}${scope}${sp}${stAttr}>${esc(cell.text).replace(/\n/g, "<br>")}</${tag}>`;
+    }).join("");
+    return `  <tr>${cells}</tr>`;
+  }).join("\n");
+  const head = `<span class="dim">&lt;!-- 交叉格当前规则：${colorPriority === "row" ? "行色优先" : "列色优先"}；色值导出为浅色档 --&gt;</span>\n`;
+  return head + esc(`<table><tbody>\n${body}\n</tbody></table>`)
+    .replace(/(text-align:[^;"]+|background:#[0-9a-f]+|scope="(?:col|row)")/g, '<span class="k">$1</span>');
+}
+
+function tauOut() {
+  const attrs = tableAttrs();
+  const lines = [`:::tau ${JSON.stringify(attrs)}`];
+  state.rows.forEach(row => {
+    const rObj = row.color ? { type: "table-row", color: row.color } : { type: "table-row" };
+    lines.push(`  :::tau ${JSON.stringify(rObj)}`);
+    row.cells.forEach(cell => {
+      const [rs, cs] = spanOf(cell);
+      const cObj = { type: "table-cell", ...(rs > 1 ? { rowSpan: rs } : {}), ...(cs > 1 ? { colSpan: cs } : {}) };
+      lines.push(`    :::tau ${JSON.stringify(cObj)} "${cell.text}" :::`);
+    });
+    lines.push(`  :::`);
+  });
+  lines.push(`:::`);
+  return `<span class="dim">// Tau Markdown 原生属性行自动无损往返</span>\n` + esc(lines.join("\n"))
+    .replace(/(headerRow|headerCol|colColors|align|color)/g, '<span class="k">$1</span>');
+}
+
+function dump() {
+  const out = document.getElementById("out");
+  out.innerHTML = view === "slate" ? slateJson() : view === "md" ? markdownOut() : view === "html" ? htmlOut() : tauOut();
+}
+
+/* ─── 移动端交互预览 ─── */
+const mobile = {
+  colColor: "green",
+  rowColor: null,
+  headerRow: true,
+  headerCol: true,
+  align: "right",
+};
+
+function renderMobile() {
+  const main = document.getElementById("m-main-sheet");
+  const colorSheet = document.getElementById("m-color-sheet");
+  const bar = document.getElementById("m-bar");
+  const colLabel = document.getElementById("m-col-label");
+  const alIcon = mobile.align === "center" ? IC.alCenter : mobile.align === "right" ? IC.alRight : IC.alLeft;
+  const alText = mobile.align === "center" ? "居中" : mobile.align === "right" ? "右对齐" : "左对齐";
+  colLabel.textContent = `当前：${mobile.colColor ? PALETTE_LABEL[mobile.colColor] : "无颜色"}`;
+
+  main.innerHTML = `
+    <div class="m-group">
+      <button type="button" class="m-item" data-m="cycle-row-color">
+        ${IC.bucket}<span>行颜色</span>
+        <span class="trail">${mobile.rowColor ? PALETTE_LABEL[mobile.rowColor] : "无颜色"}${IC.chevR}</span>
+      </button>
+      <button type="button" class="m-item" data-m="focus-col-color">
+        ${IC.bucket}<span>列颜色</span>
+        <span class="trail">${mobile.colColor ? PALETTE_LABEL[mobile.colColor] : "无颜色"}${IC.chevR}</span>
+      </button>
+      <button type="button" class="m-item" data-m="toggle-hrow" role="switch" aria-checked="${mobile.headerRow}">
+        ${IC.headerRow}<span>标题行</span>
+        <span class="trail"><span class="sw-track${mobile.headerRow ? " on" : ""}"></span></span>
+      </button>
+      <button type="button" class="m-item" data-m="toggle-hcol" role="switch" aria-checked="${mobile.headerCol}">
+        ${IC.headerCol}<span>标题列</span>
+        <span class="trail"><span class="sw-track${mobile.headerCol ? " on" : ""}"></span></span>
+      </button>
+    </div>
+    <div class="m-group">
+      <button type="button" class="m-item">${IC.up}<span>行上移</span></button>
+      <button type="button" class="m-item">${IC.down}<span>行下移</span></button>
+      <button type="button" class="m-item">${IC.left}<span>列左移</span></button>
+      <button type="button" class="m-item">${IC.right}<span>列右移</span></button>
+    </div>
+    <div class="m-group">
+      <button type="button" class="m-item danger">${IC.trash}<span>删除表格</span></button>
+    </div>`;
+
+  const opts = [{ id: null, label: "无颜色" }, ...PALETTE];
+  colorSheet.innerHTML = `<div class="m-group">${opts.map(o => {
+    const selected = mobile.colColor === o.id;
+    const chip = o.id
+      ? `<span class="m-chip" style="background:color-mix(in srgb, var(--pal-${o.id}) 40%, var(--surface))"></span>`
+      : `<span class="m-chip none">${IC.ban}</span>`;
+    return `<button type="button" class="m-item" data-m-col="${o.id ?? "none"}">
+      ${chip}<span>${o.label}</span>
+      ${selected ? `<span class="trail" style="color:var(--accent-text)">${IC.check}</span>` : ""}
+    </button>`;
+  }).join("")}</div>`;
+
+  bar.innerHTML = `
+    <button type="button">插入行</button>
+    <button type="button">插入列</button>
+    <button type="button">删行</button>
+    <button type="button">删列</button>
+    <span class="sep"></span>
+    <button type="button" class="${mobile.align !== "left" ? "on" : ""}" data-m="cycle-align" title="对齐：${alText}">${alIcon}</button>
+    <button type="button" class="on" aria-label="更多表格操作">${IC.more}</button>`;
+
+  main.querySelector("[data-m='toggle-hrow']").onclick = () => { mobile.headerRow = !mobile.headerRow; renderMobile(); };
+  main.querySelector("[data-m='toggle-hcol']").onclick = () => { mobile.headerCol = !mobile.headerCol; renderMobile(); };
+  main.querySelector("[data-m='cycle-row-color']").onclick = () => {
+    const seq = [null, ...PALETTE.map(p => p.id)];
+    mobile.rowColor = seq[(seq.indexOf(mobile.rowColor) + 1) % seq.length];
+    renderMobile();
+  };
+  main.querySelector("[data-m='focus-col-color']").onclick = () => toast("已展开右侧「列颜色」面板");
+  bar.querySelector("[data-m='cycle-align']").onclick = () => {
+    mobile.align = mobile.align === "left" ? "center" : mobile.align === "center" ? "right" : "left";
+    renderMobile();
+  };
+  colorSheet.querySelectorAll("[data-m-col]").forEach(btn => {
+    btn.onclick = () => {
+      mobile.colColor = btn.dataset.mCol === "none" ? null : btn.dataset.mCol;
+      renderMobile();
+    };
+  });
+}
+
+/* ─── 全局开关与预设 ─── */
+document.querySelectorAll(".switch").forEach(sw => sw.addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  sw.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+  if (sw.id === "sw-theme") document.documentElement.dataset.theme = b.dataset.v;
+  if (sw.id === "sw-mode") document.documentElement.dataset.mode = b.dataset.v;
+  if (sw.id === "sw-view") { view = b.dataset.v; dump(); }
+  if (sw.id === "sw-priority") {
+    colorPriority = b.dataset.v;
+    applyCellAppearance();
+    dump();
+    toast(`交叉格已切换为：${colorPriority === "row" ? "行色优先" : "列色优先"}`);
+  }
+  if (sw.id === "sw-align-ui") {
+    alignUi = b.dataset.v;
+    if (menuState?.kind === "col") openMenu(menuState.kind, menuState.from, menuState.to, tw.querySelector(".grip.col"));
+    toast(`列对齐菜单：${alignUi === "seg" ? "单行分段（推荐）" : "三行单选（现行）"}`);
+  }
+  if (tw) { drawSel(); placeGrips(); }
+}));
+
+document.getElementById("presets").addEventListener("click", e => {
+  const b = e.target.closest("button[data-preset]");
+  if (!b) return;
+  activePreset = b.dataset.preset;
+  document.querySelectorAll("#presets button[data-preset]").forEach(x => x.classList.toggle("on", x === b));
+  snapshot();
+  closeMenu();
+  sel = null;
+  state = clone(PRESETS[activePreset]);
+  render();
+});
+
+document.getElementById("reset").addEventListener("click", () => {
+  snapshot();
+  closeMenu();
+  sel = null;
+  state = clone(PRESETS[activePreset]);
+  render();
+  toast("已恢复当前预设");
+});
+
+render();
+renderMobile();
+</script>
+</body>
+</html>

@@ -14,7 +14,16 @@ import {
   selectCell,
   type CellRect,
 } from "./transforms";
-import { buildCoverMap, cellSpan, expandToRegions, isOriginCell, regionAt } from "./span";
+import {
+  buildCoverMap,
+  cellSpan,
+  expandToRegions,
+  isOriginCell,
+  isTableHeaderCol,
+  isTableHeaderRow,
+  regionAt,
+  resolveTableCellColor,
+} from "./span";
 
 /**
  * 格选区：Slate 选区的两端落在同一张表的不同单元格时，按矩形理解（不按文档顺序）。
@@ -113,13 +122,19 @@ const withoutColor = (row: TableRowElement) => {
   return copy;
 };
 
-/** 选区矩形对应的子表（复制用），保留对应列的对齐；合并跨度截到矩形内 */
+/** 选区矩形对应的子表（复制用），保留对应列的对齐、整列颜色与标题状态；合并跨度截到矩形内 */
 export function extractSubTable(
   editor: Editor,
   selection: CellSelection
-): TableElement & { copiedWholeRows: boolean } {
+): TableElement & { copiedWholeRows: boolean; copiedWholeCols: boolean } {
   const table = getTableAt(editor, selection.tablePath) as TableElement;
-  const { align: sourceAlign, ...properties } = table;
+  const {
+    align: sourceAlign,
+    colColors: sourceColColors,
+    headerRow: sourceHeaderRow,
+    headerCol: sourceHeaderCol,
+    ...properties
+  } = table;
   const map = buildCoverMap(table);
   const cols = (cells: readonly unknown[]) => cells.slice(selection.colStart, selection.colEnd + 1);
   const align = sourceAlign ? (cols(sourceAlign) as TableElement["align"]) : undefined;
@@ -135,11 +150,15 @@ export function extractSubTable(
     if (columns > 1) result.colSpan = columns;
     return result;
   };
-  // 行底色属于整行：只有覆盖全部列时才随片段带走
+  // 行底色属于整行，列底色属于整列：只有覆盖完整维度时才随片段带走
   const wholeRows = selection.colStart === 0 && selection.colEnd === columnCount(table) - 1;
+  const wholeCols = selection.rowStart === 0 && selection.rowEnd === table.children.length - 1;
+  const colColors =
+    wholeCols && sourceColColors ? (cols(sourceColColors) as TableElement["colColors"]) : undefined;
   return structuredClone({
     ...properties,
     copiedWholeRows: wholeRows,
+    copiedWholeCols: wholeCols,
     children: table.children.slice(selection.rowStart, selection.rowEnd + 1).map((row, i) => ({
       ...(wholeRows ? row : withoutColor(row)),
       children: (cols(row.children) as TableCellElement[]).map((cell, j) =>
@@ -147,6 +166,9 @@ export function extractSubTable(
       ),
     })),
     ...(align?.some(value => value !== null) ? { align } : {}),
+    ...(colColors?.some(value => value !== null) ? { colColors } : {}),
+    ...(sourceHeaderRow === false || selection.rowStart > 0 ? { headerRow: false } : {}),
+    ...(sourceHeaderCol === true && selection.colStart === 0 ? { headerCol: true } : {}),
   });
 }
 
@@ -167,22 +189,33 @@ export const toTsv = (table: TableElement) =>
 /** 单元格文本换行转 <br>；其余转义交给共享 escapeHtml */
 const cellText = (text: string) => escapeHtml(text).replace(/\n/g, "<br>");
 
-/** HTML 表格：合并格写 rowspan / colspan，被覆盖格不输出 */
-export const toHtmlTable = (table: TableElement, withHeader: boolean) => {
+/** HTML 表格：合并格写 rowspan / colspan，被覆盖格不输出；标题格输出 th 并带 scope，内联对齐与底色 */
+export const toHtmlTable = (table: TableElement, withHeader: boolean, withHeaderCol = true) => {
   const map = buildCoverMap(table);
+  const hasHeaderRow = withHeader && isTableHeaderRow(table);
+  const hasHeaderCol = withHeaderCol && isTableHeaderCol(table);
   return `<table><tbody>${table.children
     .map((row, r) => {
-      const tag = withHeader && r === 0 ? "th" : "td";
       const cells = row.children
         .map((cell, c) => {
           if (!isOriginCell(map, r, c)) return "";
+          const isHR = hasHeaderRow && r === 0;
+          const isHC = hasHeaderCol && c === 0;
+          const tag = isHR || isHC ? "th" : "td";
+          const scope = isHR ? ' scope="col"' : isHC ? ' scope="row"' : "";
           const [rowSpan, colSpan] = cellSpan(cell);
-          return `<${tag}${spanAttrs(rowSpan, colSpan)}>${cellText(Node.string(cell))}</${tag}>`;
+          const styles: string[] = [];
+          const align = table.align?.[c];
+          if (align === "center" || align === "right") styles.push(`text-align:${align}`);
+          else if (tag === "th") styles.push("text-align:left");
+          // 粘到外部（飞书 / Word 等）不认识编辑器的 CSS 变量，写浅色档具体色值（行色优先于列色）
+          const tint = exportRowTint(resolveTableCellColor(table, r, c));
+          if (tint) styles.push(`background:${tint}`);
+          const style = styles.length ? ` style="${styles.join(";")}"` : "";
+          return `<${tag}${scope}${spanAttrs(rowSpan, colSpan)}${style}>${cellText(Node.string(cell))}</${tag}>`;
         })
         .join("");
-      // 粘到外部（飞书 / Word 等）不认识编辑器的 CSS 变量，写浅色档具体色值
-      const tint = exportRowTint(row.color);
-      return `<tr${tint ? ` style="background:${tint}"` : ""}>${cells}</tr>`;
+      return `<tr>${cells}</tr>`;
     })
     .join("")}</tbody></table>`;
 };
@@ -301,7 +334,10 @@ export const withTableCellSelection: Plugin = editor => {
     if (!cellSelection) return;
     const table = extractSubTable(editor, cellSelection);
     data.setData("text/plain", toTsv(table));
-    data.setData("text/html", toHtmlTable(table, cellSelection.rowStart === 0));
+    data.setData(
+      "text/html",
+      toHtmlTable(table, cellSelection.rowStart === 0, cellSelection.colStart === 0)
+    );
   };
 
   return editor;

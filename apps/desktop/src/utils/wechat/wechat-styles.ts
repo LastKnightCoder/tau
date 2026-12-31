@@ -346,7 +346,8 @@ const wechatBaseStyles = `
   font-size: 14px;
 }
 
-.table-row:first-child .table-cell {
+.table-header-cell,
+.table th {
   background: #f5f7f9;
   font-weight: bold;
 }

@@ -4,13 +4,19 @@ import {
   getTableAt,
   insertColumns,
   insertRows,
+  isTableHeaderCol,
+  isTableHeaderRow,
   moveColumn,
   moveRow,
   removeTable,
   selectCell,
   setColumnAlign,
+  setColumnColor,
   setRowColor,
+  setTableHeaderCol,
+  setTableHeaderRow,
   type TableAlign,
+  type TableColor,
   type TableRowColor,
 } from "@tau/editor/extensions/table";
 import type { Editor } from "slate";
@@ -47,6 +53,48 @@ export function applyRowColor(
   color: TableRowColor | null
 ): boolean {
   return setRowColor(editor, context.tablePath, context.row, context.row, color);
+}
+
+/** 当前列的底色；无色为 null */
+export function getColumnColor(editor: Editor, context: TableEditingContext): TableColor | null {
+  return getTableAt(editor, context.tablePath)?.colColors?.[context.col] ?? null;
+}
+
+/** 设置当前列的底色；null 清除 */
+export function applyColumnColor(
+  editor: Editor,
+  context: TableEditingContext,
+  color: TableColor | null
+): boolean {
+  return setColumnColor(editor, context.tablePath, context.col, context.col, color);
+}
+
+/** 当前表格是否启用首行标题行 */
+export function getHeaderRow(editor: Editor, context: TableEditingContext): boolean {
+  const table = getTableAt(editor, context.tablePath);
+  return table ? isTableHeaderRow(table) : true;
+}
+
+/** 当前表格是否启用首列标题列 */
+export function getHeaderCol(editor: Editor, context: TableEditingContext): boolean {
+  const table = getTableAt(editor, context.tablePath);
+  return table ? isTableHeaderCol(table) : false;
+}
+
+export function applyHeaderRow(
+  editor: Editor,
+  context: TableEditingContext,
+  enabled: boolean
+): boolean {
+  return setTableHeaderRow(editor, context.tablePath, enabled);
+}
+
+export function applyHeaderCol(
+  editor: Editor,
+  context: TableEditingContext,
+  enabled: boolean
+): boolean {
+  return setTableHeaderCol(editor, context.tablePath, enabled);
 }
 
 /** 对齐循环：左（未指定）→ 居中 → 居右 → 左；setColumnAlign 把 left 存为 null，二者视为同一档 */

@@ -1,7 +1,7 @@
 import { useEditorI18n } from "../../../i18n";
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronRight } from "lucide-react";
+import { Check, ChevronRight } from "lucide-react";
 import { cn, usePortalContainer } from "@tau/ui";
 import OverlayBackDismiss from "../OverlayBackDismiss";
 
@@ -152,6 +152,8 @@ const EditorContextMenu = memo(
                             "text-[var(--ed-danger)] enabled:hover:bg-[var(--ed-danger-soft)]",
                           item.disabled && "cursor-not-allowed opacity-50"
                         )}
+                        role={item.checked !== undefined ? "menuitemcheckbox" : undefined}
+                        aria-checked={item.checked}
                         aria-haspopup={hasChildren ? "menu" : undefined}
                         aria-expanded={hasChildren ? isOpen : undefined}
                         onClick={() => handleItemSelect(item, hasChildren)}
@@ -163,6 +165,9 @@ const EditorContextMenu = memo(
                           </span>
                         )}
                         <span className="flex-1">{item.label}</span>
+                        {item.checked && !hasChildren && (
+                          <Check size={14} className="shrink-0 text-[var(--ed-accent)]" />
+                        )}
                         {hasChildren && (
                           <span className={menuItemArrowClass}>
                             <ChevronRight size="1em" />

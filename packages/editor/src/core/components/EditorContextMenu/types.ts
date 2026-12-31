@@ -7,6 +7,7 @@ export interface ContextMenuItem {
   icon?: ReactNode;
   danger?: boolean;
   disabled?: boolean;
+  checked?: boolean;
   children?: ContextMenuItem[];
   onSelect?: () => void;
   /** 该条目上方画一条组分隔线（由菜单聚合器在组边界标记） */

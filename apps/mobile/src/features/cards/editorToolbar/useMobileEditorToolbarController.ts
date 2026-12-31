@@ -1,7 +1,7 @@
 import type { IBlockPanelListItem } from "@tau/editor/api";
 import { useCallback, useMemo, type RefObject } from "react";
 import type { EditorRef } from "@tau/editor";
-import type { TableAlign, TableRowColor } from "@tau/editor/extensions/table";
+import type { TableAlign, TableColor, TableRowColor } from "@tau/editor/extensions/table";
 import {
   Editor as SlateEditor,
   Element as SlateElement,
@@ -112,13 +112,23 @@ export type MobileEditorToolbarController = {
   isTableMenuOpen: boolean;
   openTableMenu: () => void;
   closeTableMenu: () => void;
-  /** 行颜色面板：从「⋯」菜单进入，沿用菜单保存的选区，关闭时与菜单同样恢复焦点（onClose 用 closeTableMenu） */
+  /** 行 / 列颜色面板：从「⋯」菜单进入，沿用菜单保存的选区，关闭时与菜单同样恢复焦点（onClose 用 closeTableMenu） */
   isRowColorSheetOpen: boolean;
+  isColColorSheetOpen: boolean;
   /** 光标所在行的底色，无色或不在表格内为 null */
   getTableRowColor: () => TableRowColor | null;
   setTableRowColor: (color: TableRowColor | null) => void;
-  /** 「⋯」菜单退场后改开行颜色面板 */
+  /** 光标所在列的底色，无色或不在表格内为 null */
+  getTableColumnColor: () => TableColor | null;
+  setTableColumnColor: (color: TableColor | null) => void;
+  /** 标题行 / 标题列开关 */
+  getTableHeaderRow: () => boolean;
+  getTableHeaderCol: () => boolean;
+  toggleTableHeaderRow: () => void;
+  toggleTableHeaderCol: () => void;
+  /** 「⋯」菜单退场后改开行 / 列颜色面板 */
   requestRowColorSheet: () => void;
+  requestColColorSheet: () => void;
   activePanel: EditorPanelKind | null;
   /** 打开面板时保存的选区，面板内操作作用于它 */
   panelSelection: BaseSelection | null;
@@ -334,9 +344,17 @@ export function useMobileEditorToolbarController(
     openTableMenu,
     closeTableMenu,
     isRowColorSheetOpen,
+    isColColorSheetOpen,
     getTableRowColor,
     setTableRowColor,
+    getTableColumnColor,
+    setTableColumnColor,
+    getTableHeaderRow,
+    getTableHeaderCol,
+    toggleTableHeaderRow,
+    toggleTableHeaderCol,
     requestRowColorSheet,
+    requestColColorSheet,
   } = useTableMenuController({
     editorRef,
     openSheetNextTick,
@@ -373,8 +391,8 @@ export function useMobileEditorToolbarController(
       selectionVersion,
       isEditorFocused,
       activePanel,
-      // 行颜色面板是表格菜单的延续：期间配件栏保持表格上下文
-      isTableMenuOpen: isTableMenuOpen || isRowColorSheetOpen,
+      // 行 / 列颜色面板是表格菜单的延续：期间配件栏保持表格上下文
+      isTableMenuOpen: isTableMenuOpen || isRowColorSheetOpen || isColColorSheetOpen,
       getEditableElement,
       closePanel,
       markSelectionDirty,
@@ -407,9 +425,17 @@ export function useMobileEditorToolbarController(
       openTableMenu,
       closeTableMenu,
       isRowColorSheetOpen,
+      isColColorSheetOpen,
       getTableRowColor,
       setTableRowColor,
+      getTableColumnColor,
+      setTableColumnColor,
+      getTableHeaderRow,
+      getTableHeaderCol,
+      toggleTableHeaderRow,
+      toggleTableHeaderCol,
       requestRowColorSheet,
+      requestColColorSheet,
       canIndent: true,
       canOutdent: true,
       openPanel,
@@ -480,9 +506,17 @@ export function useMobileEditorToolbarController(
       openTableMenu,
       closeTableMenu,
       isRowColorSheetOpen,
+      isColColorSheetOpen,
       getTableRowColor,
       setTableRowColor,
+      getTableColumnColor,
+      setTableColumnColor,
+      getTableHeaderRow,
+      getTableHeaderCol,
+      toggleTableHeaderRow,
+      toggleTableHeaderCol,
       requestRowColorSheet,
+      requestColColorSheet,
       openPanel,
       togglePanel,
       closePanel,

@@ -1,9 +1,15 @@
 import React, { useContext } from "react";
 import type { RenderElementProps } from "slate-react";
+import { inlineRowTint } from "@tau/editor/extensions/text-formatting/palette";
 
 import type { TableCellElement } from "../../types";
 import { cellSpan, regionOfOrigin } from "../../span";
-import { TableAlignContext, TableCoverContext, TableRowContext } from "../context";
+import {
+  TableAlignContext,
+  TableCoverContext,
+  TableRowContext,
+  TableTintPreviewContext,
+} from "../context";
 
 interface ITableCellProps {
   attributes: RenderElementProps["attributes"];
@@ -18,6 +24,7 @@ const TableCell: React.FC<React.PropsWithChildren<ITableCellProps>> = ({
   const align = useContext(TableAlignContext);
   const row = useContext(TableRowContext);
   const cover = useContext(TableCoverContext);
+  const preview = useContext(TableTintPreviewContext);
   const col = row?.children.indexOf(element) ?? -1;
   const rowIndex = row ? cover?.rowIndex.get(row) : undefined;
   const textAlign = align?.[col] ?? undefined;
@@ -37,14 +44,36 @@ const TableCell: React.FC<React.PropsWithChildren<ITableCellProps>> = ({
       region.rowEnd - region.rowStart + 1,
       region.colEnd - region.colStart + 1,
     ];
+    const isHeader =
+      (cover.headerRow && region.rowStart === 0) || (cover.headerCol && region.colStart === 0);
+    const rowColor =
+      preview?.axis === "row" && rowIndex >= preview.from && rowIndex <= preview.to
+        ? preview.color
+        : (row?.color ?? null);
+    const colColor =
+      preview?.axis === "col" && region.colStart >= preview.from && region.colStart <= preview.to
+        ? preview.color
+        : (cover.colColors?.[region.colStart] ?? null);
+    // 交叉格规则：行色优先于列色
+    const effectiveColor = rowColor ?? colColor;
+    const tint = inlineRowTint(effectiveColor);
+    const style =
+      textAlign || tint
+        ? ({
+            ...(textAlign ? { textAlign } : {}),
+            ...(tint ? { "--ed-table-cell-tint": tint } : {}),
+          } as React.CSSProperties)
+        : undefined;
     return (
       <td
         {...attributes}
         rowSpan={rowSpan > 1 ? rowSpan : undefined}
         colSpan={colSpan > 1 ? colSpan : undefined}
+        data-header={isHeader || undefined}
+        data-color={tint ? (effectiveColor ?? undefined) : undefined}
         data-edge-right={region.colEnd === cover.cols - 1 || undefined}
         data-edge-bottom={region.rowEnd === cover.rows - 1 || undefined}
-        style={textAlign ? { textAlign } : undefined}
+        style={style}
       >
         {children}
       </td>

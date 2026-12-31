@@ -15,8 +15,16 @@ export interface HtmlSerializer {
     childrenHtml: string,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- 同 element：父节点同为异构分发
     parentElement?: any,
-    options?: HtmlSerializerOptions
+    options?: HtmlSerializerOptions,
+    context?: HtmlSerializationContext
   ) => string | Promise<string>;
+}
+
+export interface TableCellExportMeta {
+  isHeaderRow: boolean;
+  isHeaderCol: boolean;
+  align: "left" | "center" | "right" | null;
+  tint?: string;
 }
 
 export interface HtmlSerializerOptions {
@@ -29,6 +37,7 @@ export interface HtmlSerializerOptions {
 
 export interface HtmlSerializationContext {
   excludedElements?: ReadonlySet<CustomElement>;
+  tableCells?: ReadonlyMap<CustomElement, TableCellExportMeta>;
 }
 
 export class HtmlSerializerRegistry {
@@ -164,7 +173,7 @@ export class HtmlSerializerRegistry {
 
     const serializer = this.getSerializer(type);
     if (serializer) {
-      const result = serializer.toHtml(element, childrenHtml, parentElement, options);
+      const result = serializer.toHtml(element, childrenHtml, parentElement, options, context);
       // Handle both sync and async serializers
       return await Promise.resolve(result);
     }

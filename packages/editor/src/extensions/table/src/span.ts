@@ -1,4 +1,4 @@
-import type { TableCellElement, TableElement } from "./types";
+import type { TableCellElement, TableColor, TableElement } from "./types";
 
 /**
  * 合并单元格的覆盖图：表格是满格矩形，合并区域由左上格（原点格）的 rowSpan / colSpan 定义，
@@ -144,3 +144,16 @@ export const sameRect = (left: CellRect, right: CellRect) =>
   left.rowEnd === right.rowEnd &&
   left.colStart === right.colStart &&
   left.colEnd === right.colEnd;
+
+/** 首行是否为标题行（缺省为 true） */
+export const isTableHeaderRow = (table: TableElement): boolean => table.headerRow !== false;
+
+/** 首列是否为标题列（缺省为 false） */
+export const isTableHeaderCol = (table: TableElement): boolean => table.headerCol === true;
+
+/** 单元格最终底色：行色优先于列色 */
+export const resolveTableCellColor = (
+  table: TableElement,
+  row: number,
+  col: number
+): TableColor | null => table.children[row]?.color ?? table.colColors?.[col] ?? null;

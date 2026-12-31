@@ -790,7 +790,9 @@ const Index = memo(
               />
               <ConfirmHost />
               <PromptHost />
-              {!readonly && <HoveringToolbar configs={finalHoveringBarConfigs} />}
+              {!readonly && finalHoveringBarConfigs.length > 0 && (
+                <HoveringToolbar configs={finalHoveringBarConfigs} />
+              )}
               {!readonly && <BlockPanel assembly={kit.assembly} />}
             </FocusModeContext.Provider>
           </Slate>
