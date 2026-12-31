@@ -448,6 +448,8 @@ const errorCodes = new Set([
   "REPLICA_SESSION_INPUT_CHANGED",
   "REPLICA_REFERENCE_MISSING",
   "RESOURCE_INVALID",
+  "RESOURCE_ORIGINAL_UNAVAILABLE",
+  "RESOURCE_PENDING",
   "REPLICA_RESOURCES_INVALID",
   "REPLICA_PAIRING_CONFLICT",
   "REPLICA_PAIRING_DAMAGED",
@@ -1228,17 +1230,37 @@ export function isReplicaRecovery(event: ReplicaDiagnosticEvent) {
   return event.step === "schema-recovery" || event.reason === "history-proof";
 }
 
+export function latestBootstrapFailure(events: readonly ReplicaDiagnosticEvent[]) {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event.step?.startsWith("bootstrap-")) return event.errorCode ? event : undefined;
+    if (
+      event.reason === "storage-import" ||
+      event.action === "resume" ||
+      event.action === "register"
+    )
+      return;
+  }
+}
+
 // 持续重试的相同错误只落一次日志，轮转和移动端合并原生事件时都要保留现场。
 export function recentReplicaDiagnostics(events: ReplicaDiagnosticEvent[], limit: number) {
   if (events.length <= limit) return events;
   if (limit <= 0) return [];
   const failure = latestReplicaFailure(events);
   const rollback = replicaFailureRollback(events, failure);
+  const bootstrap = latestBootstrapFailure(events);
   const recovery = events.filter(isReplicaRecovery).slice(-8);
   let excess = events.length - limit;
   return events
     .filter(event => {
-      if (!excess || event === failure || event === rollback || recovery.includes(event))
+      if (
+        !excess ||
+        event === failure ||
+        event === rollback ||
+        event === bootstrap ||
+        recovery.includes(event)
+      )
         return true;
       excess--;
       return false;

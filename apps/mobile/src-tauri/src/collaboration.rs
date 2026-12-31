@@ -996,6 +996,7 @@ fn cache_baseline(tx: &rusqlite::Transaction, input: &SessionCacheWrite) -> Resu
     };
     let previous: Value = serde_json::from_str(&previous)
         .map_err(|_| "COLLAB_CACHE_CORRUPT: 本机元数据损坏".to_string())?;
+    cache_adoption::assert_local_binding(&previous, &input.metadata)?;
     if previous["baselineId"] != input.metadata["baselineId"]
         || previous["epoch"] != input.metadata["epoch"]
     {
@@ -1779,6 +1780,7 @@ mod cache_tests {
         write_cache_snapshot(&mut db, payload(&[1], None)).unwrap();
         let draft = |sequence, value: &str| InputDraft {
             document_id: "doc".into(),
+            local_source: None,
             baseline_id: "base".into(),
             epoch: 0,
             view_id: "view".into(),
@@ -2201,6 +2203,7 @@ fn release_sessions(
 #[serde(rename_all = "camelCase")]
 pub struct InputDraft {
     document_id: String,
+    local_source: Option<Value>,
     baseline_id: String,
     epoch: i64,
     view_id: String,
@@ -2251,6 +2254,14 @@ fn save_input_draft(conn: &rusqlite::Connection, payload: InputDraft) -> Result<
     let metadata: Value = serde_json::from_str(&metadata).map_err(|e| e.to_string())?;
     if metadata["baselineId"] != payload.baseline_id || metadata["epoch"] != payload.epoch {
         return Err("输入草稿基线已变更".into());
+    }
+    if let Some(source) = &payload.local_source {
+        cache_adoption::assert_local_binding(
+            &metadata,
+            &json!({"mode":"local","id":payload.document_id,"source":source}),
+        )?;
+    } else if metadata["mode"] == "local" {
+        return Err("CONTENT_SOURCE_CONFLICT: 本机输入草稿缺少来源".into());
     }
     let workspace = metadata["source"]["librarySourceId"]
         .as_str()

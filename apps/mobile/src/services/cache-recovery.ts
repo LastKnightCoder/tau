@@ -22,6 +22,7 @@ import * as tauri from "./tauri";
 import { matchingInputDrafts, nodeRetentions } from "../features/collaboration/core/retention";
 import { parseInvokeError } from "./errors";
 import { hasCacheDraftViews } from "./cache-draft-views";
+import { assertLocalCacheScope } from "./local-cache-scope";
 
 const PAGE_BYTES = 16 * 16 * 1024;
 export class NativeCacheRecovery implements CacheRecoveryPort, CacheRecoveryDiscoveryPort {
@@ -232,6 +233,8 @@ export async function recoverNativeCache(options: {
     try {
       Y.applyUpdate(current, observed);
       if (cached) {
+        if (metadata.mode === "local")
+          assertLocalCacheScope(cached.metadata, metadata, "恢复期间缓存来源已变化，保留原输入");
         if (
           cacheRecoverySourceKey(cached.metadata) !== cacheRecoverySourceKey(metadata) ||
           cached.metadata.id !== metadata.id ||

@@ -3346,6 +3346,7 @@ export function calendarDeleteRecurringEvent(payload: {
 
 export function collabInputDraft(payload: {
   documentId: string;
+  localSource?: CachedContentSession["source"];
   baselineId: string;
   epoch: number;
   viewId: string;

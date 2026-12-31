@@ -1093,6 +1093,108 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    // 旧会话的附件已归档为缺件时，首次启用曾因提交阶段要求真实附件清单而反复失败。
+    #[test]
+    fn legacy_session_accepts_verified_missing_assets_but_never_missing_original_lines() {
+        use crate::{library_resources, replica_resource_files as files};
+
+        let (root, db) = registration_fixture();
+        db.execute_batch(
+            "INSERT INTO library_identity VALUES(1,'source','base',NULL,1);
+            INSERT INTO chat_session(id,scope,session_file,create_time,update_time)
+            VALUES('chat','main-chat','original.jsonl',1,2)",
+        )
+        .unwrap();
+        let scope = library_resources::ResourceScope {
+            expected_database_name: "data.db".into(),
+            expected_generation: "original-generation".into(),
+            expected_source_id: Some("source".into()),
+        };
+        let image = "~/.editor/resources/missing.png";
+        let missing = library_resources::remember_unavailable(&db, &scope, image).unwrap();
+        let header = json!({"type":"session","version":3,"id":"chat","timestamp":"2026-12-03T00:00:00Z","cwd":""}).to_string();
+        let line =
+            json!({"type":"custom","customType":"desktop-display","id":"msg","parentId":null,
+            "timestamp":"2026-12-03T00:00:01Z","data":{"content":[{"type":"image","image":image}]}})
+            .to_string();
+        let original = format!("{header}\n{line}\n");
+        fs::create_dir_all(root.join("sessions/data")).unwrap();
+        let path = root.join("sessions/data/original.jsonl");
+        fs::write(&path, &original).unwrap();
+        let call = |action: Value| {
+            super::super::pdf_session_preparation::prepare(&db, &root, &serde_json::from_value(json!({
+                "scope":{"database":"data.db","generation":"original-generation"},"source":"source","request":action
+            })).unwrap())
+        };
+        let revision = call(json!({"action":"begin","id":"chat"})).unwrap()["revision"].clone();
+        let item = |record: Value| {
+            let material = record.to_string();
+            json!({"id":crate::chunked_sync::hash(material.as_bytes()),"material":material})
+        };
+        let first = item(
+            json!({"session":"chat","kind":"header","nativeId":"chat","parent":null,
+            "links":{},"line":header,"assets":{},"unverifiedAssets":[]}),
+        );
+        let entry = |raw: Value, asset: &str| {
+            item(json!({"session":"chat","kind":"entry",
+            "nativeId":"msg","parent":null,"links":{},"line":raw,
+            "assets":{"data.content.0.image":asset},"unverifiedAssets":["data.content.0.image"]}))
+        };
+        let commit = |second: &Value| {
+            call(json!({"action":"commit","id":"chat",
+            "revision":revision,"records":[first,second]}))
+        };
+        let insert = |manifest: Value| {
+            let id = manifest["rootHash"].as_str().unwrap();
+            db.execute(
+                "INSERT INTO resource_blobs(id,manifest) VALUES(?1,?2)",
+                rusqlite::params![id, manifest.to_string()],
+            )
+            .unwrap();
+            format!("tau-resource:{id}")
+        };
+        let foreign = insert(files::unavailable_material("another-source", image));
+        let mut invalid = files::unavailable_material("source", "other.png");
+        invalid["referenceHash"] = json!(crate::chunked_sync::hash(image.as_bytes()));
+        let damaged = insert(invalid);
+        let absent = format!("tau-resource:{}", crate::chunked_sync::hash(b"absent"));
+        for second in [
+            entry(json!(line), &foreign),
+            entry(json!(line), &damaged),
+            entry(json!(line), &absent),
+            entry(json!({"blob":missing}), &missing),
+        ] {
+            assert!(commit(&second).is_err(), "非法会话材料被接受 {second}");
+            let written: i64 = db
+                .query_row("SELECT count(*) FROM chat_session_records", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(written, 0);
+        }
+        let message = entry(json!(line), &missing);
+        assert_eq!(commit(&message).unwrap()["prepared"], 2);
+        assert_eq!(commit(&message).unwrap()["prepared"], 0);
+        let saved: String = db
+            .query_row(
+                "SELECT material FROM chat_session_records WHERE id=?1",
+                [message["id"].as_str().unwrap()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(saved, message["material"].as_str().unwrap());
+        assert!(library_resources::has_material(&db, &missing).unwrap());
+        let local_files: i64 = db
+            .query_row("SELECT count(*) FROM resource_local_files", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(local_files, 0);
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn legacy_pdf_session_commit_failure_preserves_raw_rows_and_pending_material() {
         let (root, db) = registration_fixture();

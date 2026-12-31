@@ -377,6 +377,32 @@ run(
   },
   30_000
 );
+run("同键同基线的其他库或代次不能用更高序号覆盖本机草稿", async () => {
+  const f = await fixture("当前输入", false, true, true, false);
+  for (const field of ["databaseName", "generation"]) {
+    await expect(
+      f.port.request({
+        action: "input",
+        payload: {
+          documentId: f.metadata.id,
+          localSource: { ...f.metadata.source, [field]: "other" },
+          baselineId: "baseline",
+          epoch: 0,
+          viewId: "view",
+          nodeId: "source",
+          field: "code",
+          value: "迟到输入",
+          revision: "revision-2",
+          sequence: 2,
+          baseValue: "原文离线",
+        },
+      })
+    ).rejects.toThrow("CONTENT_SOURCE_CONFLICT");
+    expect(f.read("SELECT value,sequence,applied FROM input_drafts")).toEqual([
+      { value: "当前输入", sequence: 1, applied: 0 },
+    ]);
+  }
+});
 run(
   "缓存让位前的后到草稿不能被旧修订释放，重读后才完整保全",
   async () => {
@@ -389,6 +415,7 @@ run(
       action: "input",
       payload: {
         documentId: f.metadata.id,
+        localSource: f.metadata.source,
         baselineId: "baseline",
         epoch: 0,
         viewId: "view",
@@ -438,6 +465,7 @@ for (const stage of ["promote", "adopt"] as const)
           action: "input",
           payload: {
             documentId: f.metadata.id,
+            localSource: f.metadata.source,
             baselineId: "baseline",
             epoch: 0,
             viewId: "view",
@@ -514,6 +542,7 @@ run(
       action: "input",
       payload: {
         documentId: f.metadata.id,
+        localSource: f.metadata.source,
         baselineId: "baseline",
         epoch: 0,
         viewId: "view",
@@ -803,6 +832,7 @@ run(
       action: "input",
       payload: {
         documentId: f.metadata.id,
+        localSource: f.metadata.source,
         baselineId: "baseline",
         epoch: 0,
         viewId: "later-view",

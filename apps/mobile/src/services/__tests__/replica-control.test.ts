@@ -1,4 +1,5 @@
 import { it, expect, vi } from "vitest";
+import { encodeUtf8 } from "@tau/database-replication/bytes";
 import { resolveReplicationCatalog } from "@tau/database-replication/catalog";
 import { ReplicaRegistrations } from "@tau/database-replication/registration";
 import { bytesHash } from "@tau/database-replication/transport";
@@ -54,6 +55,77 @@ it("批注正文异常能定位到笔记和子节点，日志不包含正文", a
       })
     );
     expect(JSON.stringify(log.mock.calls)).not.toContain("private-sample");
+  } finally {
+    log.mockRestore();
+    setActiveDatabase("");
+  }
+});
+
+it("首次启用时旧会话提交失败，诊断保留步骤和错误码并隐去会话标识与原文", async () => {
+  setActiveDatabase("library");
+  const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const id = "private-chat";
+    const timestamp = "2026-12-03T00:00:00Z";
+    const bytes = encodeUtf8(
+      [
+        { type: "session", version: 3, id, timestamp, cwd: "" },
+        {
+          type: "message",
+          id: "private-entry",
+          parentId: null,
+          timestamp,
+          message: { role: "user", content: "private-message" },
+        },
+      ]
+        .map(line => JSON.stringify(line))
+        .join("\n")
+    );
+    const failure = "RESOURCE_ORIGINAL_UNAVAILABLE: 敏感例文";
+    await expect(
+      setMobileReplicaControl({
+        context: { database: "library", generation: "generation", version: 0 },
+        check: () => undefined,
+        registrations: new ReplicaRegistrations({
+          read: async () => undefined,
+          compare: async () => false,
+        }),
+        request: { enabled: true, activationId: "activation", providerId: "local" },
+        policies: () => ({ chat_session: {}, chat_session_records: {} }),
+        transport: async <T>(command: string, { payload }: { payload: unknown }) => {
+          if (command === "replica_registration_observe")
+            return { generation: "generation", sourceId: "source", catalog: [] } as T;
+          if (command !== "replica_pdf_sessions") throw new Error(command);
+          const { request } = payload as { request: { action: string } };
+          switch (request.action) {
+            case "page":
+              return { ids: [id] } as T;
+            case "begin":
+              return { revision: "revision", size: bytes.length } as T;
+            case "records":
+              return { records: [] } as T;
+            case "read":
+              return { data: bytes.toString("base64"), nextOffset: bytes.length, eof: true } as T;
+            case "commit":
+              return Promise.reject(failure);
+            default:
+              throw new Error(request.action);
+          }
+        },
+      })
+    ).rejects.toBe(failure);
+    expect(log.mock.calls).toContainEqual([
+      "[sync-activation] failed",
+      expect.objectContaining({
+        stage: "preparing-sessions",
+        table: "chat_session_records",
+        step: "commit",
+        code: "RESOURCE_ORIGINAL_UNAVAILABLE",
+      }),
+    ]);
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(
+      /private-chat|private-entry|private-message|敏感例文/
+    );
   } finally {
     log.mockRestore();
     setActiveDatabase("");

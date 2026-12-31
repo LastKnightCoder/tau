@@ -25,6 +25,7 @@ import { sessionCache, sessionStamp } from "./replica-session-cache";
 interface Access {
   reuse?(id: string, target: SessionTarget): boolean;
   onMissingSession?(): void;
+  onStep?(step: "page" | "begin" | "records" | "read" | "prepare" | "commit"): void;
   diagnostics?: ReplicaDiagnostics;
   resolve?(reference: string): Promise<string | undefined>;
   request<T>(request: object): Promise<T>;
@@ -455,6 +456,7 @@ export async function prepareMobilePdfSessions(
   let prepared = 0;
   const seen = new Set<string>();
   while (true) {
+    access.onStep?.("page");
     const page: SessionPage = await access.request({
       action: "page",
       after,
@@ -480,6 +482,7 @@ export async function prepareMobilePdfSessions(
         after = id;
         continue;
       }
+      access.onStep?.("begin");
       const current = await access.request<{ revision: string; size: number } | null>({
         action: "begin",
         id,
@@ -490,7 +493,9 @@ export async function prepareMobilePdfSessions(
       }
       const { revision, size } = current;
       const request = <T>(data: object) => access.request<T>({ id, revision, ...data });
+      access.onStep?.("records");
       const before = await sessionRecords(access, id, revision);
+      access.onStep?.("read");
       const bytes = await sessionBytes(access, id, revision, size);
       const ranges = new Map<string, { offset: number; length: number }>();
       let start = 0;
@@ -517,6 +522,7 @@ export async function prepareMobilePdfSessions(
         resourceReferenceId(reference);
         return reference;
       };
+      access.onStep?.("prepare");
       const log = await prepareSessionRecords(id, bytes, before, {
         check: access.check,
         bytes: raw => {
@@ -543,6 +549,7 @@ export async function prepareMobilePdfSessions(
           end++;
         }
         if (end === index) throw new Error("会话记录超过提交预算，原文件保留");
+        access.onStep?.("commit");
         const result = await request<{ prepared: number }>({
           action: "commit",
           records: records.slice(index, end),

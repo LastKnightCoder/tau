@@ -297,6 +297,7 @@ export default function useLocalContentDocument(options: {
             await tauri.collabInputDraft({
               ...draft,
               documentId: cacheId,
+              localSource: metadata.source,
               baselineId: metadata.baselineId,
               epoch: metadata.epoch,
             });

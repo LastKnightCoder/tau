@@ -272,6 +272,35 @@ pub(super) fn source_key(metadata: &Value) -> Result<String, String> {
     Ok(value.to_string())
 }
 
+// 同一基线可存在于多个副本，追加增量和确认草稿都要在写事务内复核活动缓存。
+pub(super) fn assert_local_binding(previous: &Value, next: &Value) -> Result<(), String> {
+    if previous["mode"] != "local" && next["mode"] != "local" {
+        return Ok(());
+    }
+    let old = &previous["source"];
+    let new = &next["source"];
+    let mismatch = ["mode", "id"]
+        .into_iter()
+        .find(|&key| previous[key] != next[key])
+        .or_else(|| {
+            [
+                "databaseName",
+                "generation",
+                "librarySourceId",
+                "contentDocumentId",
+                "contentId",
+                "contentCreatedAt",
+            ]
+            .into_iter()
+            .find(|&key| !(key == "generation" && old[key].is_null()) && old[key] != new[key])
+        });
+    if let Some(field) = mismatch {
+        crate::logger::warn(format!("[local-content] 本机缓存来源冲突 field={field}"));
+        return Err("CONTENT_SOURCE_CONFLICT: 活动缓存属于另一份资料".into());
+    }
+    Ok(())
+}
+
 pub(super) fn assert_binding(conn: &Connection, metadata: &Value) -> Result<(), String> {
     let previous: Option<String> = conn
         .query_row(
@@ -283,6 +312,7 @@ pub(super) fn assert_binding(conn: &Connection, metadata: &Value) -> Result<(), 
         .map_err(sql)?;
     if let Some(previous) = previous {
         let old: Value = serde_json::from_str(&previous).map_err(corrupt)?;
+        assert_local_binding(&old, metadata)?;
         if source_key(&old)? != source_key(metadata)? {
             return Err("CONTENT_SOURCE_CONFLICT: 活动缓存属于另一份资料".into());
         }
@@ -703,6 +733,39 @@ mod tests {
             "pending"
         );
     }
+    #[test]
+    fn late_append_without_revision_cannot_overwrite_rebound_cache_or_confirm_its_draft() {
+        use super::super::{read_cache, write_cache_snapshot, write_cache_update};
+        for field in ["databaseName", "generation"] {
+            let mut db = cache();
+            let snapshot = write(&db, &[1]);
+            let id = snapshot.document_id.clone();
+            write_cache_snapshot(&mut db, snapshot).unwrap();
+            let mut current = write(&db, &[2]);
+            current.expected_revision = None;
+            write_cache_update(&mut db, current).unwrap();
+            db.execute("INSERT INTO input_drafts VALUES('library',?1,'baseline',0,'view','node','code','draft','rev',1,0,1)", [&id]).unwrap();
+            let mut late = write(&db, &[3]);
+            late.expected_revision = None;
+            late.confirmed_drafts =
+                serde_json::from_value(read_cache(&mut db, &id).unwrap()["inputDrafts"].clone())
+                    .unwrap();
+            assert_eq!(late.confirmed_drafts[0].value, "draft");
+
+            // 打开后同键缓存归属变化，旧视图仍携带匹配的基线和草稿回执。
+            db.execute(
+                "UPDATE sessions SET metadata=json_set(metadata,?1,'other') WHERE id=?2",
+                params![format!("$.source.{field}"), id],
+            )
+            .unwrap();
+            let before = read_cache(&mut db, &id).unwrap();
+            assert!(write_cache_update(&mut db, late)
+                .unwrap_err()
+                .starts_with("CONTENT_SOURCE_CONFLICT"));
+            assert_eq!(read_cache(&mut db, &id).unwrap(), before);
+        }
+    }
+
     #[test]
     fn stale_cache_prefix_deleted_source_and_replaced_generation_keep_original_material() {
         let (mut main, mut db, batch) = fixture();

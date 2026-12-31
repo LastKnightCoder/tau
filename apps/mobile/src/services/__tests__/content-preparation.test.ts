@@ -14,7 +14,7 @@ import { ContentSaveSnapshot, normalizeContentStateRead } from "../content-docum
 import { LocalContentPreparation, prepareLocalContent } from "../content-preparation";
 import { LocalContentCheckpoint } from "../local-content-checkpoint";
 import { registerContentWriter } from "../contentWriteCoordinator";
-import { localContentCacheId } from "../load-local-content";
+import { loadLocalContent, localContentCacheId, projectLocalContent } from "../load-local-content";
 import { localContentNative } from "./content-state-native";
 import type { ContentDetailResponse } from "../../types";
 import type { CachedContentSession, LocalCachePreparationEntry } from "../tauri";
@@ -569,6 +569,38 @@ it("只有缓存输入的关闭正文也会被发现，保存后退出待处理�
   expect(await savedText()).toEqual({ text: "离线原文", title: "原始标题" });
   expect(await worker.flush(context)).toEqual([]);
 });
+
+it.each(["databaseName", "generation"] as const)(
+  "同键缓存的 %s 不匹配时，后台准备和可写打开都保留原输入且不确认",
+  async field => {
+    const { doc, head } = await fixture(),
+      tree = new NodeTree(doc);
+    tree.insertText("p", 0, "其他副本的编辑", {});
+    tree.dispose();
+    const id = cache(doc, head),
+      cached = required(io.caches.get(id));
+    required(cached.metadata.source)[field] = "other";
+    cached.inputDrafts.push({ value: "未完成输入" });
+    const before = structuredClone(cached);
+
+    await expect(prepareLocalContent(head.contentId, context)).rejects.toThrow(
+      /^CONTENT_SOURCE_CONFLICT\b/
+    );
+    await expect(
+      loadLocalContent({
+        source: head,
+        context,
+        cacheId: id,
+        check: () => undefined,
+        load: () => native.load(head.contentId),
+        project: projectLocalContent,
+      })
+    ).rejects.toThrow(/^CONTENT_SOURCE_CONFLICT\b/);
+    expect(io.caches.get(id)).toEqual(before);
+    expect(native.cacheReceipts.has(id)).toBe(false);
+    expect(await native.load(head.contentId)).toEqual(head);
+  }
+);
 
 it("无内容变化也能耐久记录缓存前缀，丢确认后重试不重复正文", async () => {
   const { doc, head } = await fixture(),

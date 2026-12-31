@@ -237,6 +237,7 @@ export async function describeMobileReplicaLibrary(input: ObservationInput) {
 
 interface ActivationLocation {
   table: string;
+  step?: string;
   field?: string;
   rowId?: string;
   noteIndex?: number;
@@ -649,6 +650,9 @@ export async function requestMobileReplicaRegistration(
     trace.location = undefined;
     trace.stage = "preparing-sessions";
     await prepareMobilePdfSessions({
+      onStep: step => {
+        trace.location = { table: "chat_session_records", step };
+      },
       onMissingSession: input.onMissingSession,
       check,
       request: request => requestPdf("replica_pdf_sessions", { source: sourceId, request }),

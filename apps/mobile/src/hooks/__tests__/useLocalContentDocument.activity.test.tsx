@@ -248,6 +248,7 @@ it("无法证明旧缓存与初始化锚同源时保留缓存和后端队列，�
       epoch: 0,
       pending: true,
       source: {
+        databaseName: "",
         librarySourceId: "library",
         contentDocumentId: "body",
         projectionRevision: before.revision,

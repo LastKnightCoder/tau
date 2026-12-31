@@ -1,5 +1,6 @@
 import {
   isReplicaRecovery,
+  latestBootstrapFailure,
   replicaFailureRollback,
   latestReplicaFailure,
   type ReplicaDiagnosticSummary,
@@ -19,16 +20,7 @@ export function replicaFeedbackMessage(
   const failure = latestReplicaFailure(recent);
   const rollback = replicaFailureRollback(recent, failure);
   // 首次登记失败后还有 open、start 等外层错误，截短反馈时优先保留本次准备的现场。
-  const bootstrap =
-    !state.registered && !failure
-      ? events.find(
-          event =>
-            event.step?.startsWith("bootstrap-") ||
-            event.reason === "storage-import" ||
-            event.action === "resume" ||
-            event.action === "register"
-        )
-      : undefined;
+  const bootstrap = !state.registered && !failure ? latestBootstrapFailure(recent) : undefined;
   const budget = Math.max(0, limit - 400);
   let message =
     intro +
@@ -60,7 +52,7 @@ export function replicaFeedbackMessage(
   const priority = new Set([
     ...(failure ? [failure] : []),
     ...(rollback ? [rollback] : []),
-    ...(bootstrap?.errorCode && bootstrap.step?.startsWith("bootstrap-") ? [bootstrap] : []),
+    ...(bootstrap ? [bootstrap] : []),
     ...events.filter(isReplicaRecovery),
     ...events,
   ]);

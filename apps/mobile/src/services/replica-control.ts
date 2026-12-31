@@ -149,7 +149,7 @@ export async function setMobileReplicaControl(
         rowId: location?.rowId,
         field: location?.field,
         noteIndex: location?.noteIndex,
-        step: location?.content?.step,
+        step: location?.content?.step ?? location?.step,
         code: replicaDiagnosticError(typeof error === "string" ? new Error(error) : error),
         ...(error instanceof DocumentNodeError
           ? { nodePath: error.nodePath, reason: error.reason }

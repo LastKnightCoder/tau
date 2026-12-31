@@ -13,6 +13,7 @@ import {
 } from "@tau/collaboration";
 import type { ContentDetailResponse } from "../types";
 import { priorLibraryResources } from "./library-content-resources";
+import { assertLocalCacheScope, localCacheScope } from "./local-cache-scope";
 import type { ContentWriteContext } from "./content-write-context";
 import {
   observedContentStateHash,
@@ -40,20 +41,12 @@ async function readCacheCheckpoint(
   update: Uint8Array
 ) {
   const cached = await tauri.collabReadCache(metadata.id, { preserveCorrupt: true });
-  const source = cached?.metadata.source;
+  if (cached)
+    assertLocalCacheScope(cached.metadata, metadata, "同步期间缓存来源已变化，保留原输入");
   if (
     !cached ||
-    !source ||
-    !metadata.source ||
-    cached.metadata.id !== metadata.id ||
-    cached.metadata.mode !== "local" ||
     cached.metadata.baselineId !== metadata.baselineId ||
-    cached.metadata.epoch !== metadata.epoch ||
-    (source.generation != null && source.generation !== metadata.source.generation) ||
-    source.librarySourceId !== metadata.source.librarySourceId ||
-    source.contentDocumentId !== metadata.source.contentDocumentId ||
-    source.contentId !== metadata.source.contentId ||
-    source.contentCreatedAt !== metadata.source.contentCreatedAt
+    cached.metadata.epoch !== metadata.epoch
   )
     throw new Error("CONTENT_SOURCE_CONFLICT: 同步期间缓存来源已变化，保留原输入");
   const doc = new Y.Doc({ gc: false });
@@ -213,25 +206,14 @@ export async function loadLocalContent(options: {
       );
       options.check();
       if (cached) {
+        // 归属不明的缓存不能进入损坏缓存的移走与重建流程。
+        const metadata = cached.metadata;
+        assertLocalCacheScope(
+          metadata,
+          localCacheScope(options.cacheId, source, options.context),
+          "本机缓存作用域与当前资料库不一致"
+        );
         try {
-          const metadata = cached.metadata,
-            binding = metadata.source;
-          if (
-            !binding ||
-            binding.librarySourceId !== source.librarySourceId ||
-            binding.contentDocumentId !== source.documentId ||
-            binding.contentId !== source.contentId ||
-            binding.contentCreatedAt !== source.createTime
-          )
-            throw new Error("本机缓存来源与正文不一致");
-          if (
-            options.cacheMode === "read-only" &&
-            (metadata.mode !== "local" ||
-              metadata.id !== options.cacheId ||
-              binding.databaseName !== options.context.database ||
-              (binding.generation != null && binding.generation !== options.context.generation))
-          )
-            throw new Error("CONTENT_SOURCE_CONFLICT: 本机缓存作用域与当前资料库不一致");
           doc = new Y.Doc({ gc: false });
           Y.applyUpdate(doc, base64ToBytes(cached.state));
           for (const update of cached.updates) Y.applyUpdate(doc, base64ToBytes(update));
@@ -259,7 +241,7 @@ export async function loadLocalContent(options: {
                   : "主库已有另一份共同基线，旧日志另行保全"
               );
           } else if (
-            binding.projectionRevision !== source.revision &&
+            metadata.source?.projectionRevision !== source.revision &&
             !contentProjectionsEqual(
               options.project(doc, new Map(Object.entries(metadata.resourcePaths ?? {}))),
               source.content

@@ -261,6 +261,14 @@ pub(crate) fn read_manifest(db: &Connection, reference: &str) -> Result<Option<M
 }
 
 pub(crate) fn has_material(db: &Connection, reference: &str) -> Result<bool, String> {
+    has_material_for_source(db, reference, None)
+}
+
+pub(crate) fn has_material_for_source(
+    db: &Connection,
+    reference: &str,
+    source: Option<&str>,
+) -> Result<bool, String> {
     let id = files::id(reference)?;
     let raw: Option<String> = db
         .query_row(
@@ -275,6 +283,11 @@ pub(crate) fn has_material(db: &Connection, reference: &str) -> Result<bool, Str
     };
     if !files::unavailable(&raw, id)? {
         files::manifest(&raw, id)?;
+    } else if let Some(source) = source {
+        let material: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        if material["sourceId"] != source {
+            return Err("RESOURCE_INVALID: 历史缺件描述不属于当前资料库".into());
+        }
     }
     Ok(true)
 }

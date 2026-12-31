@@ -194,6 +194,7 @@ it.each([
       epoch: 0,
       pending,
       source: {
+        databaseName: "",
         librarySourceId: "library",
         contentDocumentId: "body",
         projectionRevision: "old-revision",

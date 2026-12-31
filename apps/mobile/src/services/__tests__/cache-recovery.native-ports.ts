@@ -209,6 +209,7 @@ export async function nativeCacheFixture(
       action: "input",
       payload: {
         documentId: metadata.id,
+        localSource: shared ? undefined : metadata.source,
         baselineId: "baseline",
         epoch: 0,
         viewId: "view",

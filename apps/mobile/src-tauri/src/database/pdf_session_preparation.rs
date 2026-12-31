@@ -581,7 +581,12 @@ fn identity(value: &str) -> bool {
 fn digest(value: &str) -> bool {
     files::id(&format!("tau-resource:{value}")).is_ok()
 }
-fn validate_record(db: &Connection, id: &str, item: &PreparedRecord) -> Result<Record, String> {
+fn validate_record(
+    db: &Connection,
+    id: &str,
+    item: &PreparedRecord,
+    legacy_source: Option<&str>,
+) -> Result<Record, String> {
     let mut value: Json = serde_json::from_str(&item.material).map_err(|e| e.to_string())?;
     value.sort_all_objects();
     let record: Record = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
@@ -604,17 +609,27 @@ fn validate_record(db: &Connection, id: &str, item: &PreparedRecord) -> Result<R
             return Err("PDF 对话附件见证无效".into());
         }
     }
-    let overflow = match &record.line {
+    match &record.line {
         SessionLine::Inline(text) => {
             if text.len() > INLINE_BYTES || text.trim().is_empty() || text.contains('\n') {
                 return Err("会话内联原行无效或超过预算".into());
             }
-            None
         }
-        SessionLine::Overflow { blob } => Some(blob),
-    };
-    for reference in overflow.into_iter().chain(record.assets.values()) {
-        if library_resources::read_manifest(db, reference)?.is_none() {
+        SessionLine::Overflow { blob } => {
+            if library_resources::read_manifest(db, blob)?.is_none() {
+                return Err("PDF 对话原字节或附件清单尚未准备，原文件保留".into());
+            }
+        }
+    }
+    // 只有首次准备的附件允许保留同源缺件，溢出行是会话原文，必须有真实清单。
+    for reference in record.assets.values() {
+        let ready = match legacy_source {
+            Some(source) => {
+                library_resources::has_material_for_source(db, reference, Some(source))?
+            }
+            None => library_resources::read_manifest(db, reference)?.is_some(),
+        };
+        if !ready {
             return Err("PDF 对话原字节或附件清单尚未准备，原文件保留".into());
         }
     }
@@ -909,9 +924,10 @@ pub(crate) fn prepare(
             )
             .map_err(|e| e.to_string())?;
             assert_snapshot(&tx, root, request, id, &snapshot)?;
+            let legacy_source = request.capture.is_none().then_some(request.source.as_str());
             let mut prepared = 0;
             for item in records {
-                let record = validate_record(&tx, id, item)?;
+                let record = validate_record(&tx, id, item, legacy_source)?;
                 for target in record.parent.iter().chain(record.links.values()) {
                     let raw: String = tx.query_row("SELECT material FROM chat_session_records WHERE id=?1 AND session_id=?2", params![target,id], |r|r.get(0)).map_err(|_|"PDF 对话缺少同会话历史引用")?;
                     let parent: Record = serde_json::from_str(&raw).map_err(|e| e.to_string())?;

@@ -352,6 +352,7 @@ it.runIf(
       }
       const input = {
         documentId: f.metadata.id,
+        localSource: f.metadata.source,
         baselineId: "baseline",
         epoch: 0,
         viewId: "view",

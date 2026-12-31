@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import { base64ToBytes, readDocumentIdentity, validateNodeDocument } from "@tau/collaboration";
+import { assertLocalCacheScope, localCacheScope, type LocalCacheScope } from "./local-cache-scope";
 import {
   prepareHistoryResources,
   type HistoryCalculator,
@@ -13,16 +14,7 @@ interface CachePrefix {
   revision: string;
   state: string;
   updates: string[];
-  metadata: {
-    mode?: string;
-    source?: {
-      librarySourceId?: string;
-      contentDocumentId?: string;
-      contentId?: number;
-      contentCreatedAt?: number;
-      generation?: string;
-    };
-  };
+  metadata: LocalCacheScope;
 }
 
 export interface ContentCacheReceipt {
@@ -172,17 +164,11 @@ export async function prepareHistoryCachePrefix(
   const cached = await access.readCache(cacheId);
   access.check();
   if (!cached) return;
-  const source = cached.metadata.source;
-  if (
-    cached.metadata.mode !== "local" ||
-    !source ||
-    source.librarySourceId !== detail.librarySourceId ||
-    source.contentDocumentId !== detail.documentId ||
-    source.contentId !== detail.contentId ||
-    source.contentCreatedAt !== detail.createTime ||
-    (source.generation && source.generation !== context.generation)
-  )
-    throw new Error("CONTENT_SOURCE_CONFLICT: 历史缓存来源已变化");
+  assertLocalCacheScope(
+    cached.metadata,
+    localCacheScope(cacheId, detail, context),
+    "历史缓存来源已变化"
+  );
   const state = await access.readState();
   access.check();
   if (

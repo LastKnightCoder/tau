@@ -45,7 +45,7 @@ it("手机历史失败进入诊断摘要后能关联发布阻塞，不保留数�
 });
 
 // 手机首次启用曾只留下外层 open/start 失败，快照导入后的原始错误在 Worker 回传时丢失。
-it("首次准备失败后，截短的反馈仍保留出错步骤和 SQLite 码，不带原始错误", async () => {
+it("首次准备失败后，日志轮转和反馈截短仍保留本轮步骤和 SQLite 码，不带原始错误", async () => {
   const identity = { ...namespace, actor: "phone" };
   const host = new ReplicaDiagnostics(identity, () => undefined);
   const worker = new ReplicaDiagnostics(identity, event => host.forward(event));
@@ -85,17 +85,39 @@ it("首次准备失败后，截短的反馈仍保留出错步骤和 SQLite 码�
   host.emit("lifecycle", "open", {}, new Error("REPLICA_FAILURE"));
   host.emit("lifecycle", "start", {}, new Error("REPLICA_FAILURE"));
   const snapshot = host.snapshot();
-  const feedback = replicaFeedbackMessage(
-    "feedback",
-    {
-      ...snapshot,
-      state: { registered: false, queues: {}, watermarks: [], watermarksTruncated: false },
-    },
-    1050
-  );
-  expect(feedback).toContain("bootstrap-prepare");
-  expect(feedback).toMatch(/"sqliteCode":(19|1811)\b/);
+  const feedback = (trace: ReplicaDiagnostics) =>
+    replicaFeedbackMessage(
+      "feedback",
+      {
+        ...trace.snapshot(),
+        state: { registered: false, queues: {}, watermarks: [], watermarksTruncated: false },
+      },
+      1050
+    );
+  const initial = feedback(host);
+  expect(initial).toContain("bootstrap-prepare");
+  expect(initial).toMatch(/"sqliteCode":(19|1811)\b/);
   expect(JSON.stringify(snapshot)).not.toContain("private-note");
+  const rotate = (trace: ReplicaDiagnostics) => {
+    for (let count = 0; count < 160; count++) trace.emit("transport", "summary", { count });
+  };
+  rotate(host);
+  const retained = feedback(host);
+  expect(retained).toContain("bootstrap-prepare");
+  expect(retained).toMatch(/"sqliteCode":(19|1811)\b/);
+
+  for (const boundary of ["resume", "register", "storage-import"] as const) {
+    const retry = new ReplicaDiagnostics(identity, () => undefined);
+    for (const event of snapshot.recent) retry.forward(event);
+    if (boundary === "storage-import") retry.emit("plan", "prepared", { reason: boundary });
+    else retry.emit("lifecycle", boundary);
+    retry.emit("lifecycle", "open", {}, new Error("REPLICA_STORAGE_UNAVAILABLE"));
+    const current = feedback(retry);
+    expect(current).toContain("REPLICA_STORAGE_UNAVAILABLE");
+    expect(current).not.toContain("bootstrap-prepare");
+    rotate(retry);
+    expect(retry.snapshot().recent.some(event => event.step === "bootstrap-prepare")).toBe(false);
+  }
 });
 
 // 手机白板删除曾只留下 SQLite 19，事务回滚后再检查已看不到孤立关联。
