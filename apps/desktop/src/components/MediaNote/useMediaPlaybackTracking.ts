@@ -12,27 +12,70 @@ export function useMediaPlaybackTracking(options: {
   id: number;
   mediaElement: HTMLMediaElement | null;
   enabled: boolean;
+  remoteUrl?: string;
+  lastPositionMs?: number;
   resumeMs?: number;
   resumeRequest?: number;
 }) {
-  const { kind, id, mediaElement, enabled, resumeMs, resumeRequest } = options;
+  const { kind, id, mediaElement, enabled, resumeMs, resumeRequest, remoteUrl, lastPositionMs } =
+    options;
   const { commands, databaseName, isCurrent } = useMediaNoteCommands();
   const lastReportAtRef = useRef(0);
   const autoNotifiedRef = useRef(false);
   const restoredRequest = useRef<string | undefined>(undefined);
+  const remote = useRef<{
+    commands: typeof commands;
+    kind: MediaNoteKind;
+    id: number;
+    url: string;
+    element: HTMLMediaElement | null;
+    positionMs?: number;
+  } | null>(null);
+
   useEffect(() => {
-    if (!enabled || !mediaElement || resumeMs == null || !Number.isFinite(resumeMs)) return;
+    const previous = remote.current;
+    if (!enabled || !remoteUrl) remote.current = null;
+    else if (previous?.commands !== commands || previous.kind !== kind || previous.id !== id)
+      remote.current = { commands, kind, id, url: remoteUrl, element: mediaElement };
+    else if (previous.url === remoteUrl && mediaElement) previous.element = mediaElement;
+
+    if (!enabled || !mediaElement) return;
+    // 换链时旧元素可能还在本次渲染中。等新元素挂载后恢复，显式导航始终优先。
+    const current = remote.current;
+    const changed = current && current.url !== remoteUrl;
+    if (changed && current.element === mediaElement) return;
     const request = `${kind}:${id}:${resumeRequest ?? resumeMs}`;
-    if (restoredRequest.current === request) return;
+    const navigate = resumeMs != null && restoredRequest.current !== request;
+    const position = navigate
+      ? resumeMs
+      : changed
+        ? (current.positionMs ?? lastPositionMs)
+        : undefined;
+    if (position == null || !Number.isFinite(position)) return;
     const restore = () => {
       if (!Number.isFinite(mediaElement.duration) || mediaElement.duration <= 0) return;
-      mediaElement.currentTime = Math.min(Math.max(0, resumeMs / 1000), mediaElement.duration);
-      restoredRequest.current = request;
+      mediaElement.currentTime = Math.min(Math.max(0, position / 1000), mediaElement.duration);
+      if (navigate) restoredRequest.current = request;
+      if (current && remoteUrl) {
+        current.url = remoteUrl;
+        current.element = mediaElement;
+        current.positionMs = position;
+      }
     };
     if (mediaElement.readyState >= 1) restore();
-    mediaElement.addEventListener("loadedmetadata", restore, { once: true });
+    else mediaElement.addEventListener("loadedmetadata", restore, { once: true });
     return () => mediaElement.removeEventListener("loadedmetadata", restore);
-  }, [kind, id, mediaElement, enabled, resumeMs, resumeRequest]);
+  }, [
+    commands,
+    kind,
+    id,
+    mediaElement,
+    enabled,
+    resumeMs,
+    resumeRequest,
+    remoteUrl,
+    lastPositionMs,
+  ]);
 
   useEffect(() => {
     autoNotifiedRef.current = false;
@@ -53,15 +96,16 @@ export function useMediaPlaybackTracking(options: {
         restoredRequest.current !== `${kind}:${id}:${resumeRequest ?? resumeMs}`
       )
         return;
-      const now = Date.now();
-      if (!force && now - lastReportAtRef.current < REPORT_INTERVAL_MS) return;
       const curSec = mediaElement.currentTime;
       const durSec = mediaElement.duration;
       if (!Number.isFinite(curSec) || curSec < 0) return;
+      const positionMs = Math.round(curSec * 1000);
+      if (remote.current?.element === mediaElement) remote.current.positionMs = positionMs;
+      const now = Date.now();
+      if (!force && now - lastReportAtRef.current < REPORT_INTERVAL_MS) return;
       lastReportAtRef.current = now;
       const durationMs =
         Number.isFinite(durSec) && durSec > 0 ? Math.round(durSec * 1000) : undefined;
-      const positionMs = Math.round(curSec * 1000);
       void commands
         .recordMediaNoteProgress({ kind, id, positionMs, durationMs, allowAutoComplete: hasPlayed })
         .then(result => {

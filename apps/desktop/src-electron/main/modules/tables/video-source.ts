@@ -159,8 +159,10 @@ function statusOf(db: Database.Database, reference: ContentEntityReference): Vid
   const row =
     videoNoteId === null
       ? undefined
-      : (db.prepare("SELECT meta_info, title FROM video_notes WHERE id=?").get(videoNoteId) as
-          | { meta_info: string; title?: string }
+      : (db
+          .prepare("SELECT meta_info, title, create_time FROM video_notes WHERE id=?")
+          .get(videoNoteId) as
+          | { meta_info: string; title?: string; create_time: number }
           | undefined);
   const meta = row ? parseMeta(row.meta_info) : null;
   if (videoNoteId === null || !meta) return { state: "deleted" };
@@ -168,6 +170,7 @@ function statusOf(db: Database.Database, reference: ContentEntityReference): Vid
   return {
     state: "available",
     videoNoteId,
+    createTime: row?.create_time,
     title: videoTitle(meta, row?.title?.trim() || title),
     metaInfo: meta,
     localMissing: isLocalVideoMeta(meta)

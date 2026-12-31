@@ -26,6 +26,13 @@ export interface MediaNoteRef {
   id: number;
 }
 
+export interface RemoteMediaRelinkRequest {
+  ref: MediaNoteRef;
+  createTime: number;
+  expectedUrl: string;
+  url: string;
+}
+
 export interface MediaLinkedProject {
   id: number;
   title: string;

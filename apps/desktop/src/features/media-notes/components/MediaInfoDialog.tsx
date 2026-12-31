@@ -1,3 +1,4 @@
+import { RemoteMediaRelink } from "@/components/MediaNote/RemoteMediaRelink";
 import { useMediaNoteI18n } from "@/components/MediaNote/i18n";
 import { mediaNoteT } from "@/components/MediaNote/binding";
 import { useEffect, useRef, useState } from "react";
@@ -251,6 +252,18 @@ export function MediaInfoDialog({
                 : mediaNoteT("library.kind.audio")}{" "}
               · {mediaSourceLabel(entry)}
             </div>
+            {open && entry.sourceKind === "remote" && (
+              <div className="mt-1">
+                <RemoteMediaRelink
+                  target={{
+                    kind: entry.kind,
+                    id: entry.id,
+                    createTime: entry.createTime,
+                    url: entry.sourcePath,
+                  }}
+                />
+              </div>
+            )}
           </div>
           <div>
             <div className="text-ink-3 text-[11px]">

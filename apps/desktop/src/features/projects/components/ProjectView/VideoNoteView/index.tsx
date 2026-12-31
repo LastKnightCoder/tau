@@ -35,7 +35,7 @@ import {
 } from "@/commands";
 import { useMediaNoteEntry } from "@/components/MediaNote/libraryQueries";
 import { useMediaPlaybackTracking } from "@/components/MediaNote/useMediaPlaybackTracking";
-import type { TranscriptSegment, VideoNote } from "@/types";
+import { isRemoteVideoMeta, type TranscriptSegment, type VideoNote } from "@/types";
 import { useVideoProviderName } from "@/hooks/useVideoProviders";
 import { useFeatureEnabled } from "@/app/featureQueries";
 import {
@@ -334,6 +334,11 @@ const VideoNoteView = ({
     id: videoNoteId,
     mediaElement: embedded ? externalVideoElement : trackedVideoEl,
     enabled: !embedded && libraryEntry !== null,
+    remoteUrl:
+      videoNote?.id === videoNoteId && isRemoteVideoMeta(videoNote.metaInfo)
+        ? videoNote.metaInfo.url
+        : undefined,
+    lastPositionMs: libraryEntry?.lastPositionMs,
     resumeMs: params.resumeMs,
     resumeRequest: params.resumeRequest,
   });

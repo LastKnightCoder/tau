@@ -100,15 +100,26 @@ afterEach(() => {
   host.remove();
   queryClient.clear();
 });
-function Probe({ playing = false, resumeMs }: { playing?: boolean; resumeMs?: number }) {
+function Probe({
+  playing = false,
+  mediaElement = element,
+  ...options
+}: {
+  playing?: boolean;
+  mediaElement?: HTMLMediaElement | null;
+  remoteUrl?: string;
+  lastPositionMs?: number;
+  resumeMs?: number;
+  resumeRequest?: number;
+}) {
   tags = queries.useMediaNoteTagMutations();
   captured = queries.useMediaNoteMutations();
   tracking.useMediaPlaybackTracking({
     kind: "video",
     id: 7,
-    mediaElement: element,
+    mediaElement,
     enabled: playing,
-    resumeMs,
+    ...options,
   });
   return null;
 }
@@ -159,6 +170,37 @@ it("恢复播放位置只执行一次，加载元数据不会自动完成媒体"
   expect(element.currentTime).toBe(60);
   await act(async () => element.dispatchEvent(new Event("seeked")));
   expect(states.get("a.db")).toEqual({ position: 60000, status: "watching" });
+});
+
+it.each([
+  { scenario: "原播放器已暂停", played: true, navigate: false, expected: 32 },
+  { scenario: "原直链未能播放", played: false, navigate: false, expected: 18 },
+  { scenario: "换链时收到新定位", played: true, navigate: true, expected: 54 },
+])("$scenario，换链后新播放器载入时定位到 $expected 秒", async ({ played, navigate, expected }) => {
+  states.set("a.db", { position: 18000, status: "watching" });
+  const initial = {
+    playing: true,
+    lastPositionMs: 18000,
+    remoteUrl: "https://example.com/old",
+    ...(played ? { resumeMs: 18000, resumeRequest: 1 } : {}),
+  };
+  await act(async () => root.render(<Probe {...initial} mediaElement={played ? element : null} />));
+  if (played) {
+    await act(async () => {
+      element.dispatchEvent(new Event("playing"));
+      element.currentTime = 32;
+      element.dispatchEvent(new Event("pause"));
+    });
+  }
+  const replacement = { ...initial, remoteUrl: "https://example.com/new" };
+  await act(async () => root.render(<Probe {...replacement} mediaElement={null} />));
+  const next = document.createElement("video");
+  const location = navigate ? { resumeMs: 54000, resumeRequest: 2 } : {};
+  await act(async () => root.render(<Probe {...replacement} {...location} mediaElement={next} />));
+  Object.defineProperty(next, "duration", { value: 100 });
+  Object.defineProperty(next, "readyState", { value: 1 });
+  await act(async () => next.dispatchEvent(new Event("loadedmetadata")));
+  expect(next.currentTime).toBe(expected);
 });
 
 it("旧库的草稿标签重命名不会修改新库同名草稿", async () => {

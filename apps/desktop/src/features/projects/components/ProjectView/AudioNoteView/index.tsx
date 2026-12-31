@@ -4,6 +4,7 @@
  * 笔记里的时间戳、书签与摘录带上音频的稳定身份，点击就在本页跳到那一刻。
  */
 
+import { RemoteMediaRelink } from "@/components/MediaNote/RemoteMediaRelink";
 import { useProjectAudioI18n } from "./i18n";
 import { projectAudioT } from "./binding";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -70,6 +71,7 @@ import { usePage, usePageParams } from "@/page/PageProvider";
 import { useProjectTreeStore } from "@/features/projects/projectTreeStore";
 import { TranscriptColumn, type AttachMedia } from "@/components/MediaNote/TranscriptColumn";
 import { WaveformStrip, type WaveformMarker } from "@/components/MediaNote/WaveformStrip";
+import { useMediaNoteI18n } from "@/components/MediaNote/i18n";
 import { MarkerTip } from "@/components/MediaNote/MarkerTip";
 import { quotedSegmentIndexes, type NoteMarker } from "@/components/MediaNote/noteMarkers";
 import { useProjectContext } from "../ProjectContext";
@@ -165,6 +167,7 @@ type PlaybackProblem = "file-missing" | "plugin-missing" | "unavailable";
  */
 function usePlaybackSource(note: AudioNote | null) {
   const [source, setSource] = useState<PlaybackSource | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [problem, setProblem] = useState<PlaybackProblem | null>(null);
   const hasNote = !!note;
   const waiting = awaitingRecording(note);
@@ -245,8 +248,13 @@ function usePlaybackSource(note: AudioNote | null) {
       if (streamSessionId) void closeOnlineAudioStream(streamSessionId).catch(() => undefined);
       ownedUrls.forEach(url => URL.revokeObjectURL(url));
     };
-  }, [target, pluginKey, pluginAvailable, ready, hasNote, waiting]);
-  return { source, problem };
+  }, [target, pluginKey, pluginAvailable, ready, hasNote, waiting, attempt]);
+  return {
+    source,
+    problem,
+    retry: () => setAttempt(value => value + 1),
+    fail: () => setProblem("unavailable"),
+  };
 }
 
 /** 播放元素：交给转录栏跟随播放，同时交给本页（波形条、笔记时间点） */
@@ -254,8 +262,10 @@ function AudioElement({
   src,
   attach,
   onElement,
+  onError,
 }: {
   src: string;
+  onError?: () => void;
   attach: AttachMedia;
   onElement: (element: HTMLAudioElement | null) => void;
 }) {
@@ -266,7 +276,7 @@ function AudioElement({
     },
     [attach, onElement]
   );
-  return <audio ref={ref} src={src} preload="metadata" hidden />;
+  return <audio ref={ref} src={src} onError={onError} preload="metadata" hidden />;
 }
 
 /** 左栏（听）：页面里是可拖宽的左栏，嵌在窄抽屉里改成上半部 */
@@ -420,7 +430,8 @@ const AudioNoteView = ({
     return () => off("audio-source:updated", changed);
   }, [sourceDatabase, audioNoteId]);
 
-  const { source: playback, problem } = usePlaybackSource(note);
+  const { t: mediaT } = useMediaNoteI18n();
+  const { source: playback, problem, retry, fail } = usePlaybackSource(note);
   const providerName = useAudioProviderName(
     note && isOnlineAudioMeta(note.metaInfo) ? note.metaInfo.type : undefined
   );
@@ -450,6 +461,9 @@ const AudioNoteView = ({
     id: audioNoteId,
     mediaElement: audio,
     enabled: !embedded && libraryEntry !== null,
+    remoteUrl:
+      note?.id === audioNoteId && isRemoteAudioMeta(note.metaInfo) ? note.metaInfo.url : undefined,
+    lastPositionMs: libraryEntry?.lastPositionMs,
     resumeMs: params.resumeMs,
     resumeRequest: params.resumeRequest,
   });
@@ -895,7 +909,27 @@ const AudioNoteView = ({
               {...speakerState.columnProps}
               renderPlayer={attach => (
                 <div ref={stripRef} className="shrink-0 pr-3 pb-2 pl-4">
-                  {problem ? (
+                  {problem && isRemoteAudioMeta(note.metaInfo) ? (
+                    <div
+                      role="alert"
+                      className="bg-surface shadow-card rounded-tau-md text-tau-meta text-ink-2 flex h-[132px] flex-col items-center justify-center gap-2 px-6 text-center"
+                    >
+                      {t("source.unavailable")}
+                      <div className="flex gap-2">
+                        <Button size="sm" variant="primary" onClick={retry}>
+                          {mediaT("library.retry")}
+                        </Button>
+                        <RemoteMediaRelink
+                          target={{
+                            kind: "audio",
+                            id: note.id,
+                            createTime: note.createTime,
+                            url: note.metaInfo.url,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ) : problem ? (
                     <div className="bg-surface shadow-card rounded-tau-md text-tau-meta text-ink-3 flex h-[132px] items-center justify-center px-6 text-center">
                       {problem === "file-missing"
                         ? t("source.fileMissing")
@@ -915,8 +949,13 @@ const AudioNoteView = ({
                       onRateChange={setRate}
                     />
                   )}
-                  {playback && (
-                    <AudioElement src={playback.url} attach={attach} onElement={setAudio} />
+                  {playback && !problem && (
+                    <AudioElement
+                      src={playback.url}
+                      attach={attach}
+                      onElement={setAudio}
+                      onError={isRemoteAudioMeta(note.metaInfo) ? fail : undefined}
+                    />
                   )}
                 </div>
               )}

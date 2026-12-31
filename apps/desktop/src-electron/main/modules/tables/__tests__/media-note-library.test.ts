@@ -633,6 +633,114 @@ describe("音视频笔记库核心契约", () => {
     }
   );
 
+  it.each(["video", "audio"] as const)(
+    "%s 更新带签名的直链后保留正文、转录、进度及项目引用，另一窗口的旧请求不能覆盖新地址",
+    async kind => {
+      const expectedUrl = "https://example.com/lesson?expires=1";
+      const url = "https://example.com/lesson?expires=2&sign=a%2Fb%3D+z";
+      const metaInfo = { type: "remote" as const, url: expectedUrl };
+      const { id, createTime } = await MediaNoteLibraryTable.createItem(db, { kind, metaInfo });
+      const ref = { kind, id };
+      const other = await MediaNoteLibraryTable.createItem(db, {
+        kind: kind === "video" ? "audio" : "video",
+        metaInfo,
+      });
+      const project = ProjectTable.createProject(db, {
+        title: "课程",
+        desc: [],
+        children: [],
+        archived: false,
+        pinned: false,
+      });
+      MediaNoteLibraryTable.linkToProject(db, { refs: [ref], projectId: project.id });
+      const contentId = ContentTable.createContent(db, { content: [] });
+      if (kind === "video") VideoNoteItemTable.create(db, { videoNoteId: id, contentId });
+      else AudioNoteItemTable.create(db, { audioNoteId: id, contentId });
+      const source = () => ContentIdentityTable.reference(db, `${kind}-note`, id);
+      const original = source();
+      const table = kind === "video" ? "video_notes" : "audio_note_sources";
+      db.prepare(`UPDATE ${table} SET transcript = ? WHERE id = ?`).run("第一节", id);
+      MediaNoteLibraryTable.recordOpen(db, ref);
+      MediaNoteLibraryTable.recordProgress(db, { ...ref, positionMs: 32000, durationMs: 100000 });
+      const notifications: unknown[] = [];
+      const ctx = {
+        broadcastOthers: () => undefined,
+        broadcastAll: (channel: string, payload: unknown) => {
+          notifications.push({ channel, payload, inTransaction: db.inTransaction });
+        },
+      };
+      const request = { ref, createTime, expectedUrl, url };
+      const command = MediaNoteLibraryTable.getListenEvents()["media-note:relink-remote"];
+      await executeDatabaseCommand(db, command, db, request, ctx);
+      await expect(
+        executeDatabaseCommand(
+          db,
+          command,
+          db,
+          { ...request, url: "https://example.com/late" },
+          ctx
+        )
+      ).rejects.toThrow();
+      expect(source()).toEqual(original);
+      expect(MediaNoteLibraryTable.getOne(db, ref)).toMatchObject({
+        sourcePath: url,
+        noteCount: 1,
+        linkedProjects: [expect.objectContaining({ id: project.id })],
+        watchStatus: "watching",
+        lastPositionMs: 32000,
+        durationMs: 100000,
+      });
+      expect(db.prepare(`SELECT transcript FROM ${table} WHERE id = ?`).get(id)).toEqual({
+        transcript: "第一节",
+      });
+      expect(MediaNoteLibraryTable.getOne(db, other)?.sourcePath).toBe(expectedUrl);
+      expect(notifications).toEqual([
+        {
+          channel: `${kind}-source:updated`,
+          payload: expect.objectContaining({
+            [`${kind}NoteId`]: id,
+            metaInfo: { type: "remote", url },
+          }),
+          inTransaction: false,
+        },
+      ]);
+    }
+  );
+
+  it("身份不符、地址非法或写入中断时不改变原直链，也不通知播放器切换", async () => {
+    const expectedUrl = "https://example.com/first";
+    const { kind, id, createTime } = await MediaNoteLibraryTable.createItem(db, {
+      kind: "video",
+      metaInfo: { type: "remote", url: expectedUrl },
+    });
+    const ref = { kind, id };
+    const request = { ref, expectedUrl, createTime, url: "https://example.com/new" };
+    const ctx = { broadcastAll: vi.fn(), broadcastOthers: vi.fn() };
+    const plugin = await MediaNoteLibraryTable.createItem(db, {
+      kind,
+      metaInfo: { type: "provider", url: expectedUrl },
+    });
+    for (const invalid of [
+      { createTime: createTime + 1 },
+      { ref: { kind, id: plugin.id }, createTime: plugin.createTime },
+      { url: "file:///tmp/media.mp4" },
+      { url: "https://user@example.com/lesson" },
+    ]) {
+      await expect(
+        MediaNoteLibraryTable.relinkRemote(db, { ...request, ...invalid }, ctx)
+      ).rejects.toThrow();
+    }
+    db.exec(
+      `CREATE TRIGGER reject_operation BEFORE INSERT ON operation BEGIN SELECT RAISE(ABORT,'operation failure'); END`
+    );
+    await expect(MediaNoteLibraryTable.relinkRemote(db, request, ctx)).rejects.toThrow(
+      "operation failure"
+    );
+    expect(MediaNoteLibraryTable.getOne(db, ref)?.sourcePath).toBe(expectedUrl);
+    expect(MediaNoteLibraryTable.getOne(db, plugin)?.metaInfo).toEqual(plugin.metaInfo);
+    expect(ctx.broadcastAll).not.toHaveBeenCalled();
+  });
+
   it("重新定位等待期间来源被更新时拒绝旧请求，不覆盖新路径", async () => {
     tempDir = mkdtempSync(join(tmpdir(), "tau-media-relink-"));
     const a = join(tempDir, "a.mp4"),

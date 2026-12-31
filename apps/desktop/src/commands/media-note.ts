@@ -15,6 +15,7 @@ import type {
   MediaNoteRef,
   MediaProgressPayload,
   MediaProgressResult,
+  RemoteMediaRelinkRequest,
   MediaWatchStatus,
 } from "@/types/media-note";
 
@@ -94,6 +95,10 @@ export const relinkMediaNoteLocal = async (
   filePath: string
 ): Promise<MediaNoteEntry> => {
   return await invoke("media-note:relink-local", { ref, filePath });
+};
+
+export const relinkMediaNoteRemote = async (payload: RemoteMediaRelinkRequest): Promise<void> => {
+  await invoke("media-note:relink-remote", payload);
 };
 
 export const createMediaNoteItem = async (

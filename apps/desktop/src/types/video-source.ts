@@ -31,6 +31,7 @@ export type VideoSourceStatus =
       /** 音频笔记的来源（不填为视频）；videoNoteId 即音频笔记 ID */
       media?: "audio";
       videoNoteId: number;
+      createTime?: number;
       title: string;
       metaInfo: VideoMetaInfo;
       /** 本地视频的文件已不在原路径 */

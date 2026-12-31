@@ -7,6 +7,7 @@
  */
 
 import type Database from "better-sqlite3";
+import { videoStreamUrl } from "../../services/online-video-stream-request";
 import ChatSessionTable from "./chat-session";
 import {
   prepareReplicaFileInput,
@@ -48,6 +49,7 @@ import type {
   MediaNoteRef,
   MediaProgressPayload,
   MediaProgressResult,
+  RemoteMediaRelinkRequest,
   MediaSourceKind,
   MediaWatchStatus,
 } from "@/types/media-note";
@@ -447,6 +449,7 @@ export default class MediaNoteLibraryTable {
       ),
       "media-note:link-to-project": this.linkToProject.bind(this),
       "media-note:relink-local": asynchronousDatabaseCommand(this.relinkLocal.bind(this)),
+      "media-note:relink-remote": asynchronousDatabaseCommand(this.relinkRemote.bind(this)),
       "media-note:create-item": asynchronousDatabaseCommand(this.createItem.bind(this)),
       "media-note:scan-folder": asynchronousDatabaseCommand(this.scanFolder.bind(this)),
       "media-note:cancel-folder-scan": asynchronousDatabaseCommand(
@@ -1137,6 +1140,45 @@ export default class MediaNoteLibraryTable {
       }
     })();
     return { linked, skipped };
+  }
+
+  static async relinkRemote(
+    db: Database.Database,
+    { ref, createTime, expectedUrl, url }: RemoteMediaRelinkRequest,
+    ctx: CommandContext = fallbackCommandContext
+  ): Promise<void> {
+    if (
+      (ref.kind !== "video" && ref.kind !== "audio") ||
+      typeof expectedUrl !== "string" ||
+      typeof url !== "string" ||
+      !/^https?:\/\//i.test(url)
+    )
+      throw new Error("无效的媒体链接");
+    videoStreamUrl(url);
+
+    const tbl = tableName(ref.kind);
+    const nextMeta = db.transaction(() => {
+      const raw = db
+        .prepare(`SELECT meta_info FROM ${tbl} WHERE id = ? AND create_time = ?`)
+        .pluck()
+        .get(ref.id, createTime);
+      const meta = typeof raw === "string" ? parseMeta(raw, ref.kind) : null;
+      if (meta?.type !== "remote" || meta.url !== expectedUrl)
+        throw new Error("音视频来源已变更，请重新打开后重试");
+      const updated = { ...meta, url };
+      db.prepare(`UPDATE ${tbl} SET meta_info = ? WHERE id = ?`).run(
+        JSON.stringify(updated),
+        ref.id
+      );
+      Operation.insertOperation(db, opKind(ref.kind), "update", ref.id, Date.now());
+      return updated;
+    })();
+    ctx.broadcastAll(ref.kind === "video" ? "video-source:updated" : "audio-source:updated", {
+      databaseName: basename(db.name),
+      videoNoteId: ref.id,
+      audioNoteId: ref.id,
+      metaInfo: nextMeta,
+    });
   }
 
   /** 重新定位本地缺失音视频文件 */

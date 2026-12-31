@@ -3,9 +3,13 @@
  * 视频就绪前 16:9 框承载下载 / 错误态，就绪后原位换成播放器卡片。
  */
 
+import { RemoteMediaRelink } from "@/components/MediaNote/RemoteMediaRelink";
 import { useProjectVideoI18n } from "./i18n";
-import { useCallback, useEffect, useMemo, type ComponentProps } from "react";
+import { useCallback, useEffect, useMemo, useState, type ComponentProps } from "react";
 import { VideoPlayer, type VideoChapter, type VideoMarker } from "@tau/shared";
+import { useMediaNoteI18n } from "@/components/MediaNote/i18n";
+import RemoteVideoLoader from "@/components/RemoteVideoLoader";
+import { isRemoteVideoMeta } from "@/types";
 import LocalVideo from "@/components/LocalVideo";
 import type { TranscriptChapter } from "@/components/MediaTranscript/TranscriptPanel";
 import { TranscriptColumn, type AttachMedia } from "@/components/MediaNote/TranscriptColumn";
@@ -73,6 +77,7 @@ export function MaterialColumn({
           <ExternalVideo attach={attach} element={externalVideoElement} />
         ) : (
           <VideoSlot
+            videoNote={videoNote}
             attach={attach}
             source={source}
             subtitleTrackUrl={subtitleTrackUrl}
@@ -103,6 +108,7 @@ function ExternalVideo({
 }
 
 function VideoSlot({
+  videoNote,
   attach,
   source,
   subtitleTrackUrl,
@@ -112,9 +118,20 @@ function VideoSlot({
   onVideoElement,
 }: Pick<
   MaterialColumnProps,
-  "source" | "subtitleTrackUrl" | "subtitleLanguage" | "chapters" | "markers" | "onVideoElement"
+  | "videoNote"
+  | "source"
+  | "subtitleTrackUrl"
+  | "subtitleLanguage"
+  | "chapters"
+  | "markers"
+  | "onVideoElement"
 > & { attach: AttachMedia }) {
   const { t } = useProjectVideoI18n();
+  const { t: mediaT } = useMediaNoteI18n();
+  const remote = isRemoteVideoMeta(videoNote.metaInfo) ? videoNote.metaInfo : null;
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const fail = remote ? () => setFailedSrc(source.src) : undefined;
+  const mediaError = failedSrc && failedSrc === source.src;
   const setVideoRef = useCallback(
     (element: HTMLVideoElement | null) => {
       attach(element);
@@ -142,9 +159,32 @@ function VideoSlot({
 
   return (
     <div className="flex max-h-[65%] min-h-0 shrink-0 flex-col pr-3 pb-2 pl-4">
-      {source.ready && source.src != null ? (
+      {remote && (source.error || mediaError) ? (
+        <RemoteVideoLoader
+          framed
+          loading={false}
+          error={source.error || mediaT("library.relink.unavailable")}
+          streamProgress={null}
+          onRetry={() => {
+            setFailedSrc(null);
+            source.retry?.();
+          }}
+          recovery={
+            <RemoteMediaRelink
+              target={{
+                kind: "video",
+                id: videoNote.id,
+                createTime: videoNote.createTime,
+                url: remote.url,
+              }}
+            />
+          }
+        />
+      ) : source.ready && source.src != null ? (
         source.useLocalVideo ? (
           <LocalVideo
+            onError={fail}
+            onLoadError={fail}
             ref={setVideoRef}
             src={source.src}
             crossOrigin="anonymous"
@@ -156,6 +196,7 @@ function VideoSlot({
           </LocalVideo>
         ) : (
           <VideoPlayer
+            onError={fail}
             videoQuality={source.videoQuality}
             ref={setVideoRef}
             src={source.src}

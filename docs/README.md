@@ -139,6 +139,8 @@ Notebook 阅读、跨资料检索、摘录与测验导入闪卡的契约见[桌�
 
 [桌面端 PDF 管理增强](./tasks/pdf-management/README.md) 记录层级标签、阅读状态、批量整理、目录导入与轻量书目信息的需求、方案及交互设计稿。
 
+[桌面音视频笔记更换直链](./tasks/remote-media-links.md) 记录直链失效后的恢复入口和验证边界。
+
 [桌面端音视频笔记管理](./tasks/media-note-management/README.md) 记录独立音视频笔记库、层级标签与观看/收听状态、批量整理、多源导入、项目解耦与复用项目详情页的分阶段方案及交互设计稿。
 
 [桌面端「电子书」统一入口与 EPUB 阅读、标注、笔记能力](./tasks/epub-reader/README.md) 记录将原 PDF 入口升级为统一「电子书」书库（聚合 PDF、EPUB 及后续格式）、`foliate-js` 选型、`ebooks*` 分表投影方案、流式排版与三层记笔记体系及交互设计稿。

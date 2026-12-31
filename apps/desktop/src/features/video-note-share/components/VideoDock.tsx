@@ -3,6 +3,7 @@
  * 来源不可用时在画面位置说明真实原因并给恢复动作；「本文中的这段视频」列出本文对同一视频的全部引用。
  */
 
+import { RemoteMediaRelink } from "@/components/MediaNote/RemoteMediaRelink";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArchiveX,
@@ -94,7 +95,7 @@ export function VideoDock({ open, onClose, back, entry, update }: AssistViewProp
     setVideoElement(element);
   }, []);
   const [seek, setSeek] = useState({ time, revision: 0 });
-  const appliedSeek = useRef<typeof seek | undefined>(undefined);
+  const appliedSeek = useRef<{ video: HTMLVideoElement; seek: typeof seek } | null>(null);
   const activeTime = seek.time;
   const seekTo = useCallback(
     (time: number) => setSeek(current => ({ time, revision: current.revision + 1 })),
@@ -103,9 +104,10 @@ export function VideoDock({ open, onClose, back, entry, update }: AssistViewProp
   useEffect(() => seekTo(time), [time, source, entry.revision, seekTo]);
   useEffect(() => {
     const video = videoElement;
-    if (!video || appliedSeek.current === seek) return;
+    if (!video || (appliedSeek.current?.video === video && appliedSeek.current.seek === seek))
+      return;
     const applySeek = () => {
-      appliedSeek.current = seek;
+      appliedSeek.current = { video, seek };
       video.currentTime = seek.time;
     };
     if (video.readyState >= 1) applySeek();
@@ -212,7 +214,23 @@ export function VideoDock({ open, onClose, back, entry, update }: AssistViewProp
       description={description}
       actions={actions}
       spinning={spinning}
-      recovery={preview.error && <VideoQualityMenu recovery control={preview.videoQuality} />}
+      recovery={
+        status?.createTime != null &&
+        meta &&
+        isRemoteVideoMeta(meta) &&
+        (preview.error || mediaError?.key === mediaKey) ? (
+          <RemoteMediaRelink
+            target={{
+              kind: "video",
+              id: status.videoNoteId,
+              createTime: status.createTime,
+              url: meta.url,
+            }}
+          />
+        ) : (
+          preview.error && <VideoQualityMenu recovery control={preview.videoQuality} />
+        )
+      }
     />
   );
   if (resolved.error)
