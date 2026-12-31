@@ -9,19 +9,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.util.Log
 
-/** 保护已有的同步宿主直到首次后台收发结束，不另开资料库或持有插件凭据。 */
+/** 自动同步期间保护已有宿主，资料库和插件凭据仍由该宿主管理。 */
 class ReplicaSyncService : Service() {
   companion object {
     private const val CHANNEL = "tau-replica-sync"
     private const val NOTIFICATION = 0x73796e
     private const val TAG = "TauReplica"
-    // 临时服务只保护首次离开前台的一分钟。
-    private const val MAX_MS = 60_000L
 
     fun start(context: Context, period: String) {
       val intent = Intent(context, ReplicaSyncService::class.java).putExtra("period", period)
@@ -38,14 +34,14 @@ class ReplicaSyncService : Service() {
     }
   }
 
-  private val main = Handler(Looper.getMainLooper())
   private var activePeriod: String? = null
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     val period = intent?.getStringExtra("period")
-    if (period == null || ReplicaWorkPlugin.current.get()?.owns(period) != true) {
-      stopSelf(startId)
+    val plugin = ReplicaWorkPlugin.current.get()
+    if (period == null || plugin == null || !plugin.owns(period)) {
+      if (activePeriod?.let { plugin?.owns(it) } != true) stopSelf(startId)
       return START_NOT_STICKY
     }
     try {
@@ -70,9 +66,8 @@ class ReplicaSyncService : Service() {
       } else {
         startForeground(NOTIFICATION, builder.build())
       }
-      activePeriod = period
-      ReplicaWorkPlugin.current.get()?.startServicePeriod(period)
-      main.postDelayed({ expire(startId) }, MAX_MS)
+      if (plugin.startServicePeriod(period)) activePeriod = period
+      else stopSelf(startId)
     } catch (error: RuntimeException) {
       Log.w(TAG, "sync notification unavailable: ${error.javaClass.simpleName}")
       stopSelf(startId)
@@ -81,17 +76,12 @@ class ReplicaSyncService : Service() {
   }
 
   override fun onTimeout(startId: Int, fgsType: Int) {
-    expire(startId)
-  }
-
-  private fun expire(startId: Int) {
     if (stopSelfResult(startId)) {
       activePeriod?.let { ReplicaWorkPlugin.current.get()?.endService(it, expired = true) }
     }
   }
 
   override fun onDestroy() {
-    main.removeCallbacksAndMessages(null)
     activePeriod?.let { ReplicaWorkPlugin.current.get()?.endService(it) }
     stopForeground(STOP_FOREGROUND_REMOVE)
     super.onDestroy()

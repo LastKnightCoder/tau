@@ -35,11 +35,12 @@ export function observeMobileLifecycle(
 }
 
 /** 普通任务共享首次离开的截止时刻，系统另行授予的时间只属于当次唤醒。 */
-export function startBackgroundTask(expire: () => void, systemBudget?: number) {
-  const until =
-    systemBudget === undefined
-      ? (application?.hiddenSince() ?? Date.now()) + DRAIN_MS
-      : Date.now() + systemBudget;
+export function startBackgroundTask(
+  expire: () => void,
+  systemBudget?: number,
+  hiddenSince = application?.hiddenSince() ?? Date.now()
+) {
+  const until = systemBudget === undefined ? hiddenSince + DRAIN_MS : Date.now() + systemBudget;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const check = () => {
     if (timer === undefined) return;

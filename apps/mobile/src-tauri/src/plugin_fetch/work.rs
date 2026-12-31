@@ -16,6 +16,7 @@ pub(crate) enum Task {
 pub(crate) struct Gate {
     drain_until: Option<Instant>,
     replica_expired: bool,
+    realtime: Option<String>,
     system: Option<(String, Instant)>,
 }
 
@@ -30,6 +31,7 @@ impl Gate {
                 .is_some_and(|(key, until)| key == id && now < *until),
             Some(Task::Foreground) => self.drain_until.is_none(),
             Some(Task::Replica) if self.replica_expired => false,
+            Some(Task::Replica) if self.realtime.is_some() => true,
             Some(Task::Replica | Task::Upload) => self.drain_until.is_none_or(|until| now < until),
         }
     }
@@ -79,6 +81,21 @@ pub(crate) fn update(event: &str, id: &str, millis: i64) {
             gate.drain_until = deadline;
         }
         "foreground" => *gate = Gate::default(),
+        // 只有首次收尾尚未过期时才能接续实时服务，不能延长协作上传的期限。
+        #[cfg(any(target_os = "android", test))]
+        "realtime"
+            if !id.is_empty()
+                && !gate.replica_expired
+                && gate.realtime.is_none()
+                && gate.drain_until.is_some_and(|until| Instant::now() < until) =>
+        {
+            gate.realtime = Some(id.into());
+        }
+        #[cfg(any(target_os = "android", test))]
+        "release" if gate.realtime.as_deref() == Some(id) => {
+            gate.realtime = None;
+            gate.replica_expired = true;
+        }
         "expire" if gate.drain_until.is_some() => gate.replica_expired = true,
         "claim" if !id.is_empty() && millis > 0 && gate.drain_until.is_some() => {
             let until = Instant::now() + Duration::from_millis(millis.min(120_000) as u64);
@@ -97,6 +114,32 @@ pub(crate) fn update(event: &str, id: &str, millis: i64) {
             }
         });
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn realtime_service_extends_only_replication_and_cannot_outlive_its_period() {
+    let _guard = crate::plugin_transport::test_host("realtime");
+    let allowed = |task| register(Some(&task), || Ok(())).is_ok();
+    let system = || Task::System { id: "job".into() };
+    update("background", "", 0);
+    update("realtime", "current", 0);
+    update("claim", "job", 90_000);
+    network().lock().unwrap().work.drain_until = Some(Instant::now());
+    update("release", "previous", 0);
+    assert!(allowed(Task::Replica));
+    assert!(allowed(system()));
+    assert!(!allowed(Task::Foreground));
+    assert!(!allowed(Task::Upload));
+    update("finish", "job", 0);
+    assert!(!allowed(system()));
+    assert!(allowed(Task::Replica));
+    update("release", "current", 0);
+    update("realtime", "current", 0);
+    assert!(!allowed(Task::Replica));
+    update("foreground", "", 0);
+    assert!(allowed(Task::Replica));
+    assert!(allowed(Task::Upload));
 }
 
 #[cfg(test)]

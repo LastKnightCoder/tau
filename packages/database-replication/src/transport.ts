@@ -914,13 +914,16 @@ export class AutomaticReplicaSync {
       if (delay > 0) this.prepareLocalCapture();
     }
   }
-  /** 后台只处理现有工作和变更通知，普通轮询、空闲维护与断线重订阅留给前台。 */
+  /** 受原生服务保护时可继续实时订阅，普通轮询与空闲维护仍留给前台。 */
+  private get canWatch(): boolean {
+    return this.#backgroundUntil === undefined || this.#backgroundUntil === Infinity;
+  }
   setBackgroundDeadline(until: number | undefined): void {
     if (this.#backgroundUntil === until) return;
     this.#backgroundUntil = until;
     this.#earlyIndex = undefined;
     if (!this.#running) return;
-    if (until === undefined) {
+    if (this.canWatch) {
       if (!this.#stopWatch && this.#watchState === "disconnected") this.bindWatch();
     } else {
       // 原生提交通知可能迟到。手动收尾只传已读取的数据，不再获取会补捕获的新发件页。
@@ -1724,7 +1727,7 @@ export class AutomaticReplicaSync {
     this.#stopWatch = undefined;
     this.#pushAvailable = false;
     this.#watchState = "unsupported";
-    if (this.#running && this.#configuration.autoSyncEnabled && this.#backgroundUntil === undefined)
+    if (this.#running && this.#configuration.autoSyncEnabled && this.canWatch)
       this.#stopWatch = this.provider.watch?.(
         this.libraryRoot,
         () => {
@@ -1760,10 +1763,7 @@ export class AutomaticReplicaSync {
             return;
           this.#pushAvailable = state !== "unsupported";
           if (state !== "connected") this.#earlyIndex = undefined;
-          if (
-            this.#backgroundUntil !== undefined &&
-            (state === "disconnected" || state === "reconnecting")
-          ) {
+          if (!this.canWatch && (state === "disconnected" || state === "reconnecting")) {
             this.deferWatch();
             return;
           }
@@ -2805,6 +2805,10 @@ export class AutomaticReplicaSync {
       return;
     if (this.#restoreReceipt) {
       this.#receipt = await this.observe("index-receipt", () => this.endpoint.transferReceipt!());
+      this.diagnostics.emit("transport", "summary", {
+        step: "index-receipt",
+        reason: this.#receipt ? "receipt-hit" : "receipt-miss",
+      });
       this.#savedReceipt = this.#receipt;
       this.#restoreReceipt = false;
     }

@@ -95,7 +95,7 @@ interface Session {
   suspended?: Promise<void>;
 }
 
-/** 短暂隐藏允许已就绪的会话收尾，显式暂停和切库直接释放。 */
+/** 已就绪的会话可以在后台接续，显式暂停和切库直接释放。 */
 export class MobileReplicaHost {
   readonly diagnostics: ReplicaDiagnostics;
   private queue: Promise<unknown> = Promise.resolve();
@@ -122,6 +122,7 @@ export class MobileReplicaHost {
   private background?: ReturnType<typeof startBackgroundTask> & {
     system: boolean;
     workId?: string;
+    drain?: string;
   };
   private configuration: ReplicaSyncConfiguration = defaultReplicaSyncConfiguration;
   private lastForeground = Number.NEGATIVE_INFINITY;
@@ -197,6 +198,31 @@ export class MobileReplicaHost {
   }
   async expireBackgroundTime(): Promise<void> {
     if (this.background && !this.background.system) await this.pause();
+  }
+  get backgroundDrain(): string | undefined {
+    return this.systemWorkEnabled && this.canPrepareInBackground
+      ? this.background?.drain
+      : undefined;
+  }
+  beginAndroidBackgroundTurn(): void {
+    // Activity 快速恢复又隐藏时，WebView 可能始终不可见。新时段须重新取得服务确认。
+    if (this.background?.until !== Infinity || isMobileForeground()) return;
+    const period = this.startBackgroundPeriod(undefined, undefined, Date.now());
+    this.session?.sync.setBackgroundDeadline(period.until);
+  }
+  setBackgroundRealtime(active: boolean): void {
+    const period = this.background;
+    if (!period?.drain || isMobileForeground()) return;
+    if (!active) {
+      if (period.until === Infinity)
+        void this.pause().catch(error => this.diagnostics.changed("lifecycle", "stop", {}, error));
+      return;
+    }
+    if (!this.backgroundDrain || period.until === Infinity) return;
+    // 原生服务持有本次时段，系统超时或服务撤销时由原生层先关闭网络。
+    period.cancel();
+    period.until = Infinity;
+    this.session?.sync.setBackgroundDeadline(period.until);
   }
   get canPrepareInBackground(): boolean {
     return (
@@ -431,7 +457,7 @@ export class MobileReplicaHost {
     if (!this.configuration.autoSyncEnabled) {
       clearTimeout(this.recoveryTimer);
       this.recoveryTimer = undefined;
-      if (this.background?.system) return this.pause();
+      if (this.background?.system || this.background?.until === Infinity) return this.pause();
     }
     if (!this.session) this.publish(this.state);
     this.session?.resources?.configure(this.configuration.resourceDownloadMode);
@@ -1108,15 +1134,20 @@ export class MobileReplicaHost {
     this.background?.cancel();
     this.background = undefined;
   }
-  private startBackgroundPeriod(systemBudget?: number, workId?: string) {
+  private startBackgroundPeriod(systemBudget?: number, workId?: string, hiddenSince?: number) {
     const period = {
-      ...startBackgroundTask(() => {
-        if (this.background === period)
-          void this.pause().catch(error =>
-            this.diagnostics.changed("lifecycle", "stop", {}, error)
-          );
-      }, systemBudget),
+      ...startBackgroundTask(
+        () => {
+          if (this.background === period)
+            void this.pause().catch(error =>
+              this.diagnostics.changed("lifecycle", "stop", {}, error)
+            );
+        },
+        systemBudget,
+        hiddenSince
+      ),
       system: systemBudget !== undefined,
+      drain: systemBudget === undefined ? crypto.randomUUID() : undefined,
       workId,
     };
     this.background = period;

@@ -5,6 +5,11 @@ import type { ReplicaDiagnosticSummary } from "@tau/database-replication/diagnos
 
 export type ReplicaWorkOutcome = "done" | "idle" | "retry" | "busy" | "stale";
 type Wake = { owner: string; id: string; upload: boolean };
+type Realtime = { owner: string; turn: number } & (
+  | { reset: true }
+  | { request: true }
+  | { drain: string; active: boolean }
+);
 const plugin = "replica-work";
 
 type UpgradeSample = NonNullable<ReplicaDiagnosticSummary["upgrade"]>;
@@ -57,28 +62,32 @@ export function bindMobileReplicaWork(host: MobileReplicaHost) {
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   if (!ios && !/Android/i.test(navigator.userAgent)) return () => undefined;
   const owner = crypto.randomUUID();
-  let turn = crypto.randomUUID();
+  let iosDrain = crypto.randomUUID();
+  let androidTurn = 0;
+  let serviceTurn: number | undefined;
   const listeners: PluginListener[] = [];
   let closed = false;
   let frozen = false;
   let unsubscribe: (() => void) | undefined;
   let active: { id: string; controller: AbortController } | undefined;
-  let configured: { enabled: boolean; pending: boolean; drain?: string } | undefined;
+  let configured: { enabled: boolean; pending: boolean; drain?: string; turn?: number } | undefined;
   let configuring = Promise.resolve();
   const report = (error: unknown) => host.diagnostics.changed("lifecycle", "state", {}, error);
   const configure = () => {
     const enabled = !closed && !frozen && host.systemWorkEnabled;
     const pending = enabled && host.systemUploadPending;
     const needsTime = ios && !closed && host.needsBackgroundTime;
-    if (needsTime && !configured?.drain) turn = crypto.randomUUID();
-    const drain = needsTime ? turn : undefined;
+    if (needsTime && !configured?.drain) iosDrain = crypto.randomUUID();
+    const turn = serviceTurn;
+    const drain = needsTime ? iosDrain : !ios && enabled ? host.backgroundDrain : undefined;
     if (
       configured?.enabled === enabled &&
       configured.pending === pending &&
+      configured.turn === turn &&
       configured.drain === drain
     )
       return;
-    const next = { enabled, pending, drain };
+    const next = { enabled, pending, drain, turn };
     configured = next;
     configuring = configuring
       .then(async () => {
@@ -91,12 +100,14 @@ export function bindMobileReplicaWork(host: MobileReplicaHost) {
   };
   const onVisibility = (foreground: boolean) => {
     // 快速切回再隐藏时，上一轮 UIKit 到期通知可能还在 WebView 队列里。
-    if (foreground) turn = crypto.randomUUID();
-    configure();
+    if (foreground && ios) iosDrain = crypto.randomUUID();
+    // 先让宿主建立或解除本次后台时段，避免订阅顺序决定原生授权。
+    queueMicrotask(configure);
   };
   // 页面冻结后仍能收到原生事件，但规划线程已无法回传结果。
   const onFreeze = () => {
     frozen = true;
+    host.setBackgroundRealtime(false);
     configure();
   };
   const onResume = () => {
@@ -147,6 +158,27 @@ export function bindMobileReplicaWork(host: MobileReplicaHost) {
       );
       if (closed) return expiry.unregister();
       listeners.push(expiry);
+    } else {
+      const realtime = await addPluginListener<Realtime>(plugin, "realtime", event => {
+        if (closed || frozen || event.owner !== owner || !event.turn || event.turn < androidTurn)
+          return;
+        if ("request" in event || "reset" in event) {
+          if (event.turn !== androidTurn) {
+            serviceTurn = undefined;
+            host.beginAndroidBackgroundTurn();
+          }
+          androidTurn = event.turn;
+          if ("request" in event) serviceTurn = event.turn;
+          configure();
+        } else if (
+          event.turn === serviceTurn &&
+          event.drain &&
+          event.drain === host.backgroundDrain
+        )
+          host.setBackgroundRealtime(event.active);
+      });
+      if (closed) return realtime.unregister();
+      listeners.push(realtime);
     }
     const wake = await addPluginListener<Wake>(
       plugin,

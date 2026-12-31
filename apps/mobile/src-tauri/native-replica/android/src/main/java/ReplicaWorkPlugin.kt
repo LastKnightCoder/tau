@@ -3,6 +3,7 @@ package app.tauri.replica_work
 import android.app.Activity
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.webkit.WebView
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -27,6 +28,7 @@ import java.util.concurrent.TimeUnit
 private const val PERIODIC = "tau.replica.periodic"
 private const val UPLOAD = "tau.replica.upload"
 private const val FIRST_CHECK_SECONDS = 35L
+private const val DRAIN_MS = 60_000L
 
 @TauriPlugin
 class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), DefaultLifecycleObserver {
@@ -38,6 +40,7 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
   private val main = Handler(Looper.getMainLooper())
   private val work by lazy { WorkManager.getInstance(activity.applicationContext) }
   private var stopped = false
+  private var turn = 0L
   private var owner: String? = null
   private var pending = false
   internal var period: String? = null
@@ -45,6 +48,8 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
   private var active: ReplicaRequest? = null
   private var runtime = WeakReference<WebView>(null)
   private var servicePeriod: String? = null
+  private var drain: String? = null
+  private var drainUntil = 0L
 
   override fun load(webView: WebView) {
     current.get()?.cancel()
@@ -55,7 +60,9 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
   }
 
   override fun onStop(owner: LifecycleOwner) {
-    if (current.get() !== this) return
+    if (current.get() !== this || stopped) return
+    turn++
+    drainUntil = SystemClock.elapsedRealtime() + DRAIN_MS
     network("background", "", 0L)
     stopped = true
     schedule()
@@ -98,9 +105,22 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
         owner = key
         pending = args.optBoolean("pending")
         schedule()
+        // Activity 可能在同一次页面隐藏期间多次停止，不能用上一轮的回执授权或撤销。
+        val tag = servicePeriod
+        if (stopped && tag != null && args.optLong("turn", 0L) == turn) {
+          val next = args.optString("drain").takeIf { !args.isNull("drain") && it.isNotBlank() }
+          if (drain != null && next != drain) {
+            endService(tag)
+            ReplicaSyncService.stop(activity)
+          } else if (drain == null && next != null && owns(tag) && SystemClock.elapsedRealtime() < drainUntil) {
+            drain = next
+            network("realtime", tag, 0L)
+            publishRealtime(true)
+          }
+        }
       } else if (owner == key) {
-        owner = null
         cancel()
+        owner = null
       }
       invoke.resolve()
     }
@@ -116,7 +136,8 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
       .setRequiresBatteryNotLow(true)
       .build()
     period = tag
-    // WebView 隐藏约一分钟后可能冻结，首次检查需留出合并时间。
+    trigger("realtime", JSObject().put("owner", owner).put("turn", turn).put("reset", true))
+    // 服务未能启动时，仍在短时收尾期间尝试首次检查。
     val check = PeriodicWorkRequest.Builder(ReplicaWorker::class.java, 15, TimeUnit.MINUTES)
       .setInitialDelay(if (pending) 900L else FIRST_CHECK_SECONDS, TimeUnit.SECONDS)
       .setConstraints(constraints).setInputData(data.build()).build()
@@ -130,8 +151,10 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
   }
 
   private fun cancel() {
-    val tag = period ?: return
-    endService(tag)
+    val tag = period
+    if (tag != null) endService(tag)
+    drainUntil = 0L
+    if (tag == null) return
     ReplicaSyncService.stop(activity)
     period = null
     active?.let { stop(it) }
@@ -143,19 +166,41 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
     stopped && owner != null && current.get() === this && period == tag
 
   // Activity 暂停了 WebView。只有同步服务或系统任务在途时才恢复宿主执行，页面仍不可见。
-  internal fun startServicePeriod(tag: String) {
-    if (!owns(tag)) return
+  internal fun startServicePeriod(tag: String): Boolean {
+    if (!owns(tag)) return false
+    if (servicePeriod == tag) return true
+    val remaining = drainUntil - SystemClock.elapsedRealtime()
+    if (remaining <= 0) return false
     servicePeriod = tag
     runtime.get()?.onResume()
+    trigger("realtime", JSObject().put("owner", owner).put("turn", turn).put("request", true))
+    // 只有当前宿主也确认了后台时段，才允许服务超过短时收尾期限。
+    main.postDelayed({
+      if (servicePeriod == tag && drain == null) {
+        endService(tag, expired = true)
+        ReplicaSyncService.stop(activity)
+      }
+    }, remaining)
+    return true
+  }
+
+  private fun publishRealtime(enabled: Boolean) {
+    trigger("realtime", JSObject().put("owner", owner).put("turn", turn).put("drain", drain).put("active", enabled))
   }
 
   internal fun endService(tag: String, expired: Boolean = false) {
     if (servicePeriod != tag) return
     servicePeriod = null
+    drainUntil = 0L
+    if (drain != null) {
+      network("release", tag, 0L)
+      if (stopped) publishRealtime(false)
+      drain = null
+    }
     val request = active
-    // 首次补传可能只剩几十秒。只给同一后台时段仍有待办的上传保留系统重试。
-    if (request != null) stop(request, expired && owns(tag) && pending && request.upload)
-    else if (stopped) runtime.get()?.onPause()
+    // 被服务超时打断的首次补传仍可重试，独立系统检查按自己的期限结束。
+    if (request != null && expired && owns(tag) && pending && request.upload) stop(request, retry = true)
+    else if (request == null && stopped) runtime.get()?.onPause()
   }
 
   internal fun begin(request: ReplicaRequest) {
@@ -188,7 +233,6 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
   private fun releaseWork() {
     active = null
     if (stopped && servicePeriod == null) runtime.get()?.onPause()
-    ReplicaSyncService.stop(activity)
   }
 
   @Command

@@ -1,4 +1,6 @@
 import { startMobileForeground } from "../../app/plugins/foreground";
+import { Channel } from "@tauri-apps/api/core";
+import { mockIPC } from "@tauri-apps/api/mocks";
 import { expect, it, vi } from "vitest";
 import { peer } from "../../../../desktop/src-electron/eval/replication/fixture";
 import {
@@ -219,7 +221,9 @@ it("本轮内的纯本机捕获不再触发补拉，核对期间追加的真实�
   }
 });
 
-it.each(["重复隐藏", "连接中断", "系统挂起", "系统唤醒", "仅原生事件", "旧版插件"])(
+const realtimeScenarios = ["实时服务中切回", "实时服务到期", "实时授权迟到", "实时服务被拒绝"];
+const drainScenarios = ["重复隐藏", "连接中断", "系统挂起", "系统唤醒", "仅原生事件", "旧版插件"];
+it.each([...drainScenarios, ...realtimeScenarios])(
   "后台收到实时修改，%s后回前台补齐遗漏",
   async scenario => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -237,8 +241,13 @@ it.each(["重复隐藏", "连接中断", "系统挂起", "系统唤醒", "仅原
     let root = "";
     let notify!: () => void;
     let disconnect!: () => void;
+    let reconnect!: () => void;
+    let holdDownload: (() => Promise<void>) | undefined;
     const actual: ReplicaObjectProvider = {
-      get: async name => objects.get(name),
+      get: async name => {
+        if (holdDownload && name.startsWith(root)) await holdDownload();
+        return objects.get(name);
+      },
       putImmutable: async (name, bytes) => {
         objects.set(name, bytes.slice());
       },
@@ -249,6 +258,7 @@ it.each(["重复隐藏", "连接中断", "系统挂起", "系统唤醒", "仅原
       watch(_prefix, changed, state) {
         notify = changed;
         disconnect = () => state?.("reconnecting");
+        reconnect = () => state?.("connected");
         subscriptions++;
         state?.("connected");
         return () => {
@@ -262,7 +272,10 @@ it.each(["重复隐藏", "连接中断", "系统挂起", "系统唤醒", "仅原
       close: async () => undefined,
       flushPageReceipt: async () => undefined,
     });
-    const config = { ...defaultReplicaSyncConfiguration, syncOnForeground: false };
+    const config = {
+      ...defaultReplicaSyncConfiguration,
+      syncOnForeground: scenario === "实时服务中切回",
+    };
     let waitForNetwork: Promise<void> | undefined;
     const host = new MobileReplicaHost(
       {
@@ -288,6 +301,29 @@ it.each(["重复隐藏", "连接中断", "系统挂起", "系统唤醒", "仅原
       },
       () => undefined
     );
+    const android = realtimeScenarios.includes(scenario);
+    let realtime: Channel<unknown> | undefined;
+    let owner: string | undefined;
+    const drains = new Map<number, { owner: string; drain: string; turn: number }>();
+    if (android) {
+      vi.stubGlobal("navigator", { userAgent: "Android", onLine: true });
+      vi.stubGlobal("__TAURI_INTERNALS__", {});
+      vi.stubGlobal("__TAURI_EVENT_PLUGIN_INTERNALS__", {});
+      mockIPC((command, args) => {
+        if (
+          args &&
+          "handler" in args &&
+          args.handler instanceof Channel &&
+          args.event === "realtime"
+        )
+          realtime = args.handler;
+        if (command.endsWith("|configure") && args && "owner" in args && args.enabled) {
+          owner = String(args.owner);
+          if (typeof args.drain === "string" && typeof args.turn === "number")
+            drains.set(args.turn, { owner, drain: args.drain, turn: args.turn });
+        }
+      });
+    }
     const stopForeground = startMobileForeground();
     const stop = bindMobileReplicaLifecycle(host);
     const publish = (title: string) => {
@@ -314,6 +350,92 @@ it.each(["重复隐藏", "连接中断", "系统挂起", "系统唤醒", "仅原
         visibility = "visible";
         document.dispatchEvent(new Event("visibilitychange"));
         await vi.waitFor(() => expect(titles()).toEqual(["while-hidden"]));
+        return;
+      }
+      if (android) {
+        await vi.advanceTimersByTimeAsync(0);
+        if (!realtime || !owner) throw new Error("未在 Android 注册后台同步");
+        realtime.onmessage({ owner, turn: 1, request: true });
+        await vi.advanceTimersByTimeAsync(0);
+        const previousDrain = drains.get(1);
+        if (!previousDrain) throw new Error("未确认 Android 首次后台时段");
+        if (scenario !== "实时授权迟到") realtime.onmessage({ ...previousDrain, active: true });
+        // 原生 Activity 可能在 WebView 保持隐藏时又完成一次前后台切换。
+        if (scenario === "实时服务到期") {
+          visibility = "visible";
+          document.dispatchEvent(new Event("visibilitychange"));
+          await vi.advanceTimersByTimeAsync(0);
+          visibility = "hidden";
+          document.dispatchEvent(new Event("visibilitychange"));
+        }
+        realtime.onmessage({ owner, turn: 2, reset: true });
+        if (scenario === "实时服务被拒绝") {
+          realtime.onmessage({ ...previousDrain, active: true });
+          await vi.advanceTimersByTimeAsync(65_000);
+          await vi.waitFor(() => expect(host.status.phase).toBe("stopped"));
+          return;
+        }
+        realtime.onmessage({ owner, turn: 2, request: true });
+        await vi.advanceTimersByTimeAsync(0);
+        const drain = drains.get(2);
+        if (!drain) throw new Error("未确认 Android 新后台时段");
+        if (scenario === "实时授权迟到") {
+          realtime.onmessage({ ...previousDrain, active: true });
+          realtime.onmessage({ ...drain, owner: "retired", active: true });
+          await vi.advanceTimersByTimeAsync(65_000);
+          await vi.waitFor(() => expect(host.status.phase).toBe("stopped"));
+          return;
+        }
+        realtime.onmessage({ ...drain, active: true });
+        realtime.onmessage({ owner, turn: 1, request: true });
+        realtime.onmessage({ ...previousDrain, active: false });
+        await vi.advanceTimersByTimeAsync(65_000);
+        disconnect();
+        publish("missed");
+        reconnect();
+        await vi.waitFor(() => expect(titles()).toEqual(["missed"]));
+        target.write(db => db.exec("INSERT INTO folders(title)VALUES('mobile')"));
+        const frame = target.frames().at(-1);
+        if (!frame) throw new Error("后台编辑未生成发件");
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(objects.has(`${root}${bytesHash(frame)}.bin`)).toBe(true);
+        if (scenario === "实时服务到期") {
+          const expired = drain;
+          realtime.onmessage({ ...expired, active: false });
+          await vi.waitFor(() => expect(host.status.phase).toBe("stopped"));
+          realtime.onmessage({ ...expired, active: true });
+          publish("late");
+          notify();
+          await vi.advanceTimersByTimeAsync(1000);
+          expect(titles()).toEqual(["missed", "mobile"]);
+          visibility = "visible";
+          document.dispatchEvent(new Event("visibilitychange"));
+          await vi.waitFor(() => expect(titles()).toEqual(["late", "missed", "mobile"]));
+          return;
+        }
+        // 在途下载切回前台时不能丢掉原订阅或重开传输。
+        let release!: () => void;
+        const pending = new Promise<void>(resolve => {
+          release = resolve;
+        });
+        let downloading = false;
+        holdDownload = () => {
+          downloading = true;
+          return pending;
+        };
+        publish("incoming");
+        notify();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(downloading).toBe(true);
+        // 服务端目录已列出，后续写入没有推送，前台补拉必须接在在途轮次之后。
+        publish("silent");
+        visibility = "visible";
+        document.dispatchEvent(new Event("visibilitychange"));
+        release();
+        await vi.waitFor(() =>
+          expect(titles()).toEqual(["incoming", "missed", "mobile", "silent"])
+        );
+        expect({ subscriptions, closed }).toEqual({ subscriptions: 1, closed: 0 });
         return;
       }
       publish("before-expiry");
@@ -389,6 +511,7 @@ it.each(["重复隐藏", "连接中断", "系统挂起", "系统唤醒", "仅原
     } finally {
       await stop();
       stopForeground();
+      if (android) vi.unstubAllGlobals();
       openWorker.mockReset();
       source.close();
       target.close();

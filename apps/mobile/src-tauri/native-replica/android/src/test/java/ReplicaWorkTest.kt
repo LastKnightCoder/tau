@@ -165,10 +165,12 @@ class ReplicaWorkTest {
     )
     val work = WorkManager.getInstance(context)
     val plugin = ReplicaWorkPlugin(activity.get())
-    plugin.network = { _, _, _ -> }
+    val network = mutableListOf<Pair<String, String>>()
+    plugin.network = { event, id, _ -> network.add(event to id) }
     plugin.load(WebView(activity.get()))
-    fun configure(owner: String, enabled: Boolean, pending: Boolean = true) {
-      val args = """{"owner":"$owner","enabled":$enabled,"pending":$pending}"""
+    fun configure(owner: String, enabled: Boolean, pending: Boolean = true, drain: String? = null, turn: Long = 0L) {
+      val args = JSONObject().put("owner", owner).put("enabled", enabled)
+        .put("pending", pending).put("drain", drain).put("turn", turn).toString()
       plugin.configure(Invoke(0, "configure", 1, 2, { _, _ -> }, args, ObjectMapper()))
       shadowOf(Looper.getMainLooper()).idle()
     }
@@ -187,10 +189,27 @@ class ReplicaWorkTest {
       assertEquals(previous, scheduled())
       val firstPeriod = requireNotNull(plugin.period)
       plugin.startServicePeriod(firstPeriod)
+      assertFalse(network.contains("realtime" to firstPeriod))
+      configure("first", true, drain = "hidden-first", turn = 1)
+      assertTrue(network.contains("realtime" to firstPeriod))
+      val check = ReplicaRequest(firstPeriod, false) { _, _, _ -> }
+      plugin.begin(check)
+      assertTrue(check.claim() > 0)
+      val result = """{"id":"${check.id}","outcome":"done"}"""
+      plugin.finish(Invoke(0, "finish", 1, 2, { _, _ -> }, result, ObjectMapper()))
+      shadowOf(Looper.getMainLooper()).idleFor(65, TimeUnit.SECONDS)
+      assertEquals("done", check.await())
+      // 定期检查完成不能通过 stopService 间接停掉仍在监听的前台服务。
+      val app = shadowOf(activity.get().application)
+      assertFalse(generateSequence { app.nextStoppedService }.any {
+        it.component?.className == ReplicaSyncService::class.java.name
+      })
+      assertFalse(network.contains("release" to firstPeriod))
       val draining = ReplicaRequest(firstPeriod, true) { _, _, _ -> }
       plugin.begin(draining)
       plugin.endService(firstPeriod, expired = true)
       assertEquals("retry", draining.await())
+      assertTrue(network.contains("release" to firstPeriod))
       configure("next", true)
       val next = scheduled()
       assertTrue(next.isNotEmpty())
@@ -204,11 +223,21 @@ class ReplicaWorkTest {
       shadowOf(Looper.getMainLooper()).idle()
       assertTrue(scheduled().isNotEmpty())
       val lastPeriod = requireNotNull(plugin.period)
+      // 页面可能始终隐藏，前一时段的确认不能保护新服务，也不能撤销新时段的授权。
+      configure("next", true, drain = "before-service", turn = 2)
       plugin.startServicePeriod(lastPeriod)
+      configure("next", true, drain = "hidden-stale", turn = 1)
+      assertFalse(network.contains("realtime" to lastPeriod))
+      configure("next", true, drain = "hidden-next", turn = 2)
+      assertTrue(network.contains("realtime" to lastPeriod))
+      configure("next", true, drain = "hidden-stale", turn = 1)
+      plugin.endService(firstPeriod, expired = true)
+      assertFalse(network.contains("release" to lastPeriod))
       val cancelled = ReplicaRequest(lastPeriod, true) { _, _, _ -> }
       plugin.begin(cancelled)
       configure("next", false)
       assertEquals("stopped", cancelled.await())
+      assertTrue(network.contains("release" to lastPeriod))
       assertTrue(scheduled().isEmpty())
     } finally {
       activity.destroy()
