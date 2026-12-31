@@ -34,6 +34,8 @@ export interface ReaderContextValue {
   noteTarget: NoteTarget | null;
   /** 钉住的笔记卡（记录 id） */
   pinned: number | null;
+  /** 从标注列表跳转后，等目标页确认笔记是否被折叠 */
+  pendingMarginJump: boolean;
   /** 从列表跳过来时闪一下的图钉（记录 id） */
   flashPin: number | null;
   /** 引用跳转闪烁 */

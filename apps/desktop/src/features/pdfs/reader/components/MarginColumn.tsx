@@ -131,6 +131,16 @@ export function MarginColumn({ page, paper }: MarginColumnProps) {
   );
   const topOf = new Map(slots.map(slot => [slot.id, slot.top]));
 
+  // 跨页跳转时先等页边实测，避免用估算高度判断笔记是否被折叠。
+  const jumpNote = reader.pendingMarginJump && notes.find(note => note.id === reader.pinned);
+  const jumpVisible = jumpNote && topOf.has(jumpNote.id);
+  useEffect(() => {
+    if (!jumpNote || height <= 0 || marginWidth <= 0) return;
+    if (!notes.every(note => heights[note.id] > 0)) return;
+    if (jumpVisible || reader.noteTarget) reader.setPinned(jumpNote.id);
+    else reader.openNote(jumpNote);
+  }, [jumpNote, jumpVisible, height, marginWidth, notes, heights, reader]);
+
   const target = reader.noteTarget?.pageIndex === pageIndex ? reader.noteTarget : null;
   const targetRecord = target?.objectId
     ? (reader.records.find(r => r.annotation.id === target.objectId) ?? null)

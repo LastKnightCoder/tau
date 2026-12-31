@@ -656,7 +656,11 @@ export function ReaderLayout({
 
   const [overlay, setOverlay] = useState<ReaderOverlay | null>(null);
   const [noteTarget, setNoteTarget] = useState<NoteTarget | null>(null);
-  const [pinned, setPinned] = useState<number | null>(null);
+  const [pin, setPin] = useState<{ id: number; pendingMarginJump: boolean } | null>(null);
+  const pinned = pin?.id ?? null;
+  const setPinned = useMemoizedFn((id: number | null) => {
+    setPin(id === null ? null : { id, pendingMarginJump: false });
+  });
   const [flashPin, setFlashPin] = useState<number | null>(null);
   const [flash, setFlash] = useState<PageHighlight | null>(null);
   const [landingFlash, setLandingFlash] = useState<{ pageIndex: number; y: number } | null>(null);
@@ -669,7 +673,11 @@ export function ReaderLayout({
   const [jumpHistory, setJumpHistory] = useState(EMPTY_JUMP_HISTORY);
   // 页边收起时页边草稿没有承载处，直接丢弃
   useEffect(() => {
-    if (!marginActive) setNoteTarget(current => (current?.objectId === null ? null : current));
+    if (marginActive) return;
+    setNoteTarget(current => (current?.objectId === null ? null : current));
+    setPin(current =>
+      current?.pendingMarginJump ? { ...current, pendingMarginJump: false } : current
+    );
   }, [marginActive]);
 
   const timers = useRef<number[]>([]);
@@ -833,21 +841,24 @@ export function ReaderLayout({
     };
   }, [jumpTextFallback, layoutReady, navigateToTextSearch, jumpNavigation]);
 
-  const jumpToRecord = useMemoizedFn((record: PdfAnnotation) => {
+  const jumpToRecord = useMemoizedFn((record: PdfAnnotation, source: "list" | "external") => {
     selection.clear();
     const rect = annotationRect(record);
     recordJump(Math.max(0, annotationPage(record) - 1), rect?.y ?? 0);
     scrollToRect(annotationPage(record), rect ?? undefined);
     setActiveRecordId(record.id);
     if (hasNote(record) || isMarginNote(record)) {
-      setPinned(record.id);
+      setPin({
+        id: record.id,
+        pendingMarginJump: source === "list" && marginActive && !noteTarget,
+      });
       setFlashPin(record.id);
       later(() => setFlashPin(current => (current === record.id ? null : current)), 1800);
-    } else if (record.type === "area") {
-      setOverlay({ kind: "area", recordId: record.id });
-    } else {
-      sync.selectRecord(record);
+      return;
     }
+    if (pin?.pendingMarginJump) setPinned(null);
+    if (record.type === "area") setOverlay({ kind: "area", recordId: record.id });
+    else sync.selectRecord(record);
   });
 
   const pendingAnnotation = useRef<number | null>(null);
@@ -861,7 +872,7 @@ export function ReaderLayout({
     const record = records.find(r => r.id === id);
     if (!record) return;
     pendingAnnotation.current = null;
-    jumpToRecord(record);
+    jumpToRecord(record, "external");
   }, [jumpAnnotationId, layoutReady, records, jumpToRecord]);
 
   /* ───────── 书签 ───────── */
@@ -1152,6 +1163,7 @@ export function ReaderLayout({
     overlay,
     noteTarget,
     pinned,
+    pendingMarginJump: marginActive && Boolean(pin?.pendingMarginJump),
     flashPin,
     flash,
     landingFlash,
@@ -2045,7 +2057,7 @@ export function ReaderLayout({
             recordJump(pageIndex, 0);
             stage.goToPage(pageIndex, { behavior: "smooth" });
           }}
-          onJumpAnnotation={jumpToRecord}
+          onJumpAnnotation={record => jumpToRecord(record, "list")}
           onDragAnnotation={readerValue.dragToBoard}
           onAnnotationToCard={record =>
             void convertMaterialToCard(
