@@ -73,6 +73,30 @@ afterEach(() => {
 });
 
 describe("数据表行级 FTS 索引与全局检索", () => {
+  it("旧版时间戳可按年份检索，异常日期不阻断其他字段入索引", async () => {
+    const tableId = insertTable(
+      [
+        { id: "title", title: "标题", type: "text", isPrimary: true },
+        { id: "date", title: "日期", type: "date" },
+      ],
+      [
+        { id: "legacy", title: "旧记录", date: new Date(2019, 5, 1).getTime() },
+        { id: "invalid", title: "仍可检索", date: { start: Number.MAX_SAFE_INTEGER, end: null } },
+        { id: "text", title: "未转换", date: "无效日期" },
+      ]
+    );
+    insertDatabaseItem("日志", tableId);
+
+    await reconcileDataTableRowsFts(mainDb, indexDb, () => false);
+    expect(diffDataTableFtsSources(mainDb, indexDb)).toEqual([]);
+    expect(searchDataTableRows(mainDb, indexDb, { keyword: "2019" })).toMatchObject([
+      { rowId: "legacy" },
+    ]);
+    expect(searchDataTableRows(mainDb, indexDb, { keyword: "仍可检索" })).toMatchObject([
+      { rowId: "invalid" },
+    ]);
+  });
+
   it("索引主列、单选选项名、关联行标题、关联内容标题与行内正文，并按标题 > 属性 > 正文排序", async () => {
     const authorTableId = insertTable(
       [{ id: "name", title: "姓名", type: "text", isPrimary: true }],

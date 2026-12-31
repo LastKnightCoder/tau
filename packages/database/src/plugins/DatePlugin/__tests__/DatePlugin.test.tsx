@@ -219,6 +219,27 @@ describe("日期单元格渲染", () => {
     render({ start: null, end: null }, {});
     expect(container.textContent).toBe("");
   });
+
+  // 行详情和看板可能直接传入存储值，旧版日期曾在格式化时抛出翻译参数异常。
+  it.each([0, NOW])("直接读取旧版时间戳 %i 与读取同日范围显示相同日期", timestamp => {
+    render(one(timestamp), {});
+    const title = container.firstElementChild?.getAttribute("title");
+    expect(title).toBeTypeOf("string");
+    render(timestamp, {});
+    expect(container.firstElementChild?.getAttribute("title")).toBe(title);
+  });
+});
+
+it("无效日期按空值处理，范围中仍有效的端点按原有单端规则展示", () => {
+  for (const invalid of [NaN, Infinity, Number.MAX_SAFE_INTEGER]) {
+    expect(describeDate(one(invalid), {}, NOW)).toBeNull();
+    expect(describeDate({ start: invalid, end: NOW }, { isRange: true }, NOW)).toEqual(
+      describeDate(one(NOW), {}, NOW)
+    );
+    expect(describeDate({ start: NOW, end: invalid }, { isRange: true }, NOW)).toMatchObject({
+      status: "open",
+    });
+  }
 });
 
 it("早期单个时间戳读作同一天的范围，保存仍归一化为范围", () => {

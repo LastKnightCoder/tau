@@ -3,7 +3,8 @@ import dayjs from "dayjs";
 import { DatePicker, DateRangePicker } from "@tau/ui";
 
 import { CellValue, ColumnDef } from "../../../types";
-import { DatePluginConfig, DateValue } from "../index";
+import { DatePluginConfig } from "../index";
+import { normalizeDateValue } from "../utils/dateUtils";
 import { useDatabaseI18n } from "../../../i18n";
 
 interface DateEditorProps {
@@ -20,7 +21,7 @@ const DateEditor: React.FC<DateEditorProps> = memo(
   ({ value, column, onCellValueChange, onFinishEdit, autoOpen = false }) => {
     const { t } = useDatabaseI18n();
     const config = column.config as DatePluginConfig | undefined;
-    const dateValue = value as DateValue;
+    const { start, end } = normalizeDateValue(value);
     const hasChangedRef = useRef(false);
     const [open, setOpen] = useState(autoOpen);
 
@@ -74,7 +75,7 @@ const DateEditor: React.FC<DateEditorProps> = memo(
     }, []);
 
     if (!isRange) {
-      const singleValue = dateValue?.start ? dayjs(new Date(dateValue.start)).format(format) : null;
+      const singleValue = start === null ? null : dayjs(start).format(format);
 
       return (
         <div className="bg-page box-border flex h-full w-full items-center px-1 [[data-row-multiline]_&]:items-start [[data-row-multiline]_&]:pt-1.5">
@@ -94,12 +95,12 @@ const DateEditor: React.FC<DateEditorProps> = memo(
     }
 
     const rangeValue: [string, string] | null =
-      dateValue?.start || dateValue?.end
-        ? [
-            dateValue.start ? dayjs(new Date(dateValue.start)).format(format) : "",
-            dateValue.end ? dayjs(new Date(dateValue.end)).format(format) : "",
-          ]
-        : null;
+      start === null && end === null
+        ? null
+        : [
+            start === null ? "" : dayjs(start).format(format),
+            end === null ? "" : dayjs(end).format(format),
+          ];
 
     return (
       <div className="bg-page box-border flex h-full w-full items-center px-1 [[data-row-multiline]_&]:items-start [[data-row-multiline]_&]:pt-1.5">

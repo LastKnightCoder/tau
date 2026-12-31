@@ -51,6 +51,23 @@ const startOfDay = (ts: number) => {
   return date.getTime();
 };
 
+// 有限数字也可能超出 Date 范围，相对日期还需要能计算本地零点。
+const timestampOrNull = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(startOfDay(value)) ? value : null;
+
+/** 行详情、卡片和全文索引可能直接读取存储值，和 afterLoad 共用同一转换。 */
+export function normalizeDateValue(value: unknown): DateValue {
+  if (typeof value === "number") {
+    // 早期版本把单个时间戳存为数字，读取时视作同一天的范围。
+    const timestamp = timestampOrNull(value);
+    return { start: timestamp, end: timestamp };
+  }
+  if (value && typeof value === "object" && "start" in value && "end" in value) {
+    return { start: timestampOrNull(value.start), end: timestampOrNull(value.end) };
+  }
+  return { start: null, end: null };
+}
+
 /** 自然日差 a - b；Math.round 吸收夏令时造成的 ±1 小时 */
 const dayDiff = (a: number, b: number) => Math.round((startOfDay(a) - startOfDay(b)) / DAY_MS);
 
@@ -67,8 +84,7 @@ const formatMonthDay = (t: DatabaseT, ts: number, withYear: boolean) => {
   return withYear ? t("date.yearMonthDay", values) : t("date.monthDay", values);
 };
 
-const weekdayKeyOf = (ts: number) =>
-  `date.weekday.${new Date(ts).getDay()}` as DatabaseMessageKey;
+const weekdayKeyOf = (ts: number) => `date.weekday.${new Date(ts).getDay()}` as DatabaseMessageKey;
 
 const formatFull = (t: DatabaseT, ts: number, showTime: boolean) =>
   `${formatMonthDay(t, ts, true)} ${t(weekdayKeyOf(ts))}${showTime ? ` ${formatTime(ts)}` : ""}`;
@@ -112,7 +128,12 @@ const formatRelative = (t: DatabaseT, ts: number, now: number) => {
     : t("date.agoSpan", { span: formatSpan(t, -diff) });
 };
 
-const describeSingle = (t: DatabaseT, ts: number, showTime: boolean, now: number): SingleDateDisplay => {
+const describeSingle = (
+  t: DatabaseT,
+  ts: number,
+  showTime: boolean,
+  now: number
+): SingleDateDisplay => {
   const diff = dayDiff(ts, now);
   const isPast = diff < 0 || (showTime && diff === 0 && ts < now);
   return {
@@ -212,22 +233,18 @@ const describeOpenRange = (
   title: t("date.sinceTitle", { full: formatFull(t, start, showTime) }),
 });
 
-export const isEmptyDateValue = (value: DateValue | null | undefined) =>
-  !value || (value.start === null && value.end === null);
-
 /**
  * 把日期值转换为单元格展示模型（文案 + 相对「现在」的状态），空值返回 null。
  * 非范围列只看 start；范围列的同日（不含时间）或首尾相同按单日期展示。
  * 文案经词典翻译；未传 t 时用包内中文兜底（独立渲染 / 旧测试口径）。
  */
 export const describeDate = (
-  value: DateValue | null | undefined,
+  value: unknown,
   { showTime = false, isRange = false }: DateDisplayOptions,
   now: number,
   t: DatabaseT = databaseFallbackT
 ): DateDisplay | null => {
-  if (!value || isEmptyDateValue(value)) return null;
-  const { start, end } = value;
+  const { start, end } = normalizeDateValue(value);
 
   if (!isRange) {
     return start === null ? null : describeSingle(t, start, showTime, now);

@@ -1,14 +1,9 @@
 import React, { memo } from "react";
 import { cn } from "@tau/ui";
 import { CellValue, ColumnDef } from "../../../types";
-import {
-  describeDate,
-  isEmptyDateValue,
-  RangeDateDisplay,
-  SingleDateDisplay,
-} from "../utils/dateUtils";
+import { describeDate, RangeDateDisplay, SingleDateDisplay } from "../utils/dateUtils";
 import { useMinuteClock } from "../hooks/useMinuteClock";
-import { DatePluginConfig, DateValue } from "../index";
+import { DatePluginConfig } from "../index";
 import { useDatabaseI18n } from "../../../i18n";
 import { TABLE_CELL_SLOT_CLASS } from "../../../views/TableView/cellLayout";
 
@@ -122,12 +117,10 @@ const RangeDate: React.FC<{ display: RangeDateDisplay }> = ({ display }) => {
   );
 };
 
-const DateView: React.FC<{ value: DateValue; config: DatePluginConfig | undefined }> = ({
-  value,
-  config,
-}) => {
+const DateView: React.FC<DateRendererProps> = ({ value, column }) => {
   const now = useMinuteClock();
   const { t } = useDatabaseI18n();
+  const config = column.config as DatePluginConfig | undefined;
   const display = describeDate(value, config ?? {}, now, t);
   if (!display) return <div className={CELL_CLASS} />;
   return (
@@ -142,15 +135,11 @@ const DateView: React.FC<{ value: DateValue; config: DatePluginConfig | undefine
 };
 
 const DateRenderer: React.FC<DateRendererProps> = memo(({ value, column }) => {
-  const dateValue = value as DateValue | null;
   // 空单元格不订阅分钟时钟
-  if (isEmptyDateValue(dateValue)) return <div className={CELL_CLASS} />;
-  return (
-    <DateView
-      value={dateValue as DateValue}
-      config={column.config as DatePluginConfig | undefined}
-    />
-  );
+  if (value == null || value === "" || (value.start === null && value.end === null)) {
+    return <div className={CELL_CLASS} />;
+  }
+  return <DateView value={value} column={column} />;
 });
 
 export default DateRenderer;
