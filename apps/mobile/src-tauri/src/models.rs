@@ -37,6 +37,35 @@ pub struct ActiveDatabaseResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DatabaseSyncState {
+    pub name: String,
+    pub version: u64,
+    pub is_incremental_synced: bool,
+    pub is_synced: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseDeleteInfo {
+    #[serde(flatten)]
+    pub state: DatabaseSyncState,
+    pub target_id: String,
+    pub estimated_bytes: u64,
+    pub shared_resources: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteDatabaseResponse {
+    pub deleted_database: String,
+    pub freed_bytes: u64,
+    pub shared_resources_kept: bool,
+    pub active_database: String,
+    pub databases: Vec<DatabaseItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CardListItem {
     pub id: i64,
     pub content_id: i64,

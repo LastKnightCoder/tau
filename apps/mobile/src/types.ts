@@ -32,6 +32,25 @@ export interface ActiveDatabaseResponse {
   replicaUpgradeRequired?: boolean;
 }
 
+export interface DatabaseSyncState extends DatabaseItem {
+  isIncrementalSynced: boolean;
+  isSynced: boolean;
+}
+
+export interface DatabaseDeleteInfo extends DatabaseSyncState {
+  targetId: string;
+  estimatedBytes: number;
+  sharedResources: boolean;
+}
+
+export interface DeleteDatabaseResponse {
+  deletedDatabase: string;
+  freedBytes: number;
+  sharedResourcesKept: boolean;
+  activeDatabase: string;
+  databases: DatabaseItem[];
+}
+
 export type CardListSort = "created" | "updated" | "words" | "links";
 
 export interface CardListItem {

@@ -1,6 +1,7 @@
 pub(crate) mod actor_replacement;
 mod data_change_events;
 mod data_changes;
+pub(crate) mod delete_database;
 mod document_task_identities;
 mod plugin_calendar_recurrence;
 mod plugin_task_recurrence;
@@ -442,6 +443,7 @@ pub fn create_database(app: AppHandle, name: String) -> Result<DatabaseItem, Str
 
 fn create_and_activate(app: &AppHandle, db_name: &str) -> Result<DatabaseItem, String> {
     let root = crate::setting::resolve_app_dir(app)?;
+    let _lease = replica_library_lock::acquire(&root, db_name)?;
     let target_key = database_name_key(db_name);
     let setting = load_or_init_setting(app)?;
     if get_database_items(&setting)

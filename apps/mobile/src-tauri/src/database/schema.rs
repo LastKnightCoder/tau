@@ -27,6 +27,7 @@ impl Drop for CachedConnection {
 }
 
 pub(super) fn ensure_main_file(root: &std::path::Path, name: &str) -> Result<Connection, String> {
+    super::delete_database::check_available(root, name)?;
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let initial = crate::setting::resolve_database_path_at(root, name)?;
     // 新建与候选发布共用库名租约；现有普通库连接不受候选安装阻塞。
@@ -166,6 +167,19 @@ pub(super) fn try_idle(name: &str) -> Option<ActiveConnection> {
         return None;
     }
     Some(ActiveConnection { _guard: guard })
+}
+
+pub(super) fn evict_cached_connection(name: &str) {
+    let Some(cache) = ACTIVE_CONNECTION_CACHE.get() else {
+        return;
+    };
+    let mut guard = match cache.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if guard.as_ref().is_some_and(|cached| cached.db_name == name) {
+        *guard = None;
+    }
 }
 
 pub struct ActiveConnection {

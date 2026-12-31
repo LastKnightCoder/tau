@@ -177,6 +177,15 @@ fn reconcile_state() -> &'static Mutex<ReconcileState> {
     RECONCILE_STATE.get_or_init(|| Mutex::new(ReconcileState::default()))
 }
 
+// 旧库后台任务可能在切库后重建索引目录。暂存与注销之间不接受新的重建任务。
+pub(super) fn idle_for_delete(name: &str) -> Result<impl Drop, String> {
+    let state = reconcile_state().lock().map_err(|_| "DB_DELETE_FAILED")?;
+    if state.running.contains(name) {
+        return Err("DB_DELETE_FAILED".into());
+    }
+    Ok(state)
+}
+
 fn find_all_text(value: &Value, out: &mut Vec<String>) {
     match value {
         Value::Object(map) => {

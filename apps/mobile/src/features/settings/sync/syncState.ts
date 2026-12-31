@@ -152,3 +152,16 @@ export function writeLastSyncTime(databaseName: string, time: number): void {
     // 存储不可用时只是不显示上次同步时间
   }
 }
+
+export function clearLastSyncTime(databaseName: string): void {
+  try {
+    const raw = window.localStorage.getItem(LAST_SYNC_STORAGE_KEY);
+    if (!raw) return;
+    const map = JSON.parse(raw) as Record<string, unknown>;
+    if (!(databaseName in map)) return;
+    delete map[databaseName];
+    window.localStorage.setItem(LAST_SYNC_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // 存储不可用时忽略
+  }
+}

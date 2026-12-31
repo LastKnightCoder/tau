@@ -38,8 +38,11 @@ import type {
   TagListResponse,
   UnifiedSearchResponse,
   CollaborationBinding,
+  DatabaseDeleteInfo,
   DatabaseItem,
   DatabaseListResponse,
+  DatabaseSyncState,
+  DeleteDatabaseResponse,
   DiaryEntry,
   HomeStats,
   DiaryListPayload,
@@ -372,6 +375,18 @@ export function openRecoveryLibrary(
 
 export function listDatabases() {
   return trackedInvoke<DatabaseListResponse>("list_databases");
+}
+
+export function listDatabaseSyncStates() {
+  return trackedInvoke<DatabaseSyncState[]>("list_database_sync_states");
+}
+
+export function inspectDatabaseDelete(name: string) {
+  return trackedInvoke<DatabaseDeleteInfo>("inspect_database_delete", { name });
+}
+
+export function deleteDatabase(name: string, targetId: string) {
+  return trackedInvoke<DeleteDatabaseResponse>("delete_database", { name, targetId });
 }
 
 /** 当前激活数据库文件大小（字节，含 WAL/SHM） */

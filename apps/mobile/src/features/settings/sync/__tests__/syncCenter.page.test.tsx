@@ -4,6 +4,7 @@ import { mobileLocaleSource } from "../../../../services/i18n";
 import { RepairPanel } from "../CaptureRepair";
 import { AutomaticSyncSection } from "../AutomaticSyncSection";
 import { syncTranslator } from "../i18n";
+import { settingsShellTranslator } from "../../shell.i18n";
 import { createStorageRuntime } from "../../__tests__/storageProviders";
 import { MobilePluginsContext } from "../../../../app/plugins/context";
 import { setActiveDatabase } from "../../../../services/database-runtime";
@@ -20,7 +21,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PageHost, RouterProvider, getNavigator } from "../../../../router";
 import { AppContext, type AppContextValue } from "../../../../app/AppContext";
-import type { ResourceSyncStatusFile, SettingCompat, SyncVersionResponse } from "../../../../types";
+import type {
+  DatabaseSyncState,
+  ResourceSyncStatusFile,
+  SettingCompat,
+  SyncVersionResponse,
+} from "../../../../types";
 import "../../../cards/pages/home.page";
 import "../../pages/settingsModule.page";
 import "../../pages/syncProvider.page";
@@ -32,6 +38,16 @@ const tauriMock = vi.hoisted(() => ({
   selectPluginProvider: vi.fn(),
   savePluginProviderConfig: vi.fn(),
   resourceSyncPlan: vi.fn(),
+  listDatabaseSyncStates: vi.fn(async (): Promise<DatabaseSyncState[]> => []),
+  inspectDatabaseDelete: vi.fn(async (name: string) => ({
+    name,
+    targetId: "local-target",
+    version: 0,
+    isIncrementalSynced: false,
+    isSynced: false,
+    estimatedBytes: 1024 * 1024,
+    sharedResources: false,
+  })),
   secrets: new Map<string, string>(),
   beforeBackup: vi.fn(async () => undefined),
 }));
@@ -92,6 +108,8 @@ vi.mock("../../../../services/tauri", async importOriginal => ({
   selectPluginProvider: tauriMock.selectPluginProvider,
   savePluginProviderConfig: tauriMock.savePluginProviderConfig,
   resourceSyncPlan: tauriMock.resourceSyncPlan,
+  inspectDatabaseDelete: tauriMock.inspectDatabaseDelete,
+  listDatabaseSyncStates: tauriMock.listDatabaseSyncStates,
 }));
 
 const toastSpies = vi.hoisted(() =>
@@ -211,6 +229,13 @@ function createApp(options: {
       isResourceSyncing: false,
     },
     handleCreateDatabase: vi.fn(async () => {}),
+    handleDeleteDatabase: vi.fn(async (name: string) => ({
+      deletedDatabase: name,
+      freedBytes: 1024 * 1024,
+      sharedResourcesKept: false,
+      activeDatabase: "工作资料.db",
+      databases: [{ name: "工作资料.db", version: 12 }],
+    })),
     handleSwitchDatabase: vi.fn(async () => {}),
     handleSaveSetting: vi.fn(async () => {}),
     handleCheckVersions: vi.fn(
@@ -766,6 +791,108 @@ describe("同步中心", () => {
     });
     await click(findButton("创建并切换", document.body));
     expect(app.handleCreateDatabase).toHaveBeenCalledWith("工作资料.db");
+  });
+
+  function databaseActions(name: string) {
+    const label = settingsShellTranslator.t("database.moreActions", { name });
+    return activePage()?.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`) ?? null;
+  }
+
+  async function openDatabaseActions(name: string, version: number) {
+    const { app } = createApp({ setting: makeSetting("s3", false), versions: null });
+    app.bootstrap.databases = {
+      activeDatabase: "工作资料.db",
+      databases: [
+        { name: "工作资料.db", version: 12 },
+        { name: `${name}.db`, version },
+      ],
+    };
+    mount(app);
+    await openCenter(app);
+    await click(findButton(syncTranslator.t("database"), activePage()));
+    await click(databaseActions(name));
+    const remove = () => findButton(settingsShellTranslator.t("database.action.delete"));
+    await vi.waitFor(() => expect(remove()).toBeInstanceOf(HTMLElement));
+    return { app, remove: remove() };
+  }
+
+  const deleteSubmit = () =>
+    document.querySelector<HTMLButtonElement>('form button[type="submit"]');
+
+  it("当前库不显示更多操作，非当前库打开操作菜单不触发切库", async () => {
+    const { app } = await openDatabaseActions("data", 0);
+    expect(databaseActions("工作资料")).toBeNull();
+    expect(app.handleSwitchDatabase).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { kind: "仅本机数据库", isIncrementalSynced: false },
+    { kind: "仅建立本机增量基线的数据库", isIncrementalSynced: true },
+  ])("$kind 需输入显示名后才可删除", async ({ isIncrementalSynced }) => {
+    tauriMock.inspectDatabaseDelete.mockResolvedValueOnce({
+      name: "data.db",
+      targetId: "checked-data",
+      version: 0,
+      isIncrementalSynced,
+      isSynced: false,
+      estimatedBytes: 2 * 1024 * 1024,
+      sharedResources: false,
+    });
+    const { app, remove } = await openDatabaseActions("data", 0);
+    await click(remove);
+    await vi.waitFor(() =>
+      expect(document.getElementById("delete-database-confirm-name")).toBeInstanceOf(
+        HTMLInputElement
+      )
+    );
+    expect(deleteSubmit()?.disabled).toBe(true);
+    const input = document.getElementById("delete-database-confirm-name") as HTMLInputElement;
+    const enterName = (value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          input,
+          value
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    enterName("data.db");
+    expect(deleteSubmit()?.disabled).toBe(true);
+    enterName(" DATA ");
+    expect(deleteSubmit()?.disabled).toBe(false);
+    await click(deleteSubmit());
+    expect(app.handleDeleteDatabase).toHaveBeenCalledWith("data.db", "checked-data");
+  });
+
+  it("已核实覆盖版本的数据库无需输入名称即可确认删除", async () => {
+    tauriMock.inspectDatabaseDelete.mockResolvedValueOnce({
+      name: "读书笔记.db",
+      targetId: "checked-reading",
+      version: 5,
+      isIncrementalSynced: false,
+      isSynced: true,
+      estimatedBytes: 4 * 1024 * 1024,
+      sharedResources: false,
+    });
+    const { app, remove } = await openDatabaseActions("读书笔记", 5);
+    await click(remove);
+    await vi.waitFor(() => expect(deleteSubmit()?.disabled).toBe(false));
+    expect(document.getElementById("delete-database-confirm-name")).toBeNull();
+    await click(deleteSubmit());
+    expect(app.handleDeleteDatabase).toHaveBeenCalledWith("读书笔记.db", "checked-reading");
+  });
+
+  it("单库预检失败时不能凭列表中的旧同步记录提交删除", async () => {
+    tauriMock.listDatabaseSyncStates.mockResolvedValueOnce([
+      { name: "data.db", version: 5, isIncrementalSynced: false, isSynced: true },
+    ]);
+    tauriMock.inspectDatabaseDelete.mockRejectedValueOnce(new Error("DB_DELETE_CHANGED"));
+    const { app, remove } = await openDatabaseActions("data", 5);
+    await click(remove);
+    await vi.waitFor(() =>
+      expect(document.querySelector('form [role="alert"]')).toBeInstanceOf(HTMLElement)
+    );
+    expect(document.querySelector('form button[type="submit"]:enabled')).toBeNull();
+    expect(app.handleDeleteDatabase).not.toHaveBeenCalled();
   });
 
   it("服务列表点选：云端已有数据时先确认再切换", async () => {

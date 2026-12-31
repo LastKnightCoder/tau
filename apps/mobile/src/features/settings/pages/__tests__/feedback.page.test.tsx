@@ -37,6 +37,13 @@ const appStub = {
   bootstrap: { databases: null, versions: null },
   resourceSync: { progress: null, statusFile: null, isResourceSyncing: false },
   handleCreateDatabase: async () => {},
+  handleDeleteDatabase: async () => ({
+    deletedDatabase: "",
+    freedBytes: 0,
+    sharedResourcesKept: false,
+    activeDatabase: "",
+    databases: [],
+  }),
   handleSwitchDatabase: async () => {},
   handleSaveSetting: async () => {},
   handleCheckVersions: async () => ({}),
