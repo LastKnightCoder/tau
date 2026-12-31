@@ -1,6 +1,7 @@
 // 正文定位与 Diff 审批改写宿主工具：
 // resolve_entity_content_id、find_content_ranges、apply_content_edit_operations。
 
+import { FIND_CONTENT_HELP, EDIT_CONTENT_HELP } from "@tau/ai/content-edit-help";
 import { toolExcerpt } from "@tau/ai/tool-output";
 import { captureContentWriteContext, assertContentWriteContext } from "../content-write-context";
 import { rememberContentApproval, takeContentApproval } from "./contentApproval";
@@ -188,8 +189,7 @@ export const resolveEntityContentIdTool: HostTool = {
 export const findContentRangesTool: HostTool = {
   name: "find_content_ranges",
   risk: "read",
-  description:
-    "在读取的同一快照中定位原文片段。优先传 get_content_markdown 返回的 snapshotId；未传快照时须传 target:{contentId}。支持 exact / normalized / fuzzy，后续编辑传入本次返回的 snapshotId 和 matchId。",
+  description: FIND_CONTENT_HELP,
   inputSchema: objectSchema(
     {
       target: contentTargetSchema,
@@ -280,7 +280,8 @@ export const applyContentEditOperationsTool: HostTool = {
   name: "apply_content_edit_operations",
   risk: "write",
   description:
-    "对 Tau Markdown 正文执行批量编辑（insert / delete / replace）或全文改写。先用 get_content_markdown 或 find_content_ranges 读取并传入 snapshotId；局部精确修改优先用 match-id，整块替换用 block-id，整篇改写先读到 nextRange 为空并拼接各页，再用 full-document 并保留版本头，普通 Markdown 请包入 tau-md 围栏（空文档可直接提交）。全文插入用 start/end，局部插入用 before/after。确认前会向用户展示 Diff 审批卡；dryRun=true 时仅预演不落库。",
+    EDIT_CONTENT_HELP +
+    "全文插入用 start/end，局部插入用 before/after。提交前向用户展示 Diff 审批卡。",
   inputSchema: objectSchema(
     {
       target: contentTargetSchema,

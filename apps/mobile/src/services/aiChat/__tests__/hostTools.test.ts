@@ -322,6 +322,25 @@ it("内置技能可被技能注册表解析，含 database-schema 与 tau-docs �
   expect(mobileDoc).not.toContain("::demo{");
 });
 
+it("手机端仅允许当前快照选中的原生语法技能读取自己的节点资料", async () => {
+  const skills = new AiSkillRegistry();
+  skills.registerSource(internalSkillSource);
+  const id = "internal:tau-markdown";
+  const path = "references/table.md";
+  const ordinary = await skills.capture(["internal:markdown"]);
+  await expect(ordinary.readResource(id, path)).rejects.toMatchObject({
+    code: "AI_SKILL_UNAVAILABLE",
+  });
+  const snapshot = await skills.capture([id]);
+  const guide = await snapshot.load(id);
+  expect(guide.instructions).toContain(path);
+  const table = await snapshot.readResource(id, path);
+  expect(guide.instructions).not.toContain(table.trim());
+  await expect(snapshot.readResource(id, "../markdown/SKILL.md")).rejects.toMatchObject({
+    code: "AI_SKILL_RESOURCE_INVALID",
+  });
+});
+
 it("系统提示带会话日期，并说明写入需确认", () => {
   const prompt = buildChatSystemPrompt(new Date(2026, 9, 30, 9, 5));
   expect(prompt).toContain("今天日期：2026-10-30");

@@ -1,7 +1,7 @@
 // 只读宿主工具：工具名、入参与桌面同名同义；移动端能力不同处在描述里写明。
 
-import { TOOL_PAGE_HELP, TOOL_RANGE_SCHEMA, toolTextPage } from "@tau/ai/tool-output";
-import { TAU_MARKDOWN_HELP } from "@tau/markdown";
+import { TOOL_RANGE_SCHEMA, toolTextPage } from "@tau/ai/tool-output";
+import { READ_CONTENT_HELP } from "@tau/ai/content-edit-help";
 import { richTextPlainText } from "../../utils/richTextText";
 import { captureContentWriteContext, assertContentWriteContext } from "../content-write-context";
 import * as tauri from "../tauri";
@@ -150,10 +150,7 @@ export async function resolveContentOwner(
 export const getContentMarkdownTool: HostTool = {
   name: "get_content_markdown",
   risk: "read",
-  description:
-    "根据 contentId 获取可逆的 Tau Markdown 正文，并返回供后续定位与编辑使用的 snapshotId 与 documentHash。续读时沿用 snapshotId，将 nextRange 作为 range；全文改写前须按顺序拼接所有页的 markdown。注意：仅支持 contents.contentId，若只有 cardId/articleId 等请先调 resolve_entity_content_id。" +
-    TOOL_PAGE_HELP +
-    TAU_MARKDOWN_HELP,
+  description: READ_CONTENT_HELP + "同时返回 documentHash 供冲突校验。",
   inputSchema: objectSchema(
     {
       contentId: {

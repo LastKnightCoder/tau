@@ -35,8 +35,8 @@ import { getVideoNoteItemById } from "@/commands/video-note-item";
 import { isElectron } from "@/electron";
 import { findContentBlockPath } from "@/services/content-editing/locator";
 import { getSnapshot, retainSnapshot } from "@/services/content-editing/snapshot-store";
-import { TOOL_PAGE_HELP, TOOL_RANGE_SCHEMA, toolExcerpt, toolTextPage } from "@tau/ai/tool-output";
-import { TAU_MARKDOWN_HELP } from "@tau/markdown";
+import { TOOL_RANGE_SCHEMA, toolExcerpt, toolTextPage } from "@tau/ai/tool-output";
+import { READ_CONTENT_HELP, FIND_CONTENT_HELP, EDIT_CONTENT_HELP } from "@tau/ai/content-edit-help";
 
 const reviewToolExecution = {
   timeoutMs: null,
@@ -477,9 +477,8 @@ export const contentEditToolsProvider: MCPProviderDefinition = {
       name: "get_content_markdown",
       risk: "read",
       description:
-        "根据 contentId 获取可逆的 Tau Markdown 正文。续读须沿用 snapshotId 和原 blockId（如有），将 nextRange 作为 range，按顺序拼接 markdown。全文改写前须读完全文，不能把单页当作全文。仅支持 contents.contentId。遇到查询块时先读取 query-database Skill。" +
-        TOOL_PAGE_HELP +
-        TAU_MARKDOWN_HELP,
+        READ_CONTENT_HELP +
+        "按 blockId 读取单块时续读须保留该 ID。遇到查询块先查阅 query-database Skill。",
       parameters: {
         type: "object",
         properties: {
@@ -581,8 +580,7 @@ export const contentEditToolsProvider: MCPProviderDefinition = {
     {
       name: "find_content_ranges",
       risk: "read",
-      description:
-        "在读取的同一快照中定位原文。优先传 get_content_markdown 返回的 snapshotId；未传快照时须传 target:{contentId:编号}。支持 exact/normalized/fuzzy，后续编辑使用本次返回的 snapshotId 和 matchId。",
+      description: FIND_CONTENT_HELP,
       parameters: {
         type: "object",
         properties: {
@@ -728,7 +726,8 @@ export const contentEditToolsProvider: MCPProviderDefinition = {
       name: "apply_content_edit_operations",
       risk: "write",
       description:
-        "对 Tau Markdown 正文执行批量编辑（insert/delete/replace），也是全文改写的唯一入口。先用 get_content_markdown 或 find_content_ranges 读取并传入 snapshotId；现有原生块必须保留容器、字段和围栏。新增或重写大段普通 Markdown（标题/列表/多段）可使用 ```tau-md 围栏（放顶层或块级容器内，不能放在 paragraph/header 内），单段行内格式用 ```tau-inline；禁止把 Markdown 放进 tau-text（tau-text 绝不解析格式）。精确替换使用 match-id；表格样式按 get_content_markdown 的说明编辑原生块，列颜色、对齐和标题开关修改 table 属性，行颜色才修改 table-row 的 color。删除整表要覆盖完整的 :::tau 容器，用 collabId 区别同文表格。整篇改写先读到 nextRange 为空并拼接各页，再使用 full-document 并保留版本头（完全空白的文档可直接提交普通 Markdown）；tau-meta 可省略或只携带本次用到的契约，其余自动沿用原文，已有契约不可修改。SCOPE_CONFLICT 时用返回的 blockId 调用 get_content_markdown 重读目标，再基于当前正文决定是否生成新操作。COMMIT_PENDING 表示平台尚未确认上次修改，请说明哪些结果待确认，结束本轮重试。下次编辑会自动核对。手动确认模式下工具会等待审阅。",
+        EDIT_CONTENT_HELP +
+        "手动确认模式会等待审阅。SCOPE_CONFLICT 时用返回的 blockId 重读目标，再决定是否重新编辑。COMMIT_PENDING 表示上次修改待确认，说明待确认结果并停止本轮重试，下次编辑会自动核对。",
       execution: reviewToolExecution,
       parameters: {
         type: "object",

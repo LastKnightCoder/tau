@@ -6,7 +6,6 @@ export { encodeTauMarkdown } from "./encode.ts";
 export { decodeTauMarkdown } from "./decode.ts";
 export {
   TAU_MARKDOWN_HEADER,
-  TAU_MARKDOWN_HELP,
   isTauMarkdown,
   isTauBlockMarkdown,
   type TauMarkdownOptions,

@@ -18,6 +18,7 @@
     "./query-database": "./src/query-database.ts",
     "./skills/internal/*.md": "./src/skills/internal/*.md",
     "./mcp": "./src/mcp/index.ts",
+    "./content-edit-help": "./src/content-edit-help.ts",
     "./tool-output": "./src/tool-output.ts",
     "./tool-identity": "./src/tool-identity.ts",
     "./plugin-quota": "./src/plugin-quota.ts",

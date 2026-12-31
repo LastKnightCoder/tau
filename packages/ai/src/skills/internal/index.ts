@@ -4,6 +4,7 @@ import knowledgeBaseReadme from "./knowledge-base.md?raw";
 import markdownReadme from "./markdown.md?raw";
 import mindmapReadme from "./mindmap.md?raw";
 import queryDatabaseReadme from "./query-database.md?raw";
+import { TAU_MARKDOWN_PATHS, TAU_MARKDOWN_README } from "./tau-markdown.generated";
 import { QUERY_DATABASE_REFERENCE } from "../../query-database";
 import {
   USER_DOCS_SKILL_README,
@@ -48,9 +49,21 @@ export const INTERNAL_SKILLS: readonly InternalSkillDefinition[] = [
     readmeContent: databaseSchemaReadme,
   },
   {
+    folderName: "tau-markdown",
+    name: "Tau Markdown 原生正文",
+    description: "编辑 Tau 原生正文的结构、格式或节点属性时使用。含无损回写语法和按需节点参考。",
+    readmeContent: TAU_MARKDOWN_README,
+    resourcePaths: TAU_MARKDOWN_PATHS,
+    async readResource(relativePath) {
+      const { resources } = await import("./tau-markdown-resources.generated");
+      return Object.hasOwn(resources, relativePath) ? resources[relativePath] : undefined;
+    },
+  },
+  {
     folderName: "markdown",
     name: "Markdown 扩展语法",
-    description: "编辑或创建文档时使用 Markdown 扩展语法",
+    description:
+      "编写普通 Markdown 的行内指令、容器块和扩展代码块时使用。编辑已有原生节点请查 tau-markdown。",
     readmeContent: markdownReadme,
   },
   {

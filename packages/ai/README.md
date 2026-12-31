@@ -13,6 +13,7 @@
 | `@tau/ai/flashcards`            | 两端简答题评判的提示词、结果类型与 JSON 校验              |
 | `@tau/ai/runtime`               | AiRuntime、宿主存储端口、运行/单发结果与订阅协议          |
 | `@tau/ai/tools`                 | 工具注册快照、参数校验、权限、审批与代次撤销              |
+| `@tau/ai/content-edit-help`     | 两端正文读取、定位和修改工具的通用操作说明                |
 | `@tau/ai/tool-output`           | 工具文本限长、分页与续读范围                              |
 | `@tau/ai/skills`                | SKILL.md 来源、目录、按需加载与参考资料读取               |
 | `@tau/ai/mcp`                   | 官方 SDK Streamable HTTP 客户端与工具注册适配             |

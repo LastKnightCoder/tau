@@ -44,6 +44,22 @@ describe("内置 Skill 附属参考资料读取", () => {
     });
   });
 
+  it("从原生语法目录读取表格资料，停用后不能沿用已知路径读取", async () => {
+    const folderName = "tau-markdown";
+    const args = { folderName, relativePath: "references/table.md" };
+    const guide = await runTool("get_skill_readme", { folderName });
+    expect(guide.content).toContain(args.relativePath);
+    const page = await runTool("read_skill_file", args);
+    expect(page.success).toBe(true);
+    expect(guide.content).not.toContain(page.content);
+    expect(
+      await runTool("read_skill_file", { folderName, relativePath: "references/missing.md" })
+    ).toMatchObject({ success: false });
+    useSkillStore.getState().setEnabled(folderName, false);
+    expect(await runTool("get_skill_readme", { folderName })).toMatchObject({ success: false });
+    expect(await runTool("read_skill_file", args)).toMatchObject({ success: false });
+  });
+
   it("read_skill_file 可按相对路径读取内置 tau-docs 参考文档，并拒绝越界与不存在的路径", async () => {
     const aiResult = await runTool("read_skill_file", {
       folderName: "tau-docs",
