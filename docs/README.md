@@ -139,7 +139,7 @@ Notebook 阅读、跨资料检索、摘录与测验导入闪卡的契约见[桌�
 
 [桌面端 PDF 管理增强](./tasks/pdf-management/README.md) 记录层级标签、阅读状态、批量整理、目录导入与轻量书目信息的需求、方案及交互设计稿。
 
-[桌面音视频笔记更换直链](./tasks/remote-media-links.md) 记录直链失效后的恢复入口和验证边界。
+[音视频笔记更换直链](./tasks/remote-media-links.md) 记录直链失效后的恢复入口和验证边界。
 
 [桌面端音视频笔记管理](./tasks/media-note-management/README.md) 记录独立音视频笔记库、层级标签与观看/收听状态、批量整理、多源导入、项目解耦与复用项目详情页的分阶段方案及交互设计稿。
 

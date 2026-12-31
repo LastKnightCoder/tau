@@ -187,6 +187,16 @@ pub struct MediaNoteUpdateMetaPayload {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MediaNoteRelinkPayload {
+    pub kind: MediaNoteKind,
+    pub id: i64,
+    pub create_time: i64,
+    pub expected_url: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MediaNoteBatchUpdatePayload {
     pub refs: Vec<MediaNoteRef>,
     pub watch_status: Option<String>,
@@ -934,6 +944,48 @@ fn watch_transition(
     Ok((next.to_owned(), previous.to_owned(), suppressed))
 }
 
+fn relink_remote_in(conn: &mut Connection, payload: MediaNoteRelinkPayload) -> Result<(), String> {
+    // 音频由系统播放器直读，视频遵循原生代理的地址限制。
+    if !safe_remote(&payload.url)
+        || (payload.kind == MediaNoteKind::Video
+            && !url::Url::parse(&payload.url)
+                .is_ok_and(|url| crate::media_network::allowed_url(&url)))
+    {
+        return Err("MEDIA_INVALID_SOURCE".into());
+    }
+    let tx = super::capture::transaction(conn)
+        .map_err(|e| db_err("MEDIA_UPDATE_FAILED", "begin transaction", e))?;
+    let sql = format!(
+        "UPDATE {} SET meta_info=json_set(meta_info,'$.url',?1)
+         WHERE id=?2 AND create_time=?3 AND json_extract(meta_info,'$.type')='remote'
+           AND json_extract(meta_info,'$.url')=?4",
+        payload.kind.table()
+    );
+    let changed = tx
+        .execute(
+            &sql,
+            params![
+                payload.url,
+                payload.id,
+                payload.create_time,
+                payload.expected_url
+            ],
+        )
+        .map_err(|e| db_err("MEDIA_UPDATE_FAILED", "update remote URL", e))?;
+    if changed != 1 {
+        return Err("MEDIA_SOURCE_CHANGED".into());
+    }
+    write_operation(
+        &tx,
+        payload.kind.project_item_type(),
+        "update",
+        payload.id,
+        now_millis(),
+    )?;
+    tx.commit()
+        .map_err(|e| db_err("MEDIA_UPDATE_FAILED", "commit transaction", e))
+}
+
 fn update_media_meta_in(
     conn: &mut Connection,
     payload: MediaNoteUpdateMetaPayload,
@@ -1488,6 +1540,16 @@ pub async fn media_note_create(
 }
 
 #[tauri::command]
+pub fn media_note_relink_remote(
+    app: AppHandle,
+    payload: MediaNoteRelinkPayload,
+    context: DatabaseCommandContext,
+) -> Result<(), String> {
+    let mut conn = open_scoped_database(&app, Some(&context))?;
+    relink_remote_in(&mut conn, payload)
+}
+
+#[tauri::command]
 pub async fn media_note_update_meta(
     app: AppHandle,
     mut payload: MediaNoteUpdateMetaPayload,
@@ -1621,6 +1683,117 @@ mod tests {
         ))
         .unwrap();
         conn
+    }
+
+    #[test]
+    fn relinking_remote_media_preserves_notes_progress_and_captures_only_the_accepted_change() {
+        for kind in [MediaNoteKind::Audio, MediaNoteKind::Video] {
+            let mut db = setup_db();
+            let old = "https://example.org/media?sig=old";
+            let lan = "http://192.168.1.9/media?sig=a%2Bb&part=2";
+            let created = create_media_note_in(
+                &mut db,
+                serde_json::from_value(serde_json::json!({
+                    "kind": kind, "title": "第一节", "durationMs": 60000,
+                    "metaInfo": { "type": "remote", "url": old, "title": "课程" }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let id = created.entry.id;
+            let before = save_transcript_in(
+                &mut db,
+                MediaSaveTranscriptPayload {
+                    kind,
+                    id,
+                    revision: created.revision,
+                    transcript: "开场".into(),
+                    transcript_segments: serde_json::json!([{"start":0,"end":1000,"text":"开场"}]),
+                },
+            )
+            .unwrap();
+            record_progress_in(
+                &mut db,
+                MediaProgressPayload {
+                    kind,
+                    id,
+                    position_ms: 24000,
+                    duration_ms: None,
+                    auto_complete: Some(true),
+                },
+            )
+            .unwrap();
+            super::super::capture::enable_for_test(&mut db, &[kind.table()]);
+            let replacement = |url: &str| {
+                serde_json::from_value(serde_json::json!({
+                    "kind": kind, "id": id, "createTime": created.entry.create_time,
+                    "expectedUrl": old, "url": url
+                }))
+                .unwrap()
+            };
+            let new = match kind {
+                MediaNoteKind::Audio => lan,
+                MediaNoteKind::Video => {
+                    assert!(relink_remote_in(&mut db, replacement(lan)).is_err());
+                    "https://example.org/media?sig=a%2Bb&part=2"
+                }
+            };
+            relink_remote_in(&mut db, replacement(new)).unwrap();
+            assert!(relink_remote_in(&mut db, replacement("https://example.org/late")).is_err());
+            let after = get_media_detail_in(&db, kind, id).unwrap();
+            assert_eq!(after.entry.source_path, new);
+            assert_eq!(after.meta_info["title"], "课程");
+            assert_ne!(after.revision.source_hash, before.revision.source_hash);
+            assert_eq!(after.entry.create_time, before.entry.create_time);
+            assert_eq!(after.entry.update_time, before.entry.update_time);
+            assert_eq!(
+                after.note_items[0].content_id,
+                before.note_items[0].content_id
+            );
+            assert_eq!(after.transcript_segments, before.transcript_segments);
+            assert_eq!(after.entry.last_position_ms, 24000);
+            assert_eq!(after.entry.watch_status, "watching");
+            assert_eq!(super::super::capture::pending_for_test(&db), 1);
+        }
+    }
+
+    #[test]
+    fn remote_relink_refuses_stale_or_invalid_targets_and_rolls_back_if_logging_fails() {
+        let mut db = setup_db();
+        let old = "https://example.org/episode";
+        let entry = create_audio(&mut db, serde_json::json!({"type":"remote","url":old}))
+            .unwrap()
+            .entry;
+        let plugin = create_audio(&mut db, serde_json::json!({"type":"provider","url":old}))
+            .unwrap()
+            .entry;
+        let request = |target: &MediaNoteEntry| MediaNoteRelinkPayload {
+            kind: target.kind,
+            id: target.id,
+            create_time: target.create_time,
+            expected_url: old.into(),
+            url: "https://example.org/new".into(),
+        };
+        super::super::capture::enable_for_test(&mut db, &["audio_note_sources"]);
+        let mut stale = request(&entry);
+        stale.create_time += 1;
+        assert!(relink_remote_in(&mut db, stale).is_err());
+        assert!(relink_remote_in(&mut db, request(&plugin)).is_err());
+        for url in ["file:///tmp/a", "https://user@example.org/a", "https://"] {
+            let mut invalid = request(&entry);
+            invalid.url = url.into();
+            assert!(relink_remote_in(&mut db, invalid).is_err());
+        }
+        db.execute_batch(
+            "CREATE TEMP TRIGGER fail_log BEFORE INSERT ON operation
+             BEGIN SELECT RAISE(ABORT, 'operation failure'); END;",
+        )
+        .unwrap();
+        let err = relink_remote_in(&mut db, request(&entry)).unwrap_err();
+        assert!(err.contains("operation failure"));
+        let unchanged = get_media_detail_in(&db, entry.kind, entry.id).unwrap();
+        assert_eq!(unchanged.entry.source_path, old);
+        assert_eq!(super::super::capture::pending_for_test(&db), 0);
     }
 
     #[test]

@@ -295,6 +295,18 @@ export async function createMediaNote(
   return detail;
 }
 
+export function relinkRemoteMediaNote({
+  context,
+  ...payload
+}: MediaNoteRef & {
+  createTime: number;
+  expectedUrl: string;
+  url: string;
+  context: ContentWriteContext;
+}): Promise<void> {
+  return invokeMedia("media_note_relink_remote", { payload }, context);
+}
+
 export function updateMediaNoteMeta(payload: MediaNoteUpdateMetaPayload): Promise<MediaNoteEntry> {
   const { context, ...input } = payload;
   return invokeMedia("media_note_update_meta", { payload: input }, context);

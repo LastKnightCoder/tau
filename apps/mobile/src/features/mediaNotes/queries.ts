@@ -11,6 +11,7 @@ import {
   listMediaNotes,
   mediaNoteChats,
   recordMediaNoteProgress,
+  relinkRemoteMediaNote,
   renameMediaNoteTab,
   saveMediaNoteTranscript,
   suppressMediaNoteAutoComplete,
@@ -127,6 +128,20 @@ export function useMediaNoteMutations() {
       return updateMediaNoteMeta(payload);
     },
     onSuccess: invalidateAll,
+  });
+
+  const relinkRemote = useMutation({
+    networkMode: "always",
+    mutationFn: (payload: Parameters<typeof relinkRemoteMediaNote>[0]) => {
+      check();
+      return relinkRemoteMediaNote(payload);
+    },
+    onSettled: (_, __, { context, kind, id }) => {
+      void queryClient.invalidateQueries({ queryKey: mediaNotesListKey(context.database) });
+      void queryClient.invalidateQueries({
+        queryKey: mediaNoteDetailKey(context.database, kind, id),
+      });
+    },
   });
 
   const batchUpdate = useMutation({
@@ -260,6 +275,7 @@ export function useMediaNoteMutations() {
   return {
     create,
     updateMeta,
+    relinkRemote,
     batchUpdate,
     recordProgress,
     suppressAutoComplete,

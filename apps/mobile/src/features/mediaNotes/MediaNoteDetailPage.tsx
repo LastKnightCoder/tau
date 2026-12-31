@@ -100,6 +100,7 @@ import { useVideoFullscreen } from "./useVideoFullscreen";
 import { registerActiveMediaPlayer } from "./editor/videoRefExtensions";
 import { MediaNoteEditor, type MediaNoteEditorHandle } from "./components/MediaNoteEditor";
 import { MediaTranscriptView } from "./components/MediaTranscriptView";
+import { RemoteMediaRelinkDialog } from "./components/RemoteMediaRelinkDialog";
 import { MediaDetailMetaPill, MediaMetaSheet } from "./components/MediaMetaSheet";
 import { PageHeader, PageHeaderButton, PageHeaderTextButton } from "../../components/PageHeader";
 import MobileConfirmDialog from "../../components/MobileConfirmDialog";
@@ -199,6 +200,8 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     { id: number; title: string } | undefined
   >(undefined);
   const [metaSheetOpen, setMetaSheetOpen] = useState(false);
+  const [relinkTarget, setRelinkTarget] = useState<string>();
+  const closeRelink = useCallback(() => setRelinkTarget(undefined), []);
 
   // 播放状态
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
@@ -394,6 +397,26 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const automatic =
     useContext(AppContext)?.syncSettings?.safeSetting?.misc?.video?.autoCacheOnPlay === true;
   const libraryVideo = activeDatabase() + "|" + sourceKey;
+  const remoteIdentity =
+    entry?.sourceKind === "remote"
+      ? JSON.stringify([activeDatabase(), entry.key, entry.createTime])
+      : undefined;
+  const remoteSource =
+    remoteIdentity &&
+    !String(detailError).includes("MEDIA_NOT_FOUND") &&
+    pageContext?.phase !== "paused"
+      ? remoteIdentity + "|" + sourceKey
+      : undefined;
+  useEffect(() => {
+    if (relinkTarget && relinkTarget !== remoteSource) closeRelink();
+  }, [relinkTarget, remoteSource, closeRelink]);
+  const openRelink = remoteSource
+    ? () => {
+        videoScreen.exit();
+        setRelinkTarget(remoteSource);
+      }
+    : undefined;
+  const previousRemote = useRef<{ identity: string; sourceKey: string } | undefined>(undefined);
   const stopPlayback = useRef<(() => void) | undefined>(undefined);
   const quality = useVideoPlaybackSession<VideoRef>(
     kind === "video" && (!pluginProviderId || registration)
@@ -468,6 +491,20 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
 
     const controller = new AbortController();
     let cancelled = false;
+    const previous = previousRemote.current;
+    previousRemote.current = remoteIdentity ? { identity: remoteIdentity, sourceKey } : undefined;
+    if (previous && previous.identity === remoteIdentity && previous.sourceKey !== sourceKey) {
+      const element = mediaRef.current;
+      const time =
+        element && element.readyState >= 1 ? element.currentTime : currentTimeRef.current;
+      resume.current = {
+        key: sourceKey,
+        time,
+        playing: !!element && !element.paused && !element.ended,
+      };
+      setPlaying(false);
+      setPrep({ status: "loading", label: mediaT(kind === "video" ? "load.video" : "load.audio") });
+    }
     let sessionId: string | undefined;
     let audioSessionId: string | undefined;
     let lease: string | undefined;
@@ -774,6 +811,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     };
   }, [
     sourceKey,
+    remoteIdentity,
     downloadKey,
     playbackRef,
     qualityTarget,
@@ -1809,13 +1847,24 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
               {prep.status === "error" ? prep.message : mediaT("player.ready")}
             </div>
             {prep.status === "error" && (
-              <button
-                type="button"
-                onClick={retryPlayback}
-                className="rounded-full bg-white/20 px-4 py-1.5 text-[12.5px] font-semibold backdrop-blur-xs"
-              >
-                {mediaT("retry")}
-              </button>
+              <div className="flex flex-wrap justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={retryPlayback}
+                  className="rounded-full bg-white/20 px-4 py-1.5 text-[12.5px] font-semibold backdrop-blur-xs"
+                >
+                  {mediaT("retry")}
+                </button>
+                {openRelink && (
+                  <button
+                    type="button"
+                    onClick={openRelink}
+                    className="rounded-full bg-white/20 px-4 py-1.5 text-[12.5px] font-semibold backdrop-blur-xs"
+                  >
+                    {mediaT("relink.action")}
+                  </button>
+                )}
+              </div>
             )}
           </div>
         ) : null}
@@ -2180,8 +2229,8 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             </div>
           </div>
         ) : prep.status === "error" ? (
-          <div className="bg-hover flex items-center justify-between gap-3 rounded-2xl px-3.5 py-3">
-            <span className="text-ink-2 text-[13px]">{prep.message}</span>
+          <div className="bg-hover flex flex-wrap items-center gap-2 rounded-2xl px-3.5 py-3">
+            <span className="text-ink-2 mr-auto text-[13px]">{prep.message}</span>
             <button
               type="button"
               onClick={retryPlayback}
@@ -2189,6 +2238,15 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             >
               {mediaT("retry")}
             </button>
+            {openRelink && (
+              <button
+                type="button"
+                onClick={openRelink}
+                className="bg-accent-soft text-accent-text shrink-0 rounded-full px-3.5 py-1.5 text-[12.5px] font-semibold"
+              >
+                {mediaT("relink.action")}
+              </button>
+            )}
           </div>
         ) : (
           <div className="flex flex-col">
@@ -2806,6 +2864,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       )}
 
       <MediaMetaSheet
+        onRelink={openRelink}
         download={
           cachedItem?.key === downloadKey && (cached ?? cachedItem.local)
             ? {
@@ -2858,6 +2917,14 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           onBack();
         }}
       />
+
+      {relinkTarget && relinkTarget === remoteSource && (
+        <RemoteMediaRelinkDialog
+          entry={entry}
+          onClose={closeRelink}
+          onSave={mutations.relinkRemote.mutateAsync}
+        />
+      )}
 
       <MobileConfirmDialog
         open={discardRecordingOpen}

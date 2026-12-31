@@ -60,6 +60,7 @@ export function MediaDetailMetaPill(props: { entry: MediaNoteEntry; onClick: () 
 }
 
 interface MediaMetaSheetProps {
+  onRelink?: () => void;
   download?: { label: string; onClick: () => void; disabled?: boolean };
   open: boolean;
   entry: MediaNoteEntry;
@@ -391,6 +392,15 @@ export function MediaMetaSheet(props: MediaMetaSheetProps) {
             )}
           </div>
 
+          {props.onRelink && (
+            <button
+              type="button"
+              className="text-accent-text bg-accent-soft active:bg-press w-full rounded-xl px-4 py-2.5 text-sm font-semibold"
+              onClick={props.onRelink}
+            >
+              {mediaT("relink.action")}
+            </button>
+          )}
           {props.download && (
             <button
               type="button"

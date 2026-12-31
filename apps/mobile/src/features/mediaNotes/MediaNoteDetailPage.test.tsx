@@ -11,6 +11,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, it, expect, vi } from "vitest";
 import { setActiveDatabase, replaceLocalLibrary } from "../../services/database-runtime";
+import { mobileTranslator } from "../../services/i18n";
 import {
   getMediaNoteDetail,
   openMediaStream,
@@ -32,7 +33,6 @@ vi.mock("./components/MediaMetaSheet", () => ({
   MediaMetaSheet: () => null,
   MediaDetailMetaPill: () => null,
 }));
-vi.mock("../../components/MobileConfirmDialog", () => ({ default: () => null }));
 
 type RefreshEvent = { payload: { sessionId: string; requestId: string } };
 const events = vi.hoisted(() => new Set<(event: RefreshEvent) => void>());
@@ -178,6 +178,183 @@ it("空闲挂载和详情刷新不写进度，暂停只提交实际播放的位�
   }
   expect(writes).toEqual([expect.objectContaining({ positionMs: 12345, autoComplete: true })]);
 });
+
+it.each([
+  ["video", "继续播放"],
+  ["audio", "继续播放"],
+  ["audio", "切换资料库"],
+] as const)(
+  "%s 失效后更换直链，只有原资料库的可播放候选能提交并续播（%s）",
+  async (kind, scenario) => {
+    setActiveDatabase("library");
+    vi.useFakeTimers();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const original = "https://example.org/old";
+    const candidate =
+      kind === "audio"
+        ? "http://192.168.1.9/Lesson.mp3?sig=a%2Bb&part=2"
+        : "https://example.org/Lesson?sig=a%2Bb&part=2";
+    let sourcePath = original;
+    const writes: unknown[] = [];
+    const positions: unknown[] = [];
+    const sessions = new Map<string, string>();
+    let counter = 0;
+    ipc.mockImplementation(async (cmd, args) => {
+      if (cmd === "database_generation") return "generation";
+      if (cmd === "prepare_content_entity_reference")
+        return { sourceId: "library", kind: kind + "-note", entityId: "lesson" };
+      if (cmd === "media_note_get")
+        return {
+          revision: { sourceHash: sourcePath === original ? "old" : "new" },
+          entry: {
+            id: 7,
+            kind,
+            key: kind + ":7",
+            createTime: 34,
+            title: "lesson",
+            sourceKind: "remote",
+            sourcePath,
+            lastPositionMs: 18000,
+            durationMs: 60000,
+            tags: [],
+          },
+          metaInfo: { type: "remote", url: sourcePath },
+          noteItems: [{ id: 2, contentId: 3 }],
+        };
+      if (cmd === "media_stream_open") {
+        const sessionId = String(++counter);
+        sessions.set(sessionId, (args as { payload: { url: string } }).payload.url);
+        return {
+          sessionId,
+          mode: "stream",
+          url: "http://127.0.0.1:3000/video-stream/" + sessionId + "/media",
+        };
+      }
+      if (cmd === "media_stream_close") sessions.delete(String(args?.sessionId));
+      if (cmd === "media_note_record_progress") {
+        positions.push(args?.payload);
+        return { watchStatus: "watching", lastPositionMs: 24000, durationMs: 60000 };
+      }
+      if (cmd === "media_note_relink_remote") {
+        writes.push(args);
+        sourcePath = (args as { payload: { url: string } }).payload.url;
+      }
+    });
+    const click = async (label: string) => {
+      const button = [...document.querySelectorAll("button")].find(
+        b => b.textContent?.trim() === label
+      );
+      if (!button) throw new Error("缺少操作 " + label);
+      await act(async () => button.click());
+    };
+    const getMedia = (parent: ParentNode) => {
+      const element = parent.querySelector<HTMLMediaElement>(kind);
+      if (!element) throw new Error("未找到播放元素");
+      return element;
+    };
+    const open = async () => {
+      await click(mediaT("relink.action"));
+      const input = document.querySelector<HTMLInputElement>('input[type="url"]');
+      if (!input) throw new Error("未找到媒体直链输入框");
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          input,
+          candidate
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await click(mediaT("relink.confirm"));
+      const probe = getMedia(document);
+      if (kind === "audio") {
+        expect(probe.src).toBe(candidate);
+        expect(counter).toBe(0);
+      } else expect([...sessions.values()]).toContain(candidate);
+      return probe;
+    };
+    const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => undefined);
+    try {
+      await act(async () =>
+        root.render(
+          <QueryClientProvider client={client}>
+            <MediaNoteDetailPage kind={kind} id={7} onBack={vi.fn()} onOpenProject={vi.fn()} />
+          </QueryClientProvider>
+        )
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const player = getMedia(container);
+      if (kind === "video") {
+        await act(async () => player.dispatchEvent(new Event("loadedmetadata")));
+        Object.defineProperty(player, "paused", { value: false });
+        player.currentTime = 24;
+        await act(async () => player.dispatchEvent(new Event("timeupdate")));
+      }
+      await act(async () => player.dispatchEvent(new Event("error")));
+      const before = positions.slice();
+      const abandoned = await open();
+      await click(mobileTranslator.t("common.cancel"));
+      if (kind === "audio") expect(abandoned.src).toBe("");
+      await act(async () => {
+        abandoned.dispatchEvent(new Event("canplay"));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(sessions.size).toBe(0);
+      const failed = await open();
+      await act(async () =>
+        failed.dispatchEvent(new Event(kind === "video" ? "canplay" : "error"))
+      );
+      expect(sessions.size).toBe(0);
+      expect(writes).toEqual([]);
+      if (kind === "audio") {
+        await click(mediaT("relink.confirm"));
+        const timedOut = getMedia(document);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(31000);
+        });
+        expect(timedOut.src).toBe("");
+        await act(async () => timedOut.dispatchEvent(new Event("canplay")));
+        expect(writes).toEqual([]);
+        expect(sourcePath).toBe(original);
+      }
+      await click(mediaT("relink.confirm"));
+      const probe = getMedia(document);
+      await act(async () => probe.dispatchEvent(new Event("loadedmetadata")));
+      expect(writes).toEqual([]);
+      if (kind === "video") Object.defineProperty(probe, "videoWidth", { value: 640 });
+      if (scenario === "切换资料库") setActiveDatabase("other");
+      await act(async () => probe.dispatchEvent(new Event("canplay")));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(positions).toEqual(before);
+      if (kind === "audio") expect(counter).toBe(0);
+      if (scenario === "切换资料库") {
+        expect(writes).toEqual([]);
+        return;
+      }
+      expect(writes).toEqual([
+        {
+          context: { database: "library", generation: "generation" },
+          payload: { kind, id: 7, createTime: 34, expectedUrl: original, url: candidate },
+        },
+      ]);
+      const next = getMedia(container);
+      await act(async () => next.dispatchEvent(new Event("loadedmetadata")));
+      expect(next.currentTime).toBe(kind === "video" ? 24 : 18);
+      if (kind === "audio") expect(next.src).toBe(candidate);
+      else expect([...sessions.values()]).toEqual([candidate]);
+    } finally {
+      await act(async () => root.unmount());
+      load.mockRestore();
+      container.remove();
+      client.clear();
+      expect(sessions.size).toBe(0);
+    }
+  }
+);
 
 it("切库等待在途 IPC 并拒绝原库的迟到详情", async () => {
   setActiveDatabase("old");
