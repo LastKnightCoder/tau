@@ -6,20 +6,63 @@ import {
   Trash2,
   UnfoldVertical,
 } from "lucide-react";
-import { getCommandElementPath, type EditorCommand, type EditorMenuEntry } from "@tau/editor/api";
+import { Editor, Node, Path, Range } from "slate";
+import { ReactEditor } from "slate-react";
+import {
+  getCommandElementPath,
+  hasBlockPanelItems,
+  type EditorCommand,
+  type EditorHotkey,
+  type EditorMenuEntry,
+} from "@tau/editor/api";
 
 import { menuText } from "../../../../menu-i18n";
 import {
   addColumn,
   equalizeColumns,
+  exitColumnsDown,
   findAncestorColumn,
+  focusAdjacentColumn,
+  insertParagraphAfterColumns,
   isColumnElement,
+  isColumnEmpty,
   isColumnsElement,
   removeColumn,
   splitBlockIntoColumns,
   unwrapColumns,
 } from "../operations";
 import { MAX_COLUMNS, normalizeColumnWeight } from "../types";
+
+function isCaretOnColumnLastLine(editor: Editor, columnPath: Path): boolean {
+  const { selection } = editor;
+  if (!selection || !Range.isCollapsed(selection) || !Node.has(editor, columnPath)) return false;
+  if (Editor.isEnd(editor, selection.anchor, columnPath)) return true;
+
+  const column = Node.get(editor, columnPath);
+  if (!isColumnElement(column) || column.children.length === 0) return false;
+  const lastChildPath = [...columnPath, column.children.length - 1];
+  if (
+    !Path.equals(lastChildPath, selection.anchor.path) &&
+    !Path.isAncestor(lastChildPath, selection.anchor.path)
+  ) {
+    return false;
+  }
+
+  try {
+    const domSelection = window.getSelection();
+    if (!domSelection?.rangeCount) return false;
+    const caretRect = domSelection.getRangeAt(0).getClientRects()[0];
+    const endRange = ReactEditor.toDOMRange(
+      editor,
+      Editor.range(editor, Editor.end(editor, lastChildPath))
+    );
+    const endRect = endRange.getClientRects()[0];
+    if (!caretRect || !endRect || caretRect.height <= 0 || endRect.height <= 0) return false;
+    return Math.abs(caretRect.bottom - endRect.bottom) <= 4;
+  } catch {
+    return false;
+  }
+}
 
 export const columnsCommands: EditorCommand[] = [
   {
@@ -86,6 +129,85 @@ export const columnsCommands: EditorCommand[] = [
       removeColumn(editor, found.columnPath);
     },
   },
+];
+
+export const columnsNavigationCommands: EditorCommand[] = [
+  {
+    id: "tau.columns.insert-paragraph-below",
+    title: "在分栏下方插入段落",
+    run: (editor, ctx) => {
+      if (ReactEditor.isReadOnly(editor) || !editor.selection) return;
+      const found = findAncestorColumn(editor, editor.selection.anchor.path);
+      if (!found) return;
+      if (insertParagraphAfterColumns(editor, found.columnsPath)) {
+        ctx.event?.preventDefault();
+      }
+    },
+  },
+  {
+    id: "tau.columns.exit-down",
+    title: "离开分栏进入下方",
+    run: (editor, ctx) => {
+      if (
+        ReactEditor.isReadOnly(editor) ||
+        hasBlockPanelItems(editor) ||
+        !editor.selection ||
+        !Range.isCollapsed(editor.selection)
+      ) {
+        return;
+      }
+      const found = findAncestorColumn(editor, editor.selection.anchor.path);
+      if (!found || !isCaretOnColumnLastLine(editor, found.columnPath)) return;
+      if (exitColumnsDown(editor, found.columnsPath)) {
+        ctx.event?.preventDefault();
+      }
+    },
+  },
+  {
+    id: "tau.columns.next-column",
+    title: "聚焦下一列",
+    run: (editor, ctx) => {
+      if (
+        ReactEditor.isReadOnly(editor) ||
+        hasBlockPanelItems(editor) ||
+        !editor.selection ||
+        !Range.isCollapsed(editor.selection)
+      ) {
+        return;
+      }
+      const found = findAncestorColumn(editor, editor.selection.anchor.path);
+      if (!found || !isColumnEmpty(editor, found.column)) return;
+      if (focusAdjacentColumn(editor, found.columnPath, 1)) {
+        ctx.event?.preventDefault();
+      }
+    },
+  },
+  {
+    id: "tau.columns.prev-column",
+    title: "聚焦上一列",
+    run: (editor, ctx) => {
+      if (
+        ReactEditor.isReadOnly(editor) ||
+        hasBlockPanelItems(editor) ||
+        !editor.selection ||
+        !Range.isCollapsed(editor.selection)
+      ) {
+        return;
+      }
+      const found = findAncestorColumn(editor, editor.selection.anchor.path);
+      if (!found || !isColumnEmpty(editor, found.column)) return;
+      if (focusAdjacentColumn(editor, found.columnPath, -1)) {
+        ctx.event?.preventDefault();
+      }
+    },
+  },
+];
+
+export const columnsHotkeys: EditorHotkey[] = [
+  { key: "mod+enter", command: "tau.columns.insert-paragraph-below", afterHost: true },
+  { key: "ArrowDown", command: "tau.columns.exit-down" },
+  { key: "tab", command: "tau.columns.next-column" },
+  { key: "shift+tab", command: "tau.columns.prev-column" },
 ];
 
 export const columnsMenuItems: EditorMenuEntry[] = [

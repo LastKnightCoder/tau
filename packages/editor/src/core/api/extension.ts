@@ -92,6 +92,8 @@ export interface ElementSpec<E extends Element = Element> {
   resources?: readonly ContentResourceSpec[];
   /** void 块的公共外框；只适用于 `kind: "block"` 且 `isVoid` 的元素 */
   frame?: boolean | ElementFrame;
+  /** 点击编辑器末尾空白区时，在其下方追加并聚焦新段落。 */
+  appendParagraphOnBlankClick?: boolean;
 }
 
 export interface ExtensionLayerProps {

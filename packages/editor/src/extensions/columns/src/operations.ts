@@ -2,6 +2,8 @@ import { Editor, Element, Node, Path, Transforms, type Descendant, type PathRef 
 import { ReactEditor } from "slate-react";
 import {
   createParagraph,
+  focusNextBlock,
+  isParagraphElement,
   setOrInsertNode,
   canSetOrInsertNode,
   withNewUndoStep,
@@ -75,6 +77,71 @@ export function isInsideColumns(editor: Editor, path?: Path | null): boolean {
   const target = path ?? editor.selection?.anchor.path;
   if (!target) return false;
   return findAncestorColumn(editor, target) !== null;
+}
+
+export function isColumnEmpty(editor: Editor, column: ColumnElement): boolean {
+  if (column.children.length !== 1) return false;
+  const first = column.children[0];
+  return isParagraphElement(first) && Editor.isEmpty(editor, first);
+}
+
+function tryFocusEditor(editor: Editor) {
+  try {
+    ReactEditor.focus(editor);
+  } catch {
+    // 选区已更新；无 DOM 映射或测试环境下忽略焦点错误
+  }
+}
+
+export function insertParagraphAfterColumns(editor: Editor, columnsPath: Path): Path | null {
+  if (ReactEditor.isReadOnly(editor) || !Node.has(editor, columnsPath)) return null;
+  const nextPath = Path.next(columnsPath);
+  if (Node.has(editor, nextPath)) {
+    const nextNode = Node.get(editor, nextPath);
+    if (isParagraphElement(nextNode) && Editor.isEmpty(editor, nextNode)) {
+      Transforms.select(editor, Editor.start(editor, nextPath));
+      tryFocusEditor(editor);
+      return nextPath;
+    }
+  }
+  changeColumns(editor, () => {
+    Transforms.insertNodes(editor, createParagraph(), { at: nextPath, select: true });
+  });
+  tryFocusEditor(editor);
+  return nextPath;
+}
+
+export function exitColumnsDown(editor: Editor, columnsPath: Path): boolean {
+  if (ReactEditor.isReadOnly(editor) || !Node.has(editor, columnsPath)) return false;
+  const nextPath = Path.next(columnsPath);
+  if (Node.has(editor, nextPath)) {
+    let focused = false;
+    try {
+      focused = focusNextBlock(editor, columnsPath, { reason: "arrow", direction: "forward" });
+    } catch {
+      // 无 DOM 映射时回落到选区直移
+    }
+    if (!focused) {
+      Transforms.select(editor, Editor.start(editor, nextPath));
+      tryFocusEditor(editor);
+    }
+    return true;
+  }
+  return insertParagraphAfterColumns(editor, columnsPath) !== null;
+}
+
+export function focusAdjacentColumn(editor: Editor, columnPath: Path, delta: -1 | 1): boolean {
+  if (columnPath.length < 2 || !Node.has(editor, columnPath)) return false;
+  const columnsPath = Path.parent(columnPath);
+  if (!Node.has(editor, columnsPath)) return false;
+  const columns = Node.get(editor, columnsPath);
+  if (!isColumnsElement(columns)) return false;
+  const nextIndex = columnPath[columnPath.length - 1] + delta;
+  if (nextIndex < 0 || nextIndex >= columns.children.length) return false;
+  const targetPath = [...columnsPath, nextIndex];
+  Transforms.select(editor, Editor.start(editor, targetPath));
+  tryFocusEditor(editor);
+  return true;
 }
 
 function averageWeight(columns: ColumnsElement): number {

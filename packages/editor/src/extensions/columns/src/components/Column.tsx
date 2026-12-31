@@ -2,13 +2,27 @@ import {
   useCallback,
   useLayoutEffect,
   useRef,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Editor, Node, Path } from "slate";
-import { ReactEditor, useReadOnly, useSlateStatic } from "slate-react";
+import { Editor, Node, Path, Transforms } from "slate";
+import {
+  ReactEditor,
+  useComposing,
+  useFocused,
+  useReadOnly,
+  useSlateSelector,
+  useSlateStatic,
+} from "slate-react";
 import { findPathSafely, useTouchInteraction, type ElementRenderProps } from "@tau/editor/api";
 
-import { equalizeColumns, isColumnsElement, resizeAdjacentColumns } from "../operations";
+import { useEditorI18n } from "../../../../i18n";
+import {
+  equalizeColumns,
+  isColumnEmpty,
+  isColumnsElement,
+  resizeAdjacentColumns,
+} from "../operations";
 import {
   COLUMN_SNAP_POINTS,
   COLUMN_SNAP_TOLERANCE,
@@ -22,12 +36,53 @@ export default function Column({
   element,
   children,
 }: ElementRenderProps<ColumnElement>) {
+  const { t } = useEditorI18n();
   const editor = useSlateStatic();
   const readOnly = useReadOnly();
   const touch = useTouchInteraction();
+  const editorFocused = useFocused();
+  const composing = useComposing();
   const cancelDrag = useRef<(() => void) | null>(null);
+  const ratioRef = useRef<HTMLSpanElement | null>(null);
   useLayoutEffect(() => () => cancelDrag.current?.(), [editor, element, readOnly, touch]);
   const weight = normalizeColumnWeight(element.weight);
+
+  const isColumnSelected = useSlateSelector(
+    useCallback(
+      (current: Editor) => {
+        const selection = current.selection;
+        if (!selection) return false;
+        const path = findPathSafely(current, element);
+        if (!path) return false;
+        return (
+          Path.equals(path, selection.anchor.path) || Path.isAncestor(path, selection.anchor.path)
+        );
+      },
+      [element]
+    ),
+    undefined,
+    { deferred: true }
+  );
+
+  const isFocused = !readOnly && editorFocused && isColumnSelected;
+  const isEmpty = !readOnly && isColumnEmpty(editor, element);
+  const showPlaceholder = isEmpty && !(isFocused && composing);
+
+  const handleColumnMouseDown = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      if (readOnly || event.button !== 0 || event.target !== event.currentTarget) return;
+      const colPath = findPathSafely(editor, element);
+      if (!colPath) return;
+      event.preventDefault();
+      Transforms.select(editor, Editor.end(editor, colPath));
+      try {
+        ReactEditor.focus(editor);
+      } catch {
+        // 忽略 DOM 映射尚未就绪
+      }
+    },
+    [editor, element, readOnly]
+  );
 
   const handleEqualize = useCallback(() => {
     if (readOnly) return;
@@ -76,6 +131,13 @@ export default function Column({
       const leftRef = Editor.pathRef(editor, [...columnsPath, leftIndex]);
       const rightRef = Editor.pathRef(editor, colPath);
       gutter.dataset.resizing = "true";
+      const updateRatio = (leftWeight: number, rightWeight: number) => {
+        if (!ratioRef.current) return;
+        const leftPct = Math.round((leftWeight / totalWeight) * 100);
+        const rightPct = Math.round((rightWeight / totalWeight) * 100);
+        ratioRef.current.dataset.ratio = `${leftPct} : ${rightPct}`;
+      };
+      updateRatio(nextLeft, nextRight);
 
       const onMove = (moveEvent: PointerEvent) => {
         if (moveEvent.pointerId !== pointerId) return;
@@ -105,6 +167,7 @@ export default function Column({
         // 拖拽中直接改 DOM flex 避免逐帧刷写 Yjs/撤销栈，松手一次提交
         leftEl.style.setProperty("--ed-column-preview", String(nextLeft));
         rightEl.style.setProperty("--ed-column-preview", String(nextRight));
+        updateRatio(nextLeft, nextRight);
         if (snapped) gutter.dataset.snapped = "true";
         else delete gutter.dataset.snapped;
       };
@@ -119,6 +182,7 @@ export default function Column({
         cancelDrag.current = null;
         delete gutter.dataset.resizing;
         delete gutter.dataset.snapped;
+        if (ratioRef.current) delete ratioRef.current.dataset.ratio;
 
         const left = leftRef.unref(),
           right = rightRef.unref();
@@ -163,6 +227,9 @@ export default function Column({
       className="ed-column"
       style={{ flex: `var(--ed-column-preview, ${weight}) 1 0%` }}
       data-column=""
+      data-empty={isEmpty ? "true" : undefined}
+      data-focused={isFocused ? "true" : undefined}
+      onMouseDown={handleColumnMouseDown}
     >
       {!readOnly && !touch && (
         <div
@@ -172,6 +239,17 @@ export default function Column({
           className="ed-column-gutter"
           onPointerDown={handleResizeStart}
           onDoubleClick={handleEqualize}
+        >
+          <span ref={ratioRef} className="ed-column-ratio" />
+        </div>
+      )}
+      {showPlaceholder && (
+        <span
+          contentEditable={false}
+          suppressContentEditableWarning
+          aria-hidden
+          className="ed-column-placeholder"
+          data-placeholder={t("columns.placeholder")}
         />
       )}
       {children}

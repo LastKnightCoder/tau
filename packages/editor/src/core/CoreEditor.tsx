@@ -54,7 +54,13 @@ import { BlockDragHost } from "./components/BlockDrag/BlockDragHost";
 import { BlockDragLayer } from "./components/BlockDrag/BlockDragLayer";
 import { ShowDragHandleContext } from "./components/BlockDrag/context";
 import { consoleErrorReporter } from "./services/errorReporter";
-import { applyPlugin, normalizeEditorContent, registerHotKey, Plugin } from "./utils";
+import {
+  applyPlugin,
+  insertParagraphAndFocus,
+  normalizeEditorContent,
+  registerHotKey,
+  Plugin,
+} from "./utils";
 import {
   withSlashCommands,
   withNormalize,
@@ -69,7 +75,7 @@ import { InlineSuggestionContext } from "./inlineSuggestion/providerContext";
 import { useInlineSuggestion } from "./inlineSuggestion/useInlineSuggestion";
 import type { InlineSuggestionProvider } from "./inlineSuggestion/controller";
 import type { EditorExtension } from "./api/extension";
-import type { EditorRef } from "./types/editor";
+import type { EditorFocusOptions, EditorRef } from "./types/editor";
 
 import { builtinCommands, builtinHotkeys } from "./hotkeys";
 import { CommandRegistry, createCommandDispatcher } from "./api/command";
@@ -426,18 +432,21 @@ const Index = memo(
           kind: "legacy" as const,
           config,
         }));
+      const extensionKeys: ResolvedHotkey[] = [];
+      const afterHost: ResolvedHotkey[] = [];
+      for (const { hotkey } of assembly.commandHotkeys) {
+        const entries = hotkey.afterHost ? afterHost : extensionKeys;
+        entries.push({ kind: "command", keys: hotkey.key, command: hotkey.command });
+      }
       return [
-        ...assembly.commandHotkeys.map(({ hotkey }) => ({
-          kind: "command" as const,
-          keys: hotkey.key,
-          command: hotkey.command,
-        })),
+        ...extensionKeys,
         ...builtinHotkeys.map(hotkey => ({
           kind: "command" as const,
           keys: hotkey.key,
           command: hotkey.command,
         })),
         ...propEntries(hotkeyConfigs || []),
+        ...afterHost,
       ];
     }, [assembly, hotkeyConfigs, breaker]);
 
@@ -595,7 +604,17 @@ const Index = memo(
     useImperativeHandle(
       ref,
       () => ({
-        focus: () => {
+        focus: (options?: EditorFocusOptions) => {
+          if (options?.ensureTrailingParagraph && !readonly) {
+            const lastNode = editor.children.at(-1);
+            if (
+              Element.isElement(lastNode) &&
+              assembly.getElementSpec(lastNode.type)?.appendParagraphOnBlankClick &&
+              insertParagraphAndFocus(editor, lastNode) !== null
+            ) {
+              return;
+            }
+          }
           const end = Editor.end(editor, []);
           const voidEntry = Editor.void(editor, { at: end, mode: "highest" });
           Transforms.select(editor, voidEntry ? Editor.start(editor, voidEntry[1]) : end);
@@ -616,7 +635,7 @@ const Index = memo(
           return ReactEditor.isFocused(editor);
         },
       }),
-      [editor]
+      [editor, readonly, assembly]
     );
 
     const handleOnChange = (value: Descendant[]) => {
@@ -749,6 +768,25 @@ const Index = memo(
                     }
                   }}
                   scrollSelectionIntoView={scrollSelectionIntoView}
+                  onMouseDown={event => {
+                    if (readonly || event.button !== 0 || event.target !== event.currentTarget) {
+                      return;
+                    }
+                    const lastNode = editor.children.at(-1);
+                    if (!Element.isElement(lastNode)) return;
+                    if (!assembly.getElementSpec(lastNode.type)?.appendParagraphOnBlankClick) {
+                      return;
+                    }
+                    try {
+                      const dom = ReactEditor.toDOMNode(editor, lastNode);
+                      if (event.clientY > dom.getBoundingClientRect().bottom) {
+                        event.preventDefault();
+                        insertParagraphAndFocus(editor, lastNode);
+                      }
+                    } catch {
+                      // 忽略 DOM 映射尚未就绪
+                    }
+                  }}
                   onFocusCapture={event => {
                     // 源码原生输入不交给 Slate；恢复页面时 Slate 的 DOM 映射可能尚未就绪。
                     if (

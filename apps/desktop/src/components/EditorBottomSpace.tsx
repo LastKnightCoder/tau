@@ -53,7 +53,7 @@ export function EditorBottomSpace({
           ? event => {
               if (event.button !== 0) return;
               event.preventDefault();
-              editorRef?.current?.focus();
+              editorRef?.current?.focus({ ensureTrailingParagraph: true });
             }
           : undefined
       }

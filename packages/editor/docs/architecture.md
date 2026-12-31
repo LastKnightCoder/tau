@@ -2550,6 +2550,8 @@ export const unwrapLink = (editor: Editor) => {
 
 实现位于 [core/utils/hotkey.ts](/packages/editor/src/core/utils/hotkey.ts)。`registerHotKey` 按声明顺序处理 `ResolvedHotkey`：`command` 条目交给命令分发器，`legacy` 条目执行原有 action；事件被消费后停止，输入法组合事件与键码 229 直接让位。
 
+默认按扩展热键、内核热键、宿主 `hotkeyConfigs` 的顺序匹配。扩展可为单个热键声明 `afterHost: true`，仅在前三者均未消费时执行。例如，分栏的 `Mod+Enter` 让位给输入框的发送操作。
+
 `is-hotkey` 使用命名导出（`import { isHotkey } from "is-hotkey"`），调用处统一为 `isHotkey(...)`。生产打包对 CommonJS 默认导出的互操作可能返回模块对象，源码测试不能代替生产产物的按键验证。
 
 #### 全局快捷键配置

@@ -418,9 +418,9 @@ export function EditorWindow({
                 ref={setEditorEl}
                 className="min-h-[120px] cursor-text"
                 onMouseDown={event => {
-                  if (event.target !== event.currentTarget) return;
+                  if (event.button !== 0 || event.target !== event.currentTarget) return;
                   event.preventDefault();
-                  editorRef.current?.focus();
+                  editorRef.current?.focus({ ensureTrailingParagraph: true });
                 }}
               >
                 <ErrorBoundary>

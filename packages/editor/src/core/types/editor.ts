@@ -18,12 +18,17 @@ export type CustomField = {
 
 export type CustomEditor = BaseEditor & ReactEditor & HistoryEditor & CustomField;
 
+export interface EditorFocusOptions {
+  /** 末块声明 appendParagraphOnBlankClick 时，在其下方追加并聚焦新段落（用于点击正文下方空白处）。 */
+  ensureTrailingParagraph?: boolean;
+}
+
 /**
  * Editor component ref interface exposed via forwardRef
  */
 export interface EditorRef {
   /** Focus the editor and move cursor to the end */
-  focus: () => void;
+  focus: (options?: EditorFocusOptions) => void;
   /** Deselect the current selection */
   deselect: () => void;
   /** Get the underlying Slate editor instance */

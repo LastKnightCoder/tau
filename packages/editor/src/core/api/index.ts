@@ -153,6 +153,7 @@ export {
   type SubmissionDiscardReason,
 } from "./submission";
 export { default as AddParagraph, type AddParagraphRef } from "../components/AddParagraph";
+export { hasBlockPanelItems } from "../stores/useBlockPanelStore";
 
 // 编辑器浮层的宿主仲裁适配；不承载页面导航或浮层渲染。
 export {
