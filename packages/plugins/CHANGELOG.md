@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.83.0
+
+- 同步提供方可以在 `context.sync.register` 中实现 `preflightReplica(config, request)`。用户启用或恢复增量同步时，插件可以先只读检查存储设置，失败时直接提示原因。
+- 桌面端从 0.79.5 起调用预检。旧客户端仍在写入时检查条件创建能力。未实现预检的插件无需修改，配套的 `@tau/ui` 仍为 0.10.0。
+
 ## 0.82.0
 
 - `context.flashcards` 新增 `listCards`、`getCard`、`getReviewQueue` 和 `previewReview`。插件可申请 `flashcards:readCards` 读取题目、答案、复习进度和今日队列，预览四档评分后的排期。

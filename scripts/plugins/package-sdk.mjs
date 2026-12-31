@@ -167,7 +167,7 @@ try {
         .relative(root, source)
         .split(path.sep)
         .join("/")
-        .replace(/\.(tsx?|jsx?|json)$/, ".d.ts");
+        .replace(/\.d\.mts$|\.(tsx?|jsx?|json)$/, ".d.ts");
     const copyDeclaration = async source => {
       source = path.resolve(source);
       if (visited.has(source)) return;
@@ -175,7 +175,7 @@ try {
       const text = source.endsWith(".json")
         ? `declare const value: ${JSON.stringify(JSON.parse(await readFile(source, "utf8")))};\nexport default value;\n`
         : (declarations.get(source) ??
-          (source.endsWith(".d.ts") ? await readFile(source, "utf8") : undefined));
+          (/\.d\.m?ts$/.test(source) ? await readFile(source, "utf8") : undefined));
       if (!text) throw new Error(`缺少声明产物：${source}`);
       const file = ts.createSourceFile(
         targetOf(source),

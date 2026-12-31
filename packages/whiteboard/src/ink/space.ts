@@ -78,7 +78,7 @@ export class InkSpace {
   constructor(private readonly resolve: (node: Node) => StrokeView) {}
 
   // 屏外只保留不可变节点和顺序，首次查到才建立外框和命中对象。
-  private target(entry: Entry) {
+  private target(entry: Entry): InkTarget {
     if (entry.target) return entry.target;
     const g = entry.node.geometry;
     const bounds = g.rotation

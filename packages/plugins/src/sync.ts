@@ -62,6 +62,8 @@ export interface SyncProvider {
 export interface SyncProviderDefinition {
   id: string;
   name: string;
+  /** 显式启用或恢复增量同步前的只读检查。失败抛出可展示的原因，不能替代实际条件写入。 */
+  preflightReplica?(config: JsonValue, fetch: typeof globalThis.fetch): Promise<void>;
   /** 仅使用宿主下发的任务 fetch，遵守会话取消和截止时间。未声明时仅前台运行。 */
   readonly background?: "scoped-fetch-v1";
   /** 增量同步提供的 fetch 绑定本次会话的期限和取消信号，插件内部的分页也应使用它。 */
