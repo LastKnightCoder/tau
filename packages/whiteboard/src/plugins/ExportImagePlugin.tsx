@@ -3,7 +3,7 @@ import { whiteboardFeedback } from "../feedback-i18n";
 import type { WhiteboardMessageKey } from "../messages";
 import { toast, type ToastMessage } from "@tau/ui";
 import { downloadBlobAsFile } from "../utils/ExportImageUtil";
-import { Download } from "lucide-react";
+import { Copy, Download } from "lucide-react";
 import { IBoardPlugin, ContextMenuContext, PluginContextMenuItem } from "../types";
 
 class ImportUiError extends Error {}
@@ -36,6 +36,24 @@ export class ExportImagePlugin implements IBoardPlugin {
     });
 
     if (context.targetElements.length > 0) {
+      const runtime = context.board.extensions;
+      const command = "tau.export.copy-png";
+      const shortcut = runtime?.api.getShortcut(command);
+      if (runtime && shortcut) {
+        const payload = { elementIds: context.targetElements.map(element => element.id) };
+        items.push({
+          key: "copy-selection-png",
+          ...menuText(context.board, "menus.media.copyPng"),
+          icon: <Copy size={14} />,
+          section: "clipboard",
+          priority: 11.5,
+          shortcut,
+          disabled: !runtime.isCommandEnabled(command, payload),
+          onSelect: async () => {
+            await runtime.execute(command, payload);
+          },
+        });
+      }
       items.push({
         key: "export-selection-image",
         ...menuText(

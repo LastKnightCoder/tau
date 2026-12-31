@@ -7,6 +7,7 @@
   "menus.media.address": "网络地址",
   "menus.media.generateImage": "AI 图片生成",
   "menus.media.tts": "文本转语音",
+  "menus.media.copyPng": "复制为 PNG",
   "menus.media.copyImage": "复制图片",
   "menus.media.imageCopied": "图片已复制到剪贴板",
   "menus.media.copyImageFailed": "复制图片失败",

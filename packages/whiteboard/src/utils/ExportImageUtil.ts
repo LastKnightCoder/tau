@@ -4,9 +4,14 @@ import {
   mergePresentationElementBounds,
 } from "./PresentationViewportUtil";
 
+export type ExportFormat = "png" | "svg" | "pdf";
+
 export type ExportImageAction = "board" | "selection";
 
 export type ExportImageBackgroundMode = "light" | "dark" | "transparent";
+
+export const DEFAULT_EXPORT_PADDING = 30;
+export const defaultExportScale = () => window.devicePixelRatio || 1;
 
 const DARK_BACKGROUND = "#0f172a";
 const LIGHT_BACKGROUND = "#ffffff";
@@ -153,13 +158,16 @@ export const cloneSelection = (selection: Selection): Selection => {
   return JSON.parse(JSON.stringify(selection)) as Selection;
 };
 
-export const createExportFilename = (action: ExportImageAction): string => {
+export const createExportFilename = (
+  action: ExportImageAction,
+  format: ExportFormat = "png"
+): string => {
   const now = new Date();
   const pad = (value: number) => String(value).padStart(2, "0");
   const date = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
   const time = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   const prefix = action === "selection" ? "whiteboard-selection" : "whiteboard";
-  return `${prefix}-${date}-${time}.png`;
+  return `${prefix}-${date}-${time}.${format}`;
 };
 
 export const downloadBlobAsFile = (blob: Blob, filename: string): void => {

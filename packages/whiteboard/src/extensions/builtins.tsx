@@ -120,6 +120,7 @@ import ExcerptSetter from "../components/AttributeSetter/ExcerptSetter";
 import FrameSetter from "../components/AttributeSetter/FrameSetter";
 import ColumnSetter from "../components/AttributeSetter/ColumnSetter";
 import MultiSelectSetter from "../components/AttributeSetter/MultiSelectSetter";
+import { useCopySelectionPng } from "../hooks/useCopySelectionPng";
 import ExportImageModal from "../components/ExportImageModal";
 import ImagePreviewModal from "../components/ImagePreviewModal";
 import MediaUrlDialog from "../components/MediaUrlDialog";
@@ -930,8 +931,12 @@ const browserCapture: CaptureBlob = async (element, options) => {
 };
 export function createExportExtension(
   captureBlob: CaptureBlob = browserCapture,
-  captureRef?: Ref<WhiteboardCapture>
+  captureRef?: Ref<WhiteboardCapture>,
+  { desktop = false }: { desktop?: boolean } = {}
 ) {
+  function ClipboardLayer() {
+    return useCopySelectionPng(captureBlob);
+  }
   function CaptureLayer() {
     return useCaptureLayer(useBoard(), captureBlob, captureRef ?? null);
   }
@@ -952,6 +957,7 @@ export function createExportExtension(
     if (!dialog) return null;
     return (
       <ExportImageModal
+        desktop={desktop}
         open={dialog.open}
         board={board}
         captureBlob={captureBlob}
@@ -966,8 +972,27 @@ export function createExportExtension(
       />
     );
   }
+  const copyPng: WhiteboardCommand = {
+    id: "tau.export.copy-png",
+    enabled(api, payload) {
+      const board = resolveBoardAccess(api);
+      return board.captureSubmission()() && getCommandTargets(board, payload).length > 0;
+    },
+    execute(api, payload) {
+      const board = resolveBoardAccess(api);
+      board.emit(
+        "internal:copy-selection-png",
+        getCommandTargets(board, payload).map(item => item.id)
+      );
+    },
+  };
   return builtin("tau.export", () => [new ExportImagePlugin()], {
+    commands: desktop ? [copyPng] : [],
+    hotkeys: desktop ? [{ key: "mod+shift+c", command: copyPng.id }] : [],
     layers: [
+      ...(desktop
+        ? [{ id: "tau.export.clipboard", position: "outside" as const, component: ClipboardLayer }]
+        : []),
       { id: "tau.export.dialog", position: "outside", component: ExportLayer },
       ...(captureRef
         ? [{ id: "tau.export.capture", position: "outside" as const, component: CaptureLayer }]

@@ -463,7 +463,7 @@ export const DesktopWhiteboard = forwardRef<WhiteboardRef, DesktopWhiteboardProp
       createFileImportExtension(),
       createInteractionExtension(),
       createClipboardExtension(),
-      createExportExtension(captureBlobWithSnapdom, captureRef),
+      createExportExtension(captureBlobWithSnapdom, captureRef, { desktop: true }),
       createPresentationExtension(),
       createImagePreviewExtension({ Image: desktopMediaImage }),
       defineWhiteboardExtension({

@@ -1,4 +1,8 @@
 {
+  "imageExport.format": "格式",
+  "imageExport.pages": "按页签顺序导出全部页面",
+  "imageExport.pdfSuccess": "PDF 已导出",
+  "imageExport.pdfPlaceholders": "保留缺失插件的占位标记",
   "imageExport.background.light": "白色",
   "imageExport.background.dark": "深色",
   "imageExport.background.transparent": "透明",

@@ -7,6 +7,7 @@
   "menus.media.address": "網路位址",
   "menus.media.generateImage": "AI 圖片生成",
   "menus.media.tts": "文字轉語音",
+  "menus.media.copyPng": "複製為 PNG",
   "menus.media.copyImage": "複製圖片",
   "menus.media.imageCopied": "圖片已複製到剪貼簿",
   "menus.media.copyImageFailed": "複製圖片失敗",
