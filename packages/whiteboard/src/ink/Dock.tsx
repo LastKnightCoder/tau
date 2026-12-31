@@ -64,6 +64,7 @@ type Props = {
   choose(m: Mode): void;
   open(p: Panel): void;
   change(v: Partial<Preferences>): void;
+  toolbarRightInset?: number;
 };
 const sizes = ["thin", "standard", "thick", "bold"] as const;
 const penIcons = { pen: PenTool, mono: Pencil, high: Highlighter };
@@ -263,6 +264,7 @@ export function Dock({
   panel,
   change,
   loading,
+  toolbarRightInset,
 }: Props) {
   const board = useBoard(),
     { isDark } = useTheme(),
@@ -476,6 +478,7 @@ export function Dock({
           loadingInk={loading}
           compact={compact && active}
           more={compact && active ? more : undefined}
+          rightInset={toolbarRightInset}
         />
       )}
       {tablet && !hostCompact ? (

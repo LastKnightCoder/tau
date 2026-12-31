@@ -21,6 +21,7 @@ type ToolbarProps = {
   compact?: boolean;
   more?: React.ReactNode;
   loadingInk?: boolean;
+  rightInset?: number;
 };
 
 const HIDDEN_INDICATOR: IndicatorState = { left: 0, width: 0, opacity: 0 };
@@ -29,7 +30,7 @@ const HIDDEN_INDICATOR: IndicatorState = { left: 0, width: 0, opacity: 0 };
  * 画布顶部工具栏：激活工具由滑动指示块（accent-soft 底块）标注，
  * 按钮本体只改文字色（ChromeButton 经 ToolbarContext 感知此语境）。
  */
-const Toolbar = memo(({ compact = false, more, loadingInk = false }: ToolbarProps) => {
+const Toolbar = memo(({ compact = false, more, loadingInk = false, rightInset }: ToolbarProps) => {
   const board = useBoard();
   const { isPresentationMode } = usePresentationState();
   const activeTool = useActiveTool();
@@ -93,7 +94,20 @@ const Toolbar = memo(({ compact = false, more, loadingInk = false }: ToolbarProp
   if (isPresentationMode) return null;
   return (
     <ToolbarContext value={true}>
-      <ChromeBar ref={barRef} className="top-3 left-1/2 -translate-x-1/2">
+      <ChromeBar
+        ref={barRef}
+        className={cn(
+          "top-3",
+          rightInset != null
+            ? "mx-auto w-fit overflow-x-auto [scrollbar-width:none]"
+            : "left-1/2 -translate-x-1/2"
+        )}
+        style={
+          rightInset != null
+            ? { left: 12, right: rightInset, maxWidth: `calc(100% - ${rightInset + 12}px)` }
+            : undefined
+        }
+      >
         <span
           aria-hidden
           className={cn(
@@ -104,7 +118,7 @@ const Toolbar = memo(({ compact = false, more, loadingInk = false }: ToolbarProp
           style={{ left: indicator.left, width: indicator.width, opacity: indicator.opacity }}
         />
         {modes.length > 0 && (
-          <span className="inline-flex inert:opacity-50" inert={loadingInk}>
+          <span className="inline-flex shrink-0 inert:opacity-50" inert={loadingInk}>
             <PointerModeButton modes={modes} activeTool={activeTool} />
           </span>
         )}
@@ -115,7 +129,7 @@ const Toolbar = memo(({ compact = false, more, loadingInk = false }: ToolbarProp
             <span
               data-tool-id={tool.id}
               inert={loadingInk && tool.id !== HANDWRITE_TOOL_ID}
-              className="relative z-[1] inline-flex inert:opacity-50"
+              className="relative z-[1] inline-flex shrink-0 inert:opacity-50"
             >
               {tool.component ? (
                 <tool.component run={payload => board.extensions?.runTool(tool, payload)} />
@@ -127,7 +141,7 @@ const Toolbar = memo(({ compact = false, more, loadingInk = false }: ToolbarProp
         {!compact && hasExternalTools && (
           <>
             <ChromeGap />
-            <span className="inline-flex inert:opacity-50" inert={loadingInk}>
+            <span className="inline-flex shrink-0 inert:opacity-50" inert={loadingInk}>
               <ExtensionTools />
             </span>
           </>

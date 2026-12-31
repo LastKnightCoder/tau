@@ -141,7 +141,10 @@ function richText() {
   return { content, props };
 }
 
-async function withReconnectingWhiteboard(run: (reopen: () => Promise<void>) => Promise<void>) {
+async function withReconnectingWhiteboard(
+  run: (reopen: () => Promise<void>, host: HTMLElement) => Promise<void>,
+  showStatusBar = true
+) {
   mocks.settingsReads = 0;
   mocks.connection = "before";
   rememberDatabaseConnection({ databaseName: "a", connectionId: mocks.connection });
@@ -158,34 +161,41 @@ async function withReconnectingWhiteboard(run: (reopen: () => Promise<void>) => 
     const reopen = async () => {
       await act(async () =>
         root.render(
-          <DesktopWhiteboard key={mocks.connection} initData={[]} onChange={mocks.changed} />
+          <DesktopWhiteboard
+            key={mocks.connection}
+            initData={[]}
+            onChange={mocks.changed}
+            showStatusBar={showStatusBar}
+          />
         )
       );
     };
     await reopen();
-    await run(reopen);
+    await run(reopen, host);
   } finally {
     await act(async () => root.unmount());
     host.remove();
   }
 }
 
-it("嵌入式白板覆盖后冻结旧画布，重新打开才恢复新连接操作", async () => {
-  await withReconnectingWhiteboard(async reopen => {
+it("嵌入式白板覆盖后冻结旧画布，收起状态栏仍提示重新打开，重开后恢复操作", async () => {
+  await withReconnectingWhiteboard(async (reopen, host) => {
     const previous = richText();
     await act(async () => {
       mocks.connection = "after";
       rememberDatabaseConnection({ databaseName: "a", connectionId: mocks.connection });
     });
     expect(richText().props?.readonly).toBe(true);
+    expect(host.querySelector('[role="status"]')).not.toBeNull();
     const calls = mocks.invoke.mock.calls.length;
     expect(await previous.content.create([], 0)).toBeNull();
     previous.props?.onChange?.({} as Parameters<NonNullable<WhiteboardProps["onChange"]>>[0]);
     expect(mocks.changed).not.toHaveBeenCalled();
     expect(mocks.invoke.mock.calls).toHaveLength(calls);
     await reopen();
+    expect(host.querySelector('[role="status"]')).toBeNull();
     expect(await richText().content.create([], 0)).toBe(17);
-  });
+  }, false);
 });
 
 it("普通切库仍能清理原库引用，原库被覆盖后旧清理不落到新库", async () => {
