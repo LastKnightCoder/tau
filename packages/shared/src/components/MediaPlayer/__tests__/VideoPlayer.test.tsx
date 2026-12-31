@@ -1,6 +1,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { createI18nRuntime, createLocaleStore } from "@tau/i18n";
+import { mediaPlayerMessages } from "../i18n";
 import { VideoPlaybackSession } from "../useVideoPlaybackSession";
 import VideoPlayer from "../VideoPlayer";
 import { registerVideoSession } from "../videoSession";
@@ -8,6 +10,10 @@ import { VideoDownloads, useVideoCachePresence } from "../videoDownloads";
 import { VIDEO_POSITION_PREFIX } from "../usePlaybackResume";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+const runtime = createI18nRuntime({ localeSource: createLocaleStore("zh-CN") });
+const { t } = runtime.get(mediaPlayerMessages);
+afterAll(() => runtime.dispose());
 
 let root: Root | null = null;
 let container: HTMLElement | null = null;
@@ -46,6 +52,40 @@ const press = async (target: HTMLElement, key: string) => {
     target.dispatchEvent(event);
   });
   return event;
+};
+
+const wheel = async (target: EventTarget, init: WheelEventInit, prePrevent = false) => {
+  const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, ...init });
+  if (prePrevent) event.preventDefault();
+  await act(async () => {
+    target.dispatchEvent(event);
+  });
+  return event;
+};
+
+const mountWithVolume = async (volume: number) => {
+  const el = await mount(<VideoPlayer src="a.mp4" />);
+  const video = el.querySelector("video");
+  if (!video) throw new Error("未渲染 video 元素");
+  await act(async () => {
+    video.volume = volume;
+  });
+  return { el, video, player: el.firstElementChild as HTMLElement };
+};
+
+const inFullscreen = async (player: HTMLElement, run: () => Promise<void>) => {
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, value: player });
+  try {
+    await act(async () => {
+      document.dispatchEvent(new Event("fullscreenchange"));
+    });
+    await run();
+  } finally {
+    Reflect.deleteProperty(document, "fullscreenElement");
+    await act(async () => {
+      document.dispatchEvent(new Event("fullscreenchange"));
+    });
+  }
 };
 
 describe("VideoPlayer", () => {
@@ -144,18 +184,21 @@ describe("VideoPlayer", () => {
   it("关闭开关只中止自动任务，手动加入的任务继续且不会重复下载", async () => {
     const tasks = new VideoDownloads();
     const unwatch = tasks.subscribe("two", vi.fn());
-    const pending = Promise.withResolvers<void>();
+    let finishDownload!: () => void;
+    const pending = new Promise<void>(resolve => {
+      finishDownload = resolve;
+    });
     const signals: AbortSignal[] = [];
     const start = async (signal: AbortSignal) => {
       signals.push(signal);
-      await pending.promise;
+      await pending;
     };
     tasks.start("one", true, start);
     tasks.start("two", true, start);
     tasks.start("two", false, start);
     tasks.stop(true);
     expect(signals.map(s => s.aborted)).toEqual([true, false]);
-    pending.resolve();
+    finishDownload();
     await vi.waitFor(() => expect(tasks.get("two")?.state).toBe("done"));
     expect(tasks.get("one")).toBeUndefined();
     unwatch();
@@ -319,7 +362,7 @@ describe("VideoPlayer", () => {
     const video = el.querySelector("video");
     if (!video) throw new Error("未渲染 video 元素");
     const play = vi.spyOn(video, "play").mockResolvedValue(undefined);
-    const muteBtn = el.querySelector<HTMLButtonElement>('button[aria-label="静音"]');
+    const muteBtn = el.querySelector<HTMLButtonElement>(`button[aria-label="${t("mute")}"]`);
     if (!muteBtn) throw new Error("未找到静音按钮");
 
     await act(async () => {
@@ -413,5 +456,79 @@ describe("VideoPlayer", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("画面上滚轮按 5% 步进调音并显示 OSD，降至 0 进入静音且上滚可解除静音", async () => {
+    const { el, video, player } = await mountWithVolume(0.05);
+    const downToMute = await wheel(video, { deltaY: 100 });
+    expect(downToMute.defaultPrevented).toBe(true);
+    expect(video.volume).toBe(0);
+    expect(video.muted).toBe(true);
+    expect(el.textContent).toContain(t("osd.muted"));
+
+    const upFromMute = await wheel(video, { deltaY: -100 });
+    expect(upFromMute.defaultPrevented).toBe(true);
+    expect(video.muted).toBe(false);
+    expect(video.volume).toBe(0.05);
+    expect(el.textContent).toContain(t("osd.volume", { amount: 5 }));
+
+    await wheel(video, { deltaY: -100 });
+    expect(video.volume).toBe(0.1);
+    expect(el.textContent).toContain(t("osd.volume", { amount: 10 }));
+
+    await press(player, "ArrowDown");
+    expect(video.volume).toBe(0);
+    expect(video.muted).toBe(true);
+  });
+
+  it("触控板连续小增量按阈值平滑步进，反向滑动重置累积方向", async () => {
+    vi.useFakeTimers();
+    try {
+      const { el, video } = await mountWithVolume(0.5);
+      expect((await wheel(video, { deltaY: 15 })).defaultPrevented).toBe(true);
+      expect((await wheel(video, { deltaY: 15 })).defaultPrevented).toBe(true);
+      expect(video.volume).toBe(0.5);
+
+      await wheel(video, { deltaY: -15 });
+      expect(video.volume).toBe(0.5);
+      await wheel(video, { deltaY: -30 });
+      expect(video.volume).toBe(0.55);
+      expect(el.textContent).toContain(t("osd.volume", { amount: 55 }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("修饰键、横向主导滚动、已阻止事件与全屏下拉菜单内的滚动不被音量接管", async () => {
+    const { el, player, video } = await mountWithVolume(0.5);
+    for (const modifier of ["ctrlKey", "metaKey", "altKey", "shiftKey"]) {
+      const event = await wheel(video, { deltaY: -100, [modifier]: true });
+      expect(event.defaultPrevented, modifier).toBe(false);
+    }
+    expect((await wheel(video, { deltaX: 80, deltaY: -40 })).defaultPrevented).toBe(false);
+    await wheel(video, { deltaY: -100 }, true);
+    expect(video.volume).toBe(0.5);
+
+    await inFullscreen(player, async () => {
+      const rateBtn = el.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]');
+      if (!rateBtn) throw new Error("未找到全屏倍速菜单按钮");
+      await act(async () => rateBtn.click());
+      const listbox = el.querySelector<HTMLElement>('[role="listbox"]');
+      if (!listbox) throw new Error("未找到全屏倍速菜单列表");
+      expect((await wheel(listbox, { deltaY: 100 })).defaultPrevented).toBe(false);
+      expect(video.volume).toBe(0.5);
+    });
+  });
+
+  it("全屏音量控件收到不可取消的滚轮事件时也只调节一次", async () => {
+    const { el, player, video } = await mountWithVolume(0.5);
+    await inFullscreen(player, async () => {
+      const muteBtn = el.querySelector<HTMLButtonElement>(`button[aria-label="${t("mute")}"]`);
+      if (!muteBtn) throw new Error("未找到全屏音量按钮");
+      expect((await wheel(muteBtn, { deltaY: 100 })).defaultPrevented).toBe(true);
+      expect(video.volume).toBe(0.45);
+      await wheel(muteBtn, { deltaY: 100, cancelable: false });
+      expect(video.volume).toBe(0.4);
+    });
   });
 });

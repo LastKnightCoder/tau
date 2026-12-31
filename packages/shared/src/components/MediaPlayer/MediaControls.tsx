@@ -1,5 +1,6 @@
 import { useMediaPlayerI18n, type MediaOsdMessage } from "./i18n";
 import type { VideoQualityControl } from "./useVideoPlaybackSession";
+import { applyVolumeDelta, listenForVolumeWheel } from "./wheelVolume";
 import React, { useEffect, useRef, useState } from "react";
 import { cn } from "@tau/ui";
 import { AnimatePresence, motion } from "motion/react";
@@ -268,7 +269,6 @@ export function VolumeControl({
     onActiveChangeRef.current?.(open);
   }, [open]);
 
-  // React 的 wheel 监听是 passive 的，拦截页面滚动需要原生非 passive 监听
   const volumeRef = useRef(shown);
   volumeRef.current = shown;
   const onVolumeChangeRef = useRef(onVolumeChange);
@@ -278,17 +278,17 @@ export function VolumeControl({
     if (!root) {
       return;
     }
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      onVolumeChangeRef.current(clamp01(volumeRef.current - Math.sign(event.deltaY) * 0.05));
-    };
-    root.addEventListener("wheel", onWheel, { passive: false });
-    return () => root.removeEventListener("wheel", onWheel);
+    return listenForVolumeWheel(root, delta => {
+      const next = applyVolumeDelta(volumeRef.current, delta);
+      volumeRef.current = next;
+      onVolumeChangeRef.current(next);
+    });
   }, []);
 
   return (
     <div
       ref={rootRef}
+      data-media-volume-control=""
       className="relative shrink-0"
       onPointerEnter={() => setHovering(true)}
       onPointerLeave={() => setHovering(false)}
@@ -570,7 +570,7 @@ export const mediaToneTrack = (tone: MediaTone) => ({
   knob: TONES[tone].knob,
 });
 
-/** 键盘操作反馈条：浮在播放器（画面或卡片）正中，淡入淡出 */
+/** 操作反馈条：浮在播放器（画面或卡片）正中，淡入淡出 */
 export function MediaOsd({ osd }: { osd: { message: MediaOsdMessage; id: number } | null }) {
   const { t } = useMediaPlayerI18n();
   return (

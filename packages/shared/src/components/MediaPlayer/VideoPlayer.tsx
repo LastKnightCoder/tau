@@ -14,11 +14,13 @@ import { useDashSource } from "./useDashSource";
 import { isHlsSource, isStreamingMediaUrl, useHlsSource } from "./useHlsSource";
 import { usePlaybackResume } from "./usePlaybackResume";
 import {
+  adjustMediaVolume,
   shouldFocusMediaContainer,
   useMediaKeyDown,
   useOsd,
   useToggleMute,
 } from "./useMediaKeyboard";
+import { listenForVolumeWheel } from "./wheelVolume";
 import { useCoarsePointer } from "./useCoarsePointer";
 import {
   FullscreenToggle,
@@ -126,6 +128,7 @@ const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
   ) => {
     const { t } = useMediaPlayerI18n();
     const containerRef = useRef<HTMLDivElement>(null);
+    const pictureRef = useRef<HTMLDivElement>(null);
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
     const coarse = useCoarsePointer();
@@ -536,6 +539,19 @@ const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
       [setMuted, setVolume]
     );
 
+    useEffect(() => {
+      const picture = pictureRef.current;
+      if (coarse || !picture) {
+        return;
+      }
+      return listenForVolumeWheel(picture, delta => {
+        const media = videoRef.current;
+        if (!media) return;
+        poke();
+        adjustMediaVolume(media, delta, { setVolume, setMuted, showOsd });
+      });
+    }, [coarse, poke, setVolume, setMuted, showOsd]);
+
     // ---- 键盘快捷键 ----
     const handleKeyDown = useMediaKeyDown({
       mediaRef: videoRef,
@@ -684,6 +700,7 @@ const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
       >
         <div className="flex h-full flex-col">
           <div
+            ref={pictureRef}
             className={cn(
               "relative min-h-0 flex-1 bg-black",
               coarse && "[-webkit-touch-callout:none]"
@@ -808,7 +825,7 @@ const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
               )}
             </AnimatePresence>
 
-            {/* 键盘操作反馈 */}
+            {/* 键盘与滚轮操作反馈 */}
             <MediaOsd osd={osd} />
 
             {/* 全屏：画面内胶囊；收起时只留底边进度细线（压在画面上，固定白色不随主题） */}

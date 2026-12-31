@@ -1,11 +1,10 @@
 import type { MediaOsdMessage } from "./i18n";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { resolveMediaShortcut, stepPlaybackRate } from "./mediaShortcuts";
+import { applyVolumeDelta } from "./wheelVolume";
 
 const OSD_DURATION_MS = 700;
 const FRAME_SECONDS = 1 / 30;
-
-const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 
 const isTextInput = (element: HTMLElement) =>
   element.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(element.tagName);
@@ -88,6 +87,22 @@ interface MediaKeyDownOptions {
   frameStep?: boolean;
 }
 
+export function adjustMediaVolume(
+  media: HTMLMediaElement,
+  delta: number,
+  { setVolume, setMuted, showOsd }: Pick<MediaKeyDownOptions, "setVolume" | "setMuted" | "showOsd">
+) {
+  // 连续输入可能早于下一次渲染，直接读取媒体元素上一次写入的音量。
+  const next = applyVolumeDelta(media.muted ? 0 : media.volume, delta);
+  setVolume(next);
+  if (next === 0) {
+    setMuted(true);
+    showOsd({ key: "osd.muted" });
+  } else {
+    showOsd({ key: "osd.volume", values: { amount: Math.round(next * 100) } });
+  }
+}
+
 /**
  * 播放器根节点的 keydown 处理：按 mediaShortcuts 解析动作并执行，结果经 OSD 反馈。
  * 焦点在文本输入（如音频标题）里时不拦截；焦点在控件按钮上时空格交还按钮自身。
@@ -135,19 +150,9 @@ export function useMediaKeyDown(options: MediaKeyDownOptions) {
           values: { sign: action.seconds > 0 ? "+" : "−", count: Math.abs(action.seconds) },
         });
         break;
-      case "volumeBy": {
-        const next = clamp01((o.muted ? 0 : o.volume) + action.delta);
-        o.setVolume(next);
-        if (next === 0) {
-          o.setMuted(true);
-        }
-        o.showOsd(
-          next === 0
-            ? { key: "osd.muted" }
-            : { key: "osd.volume", values: { amount: Math.round(next * 100) } }
-        );
+      case "volumeBy":
+        adjustMediaVolume(media, action.delta, o);
         break;
-      }
       case "toggleMute": {
         const willMute = !(o.muted || o.volume === 0);
         o.toggleMute();

@@ -59,6 +59,17 @@ export function createWheelGestureHandler(
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest("[data-whiteboard-root]") !== container) return;
 
+    // 独立全屏的播放器自行处理滚轮，白板自身全屏演示仍需翻页。
+    const fullscreen = container.ownerDocument.fullscreenElement;
+    if (
+      fullscreen &&
+      fullscreen !== container &&
+      container.contains(fullscreen) &&
+      fullscreen.contains(target)
+    ) {
+      return;
+    }
+
     if (isWheelZoomGesture(event)) {
       lastTime = -Infinity;
       owner = null;

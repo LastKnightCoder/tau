@@ -183,20 +183,53 @@ it("创建时换语保留序列名、帧和当前视口，保存只提交原始�
   ).toEqual([{ name: "用户序列草稿", elements: [["first"]] }]);
 });
 
+async function startPresentation(board: Board) {
+  const sequence = await act(async () =>
+    board.presentationManager.addSequence("用户演示", [
+      { id: "frame-one", elements: ["first"] },
+      { id: "frame-two", elements: ["second"] },
+    ])
+  );
+  await act(async () => board.presentationManager.startPresentationMode(sequence.id));
+  return sequence;
+}
+
+it("子元素全屏时滚轮交给子元素，回到白板全屏后滚轮仍能翻页", async () => {
+  const { board, canvas } = await mount();
+  const player = document.createElement("div");
+  const video = document.createElement("video");
+  player.append(video);
+  canvas.append(player);
+  let fullscreen: Element = player;
+  Object.defineProperty(document, "fullscreenElement", {
+    configurable: true,
+    get: () => fullscreen,
+  });
+  try {
+    await startPresentation(board);
+    const scroll = async (target: Element) => {
+      const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 100 });
+      await act(async () => {
+        target.dispatchEvent(event);
+      });
+      return event;
+    };
+    expect((await scroll(video)).defaultPrevented).toBe(false);
+    expect(board.presentationManager.currentFrameIndex).toBe(0);
+
+    fullscreen = canvas;
+    await scroll(canvas);
+    expect(board.presentationManager.currentFrameIndex).toBe(1);
+  } finally {
+    Reflect.deleteProperty(document, "fullscreenElement");
+  }
+});
+
 it("放映中换语保留当前帧和激光模式，不重进全屏或重置提示计时", async () => {
   const { board, source, host, canvas, t, button } = await mount();
   const fullscreen = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(canvas, "requestFullscreen", { value: fullscreen });
-  let sequence: ReturnType<typeof board.presentationManager.addSequence> | undefined;
-  await act(async () => {
-    sequence = board.presentationManager.addSequence("用户演示", [
-      { id: "frame-one", elements: ["first"] },
-      { id: "frame-two", elements: ["second"] },
-    ]);
-  });
-  if (!sequence) throw new Error("演示序列未创建");
-  const activeSequence = sequence;
-  await act(async () => board.presentationManager.startPresentationMode(activeSequence.id));
+  const activeSequence = await startPresentation(board);
   await act(async () => button(t("presentation.next")).click());
   await act(async () => vi.advanceTimersByTime(600));
   const laser = button(t("presentation.laser"));
