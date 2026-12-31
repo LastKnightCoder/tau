@@ -420,9 +420,21 @@ it("关闭自动同步后本机整理不联网，切后台撤销在途整理，�
   }
 });
 
-it("iOS 快切时只接受本次收尾到期通知，未确认编辑由下一次系统刷新补传", async () => {
+const iosScenarios = [
+  "到期后系统刷新补传",
+  "收发完成后归还时间",
+  "先移交后可见",
+  "先可见后移交",
+  "可见后收发先完成再移交",
+  "再次隐藏后忽略旧移交",
+  "仅原生移交未恢复可见",
+  "空闲冻结后沿用原会话",
+  "空闲计时到期后沿用原会话",
+];
+it.each(iosScenarios)("iOS 快切后只接受当前时段的授权，%s", async scenario => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const store = await peer();
+  const source = await peer(store.checkpoint());
   const view = Object.assign(new EventTarget(), { visibilityState: "visible" });
   vi.stubGlobal("document", view);
   vi.stubGlobal("window", globalThis);
@@ -431,13 +443,17 @@ it("iOS 快切时只接受本次收尾到期通知，未确认编辑由下一次
   vi.stubGlobal("__TAURI_EVENT_PLUGIN_INTERNALS__", {});
   const listeners = new Map<string, Channel<unknown>>();
   const drains: { owner: string; drain: string }[] = [];
+  let automaticGrace = false;
   let completed: unknown;
   const outcomes = new Map<string, unknown>();
   mockIPC((command, args) => {
     if (args && "handler" in args && args.handler instanceof Channel)
       listeners.set(String(args.event), args.handler);
-    if (command.endsWith("|configure") && args && "drain" in args && typeof args.drain === "string")
-      drains.push({ owner: String(args.owner), drain: args.drain });
+    if (command.endsWith("|configure") && args && "drain" in args) {
+      automaticGrace = typeof args.drain === "string" && args.realtime === true;
+      if (typeof args.drain === "string")
+        drains.push({ owner: String(args.owner), drain: args.drain });
+    }
     if (command.endsWith("|claim")) return Date.now() + 25_000;
     if (command.endsWith("|finish") && args && "outcome" in args) {
       outcomes.set(String(args.id), args.outcome);
@@ -445,6 +461,14 @@ it("iOS 快切时只接受本次收尾到期通知，未确认编辑由下一次
     }
   });
   const remote = new Map<string, Uint8Array>();
+  const handoff = scenario.includes("移交");
+  let releaseUpload: (() => void) | undefined;
+  let refreshSignal: AbortSignal | undefined;
+  let refreshTask: { readonly workId?: string } | undefined;
+  let refreshAfterHide: string | undefined;
+  let eventRoot = "";
+  let subscription: AbortSignal | undefined;
+  let reconnect!: (state: "connected" | "reconnecting") => void;
   let waiting = false;
   let needsPreparation = false;
   let prepared = "";
@@ -489,24 +513,49 @@ it("iOS 快切时只接受本次收尾到期通知，未确认编辑由下一次
       options: { policies: { folders: {} } },
       preparation: () => preparation,
       supportsBackground: () => true,
-      provider: async signal => ({
+      provider: async (signal, _check, task) => ({
         get: async name => remote.get(name),
+        watch(_prefix, _notify, state) {
+          subscription = signal;
+          reconnect = value => state?.(value);
+          reconnect("connected");
+          return () => {
+            subscription = undefined;
+          };
+        },
         putImmutable: async (name, bytes) => {
-          if (name.includes("/events/") && !waiting) {
+          if (
+            name.includes("/events/") &&
+            (!waiting || (handoff && task.workId && !refreshSignal))
+          ) {
             waiting = true;
-            await new Promise<void>(resolve =>
-              signal.addEventListener("abort", () => resolve(), { once: true })
-            );
+            if (task.workId) {
+              refreshSignal = signal;
+              refreshTask = task;
+            }
+            eventRoot = name.slice(0, name.lastIndexOf("/") + 1);
+            await new Promise<void>(resolve => {
+              releaseUpload = resolve;
+              signal.addEventListener("abort", () => resolve(), { once: true });
+            });
             signal.throwIfAborted();
           }
           remote.set(name, bytes.slice());
         },
-        list: async prefix => ({ names: [...remote.keys()].filter(key => key.startsWith(prefix)) }),
+        list: async prefix => {
+          if (refreshSignal && signal !== refreshSignal) refreshAfterHide = task.workId;
+          if (prefix.endsWith("/events/")) eventRoot = prefix;
+          return { names: [...remote.keys()].filter(key => key.startsWith(prefix)) };
+        },
       }),
     },
     () => undefined
   );
   const stop = bindMobileReplicaWork(host);
+  const publishLate = () => {
+    source.write(db => db.exec("INSERT INTO folders(title)VALUES('late')"));
+    for (const bytes of source.frames()) remote.set(`${eventRoot}${bytesHash(bytes)}.bin`, bytes);
+  };
   const show = (visible: boolean) => {
     view.visibilityState = visible ? "visible" : "hidden";
     view.dispatchEvent(new Event("visibilitychange"));
@@ -514,6 +563,18 @@ it("iOS 快切时只接受本次收尾到期通知，未确认编辑由下一次
   };
   try {
     await host.resume();
+    if (scenario === "空闲冻结后沿用原会话" || scenario === "空闲计时到期后沿用原会话") {
+      await vi.waitFor(() => expect(host.status.phase).toBe("idle"));
+      planning.open.mockClear();
+      await show(false);
+      if (scenario === "空闲冻结后沿用原会话") vi.setSystemTime(Date.now() + 65_000);
+      else await vi.advanceTimersByTimeAsync(65_000);
+      publishLate();
+      await show(true);
+      expect(store.driver.db.prepare("SELECT title FROM folders").pluck().all()).toEqual(["late"]);
+      expect(planning.open).not.toHaveBeenCalled();
+      return;
+    }
     drains.length = 0;
     needsPreparation = true;
     notifyPreparation();
@@ -537,6 +598,19 @@ it("iOS 快切时只接受本次收尾到期通知，未确认编辑由下一次
     await vi.advanceTimersByTimeAsync(0);
     listeners.get("expire")?.onmessage(previous);
     expect(host.canPrepareInBackground).toBe(true);
+    expect(automaticGrace).toBe(true);
+    listeners.get("grace")?.onmessage(drains.at(-1));
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(host.canPrepareInBackground).toBe(true);
+    if (scenario === "收发完成后归还时间") {
+      reconnect("reconnecting");
+      reconnect("connected");
+      expect(subscription?.aborted).toBe(false);
+      releaseUpload?.();
+      await vi.waitFor(() => expect(uploaded()).toBe(true));
+      await vi.waitFor(() => expect(automaticGrace).toBe(false));
+      return;
+    }
     listeners.get("expire")?.onmessage(drains.at(-1));
     await vi.waitFor(() => expect(host.status.phase).toBe("stopped"));
     expect(uploaded()).toBe(false);
@@ -544,12 +618,63 @@ it("iOS 快切时只接受本次收尾到期通知，未确认编辑由下一次
     listeners.get("run")?.onmessage({ owner: previous.owner, id: "refresh", upload: false });
     listeners.get("run")?.onmessage({ owner: previous.owner, id: "overlap", upload: true });
     await vi.waitFor(() => expect(outcomes.get("overlap")).toBe("busy"));
-    await vi.waitFor(() => expect(completed).toBe("done"));
+    if (handoff) {
+      await vi.waitFor(() => expect(refreshSignal?.aborted).toBe(false));
+      const earlyCompletion = scenario === "可见后收发先完成再移交";
+      if (!earlyCompletion) publishLate();
+      const transfer = () =>
+        listeners.get("handoff")?.onmessage({ owner: previous.owner, id: "refresh" });
+      expect(refreshTask?.workId).toBe("refresh");
+      if (scenario === "再次隐藏后忽略旧移交" || scenario === "仅原生移交未恢复可见") {
+        const toggled = scenario === "再次隐藏后忽略旧移交" ? [show(true), show(false)] : [];
+        transfer();
+        await vi.advanceTimersByTimeAsync(26_000);
+        await vi.waitFor(() => expect(host.status.phase).toBe("stopped"));
+        await Promise.all(toggled);
+        expect(refreshSignal?.aborted).toBe(true);
+        expect(uploaded()).toBe(false);
+        listeners.get("run")?.onmessage({ owner: previous.owner, id: "next", upload: false });
+        await vi.waitFor(() => expect(outcomes.get("next")).toBe("done"));
+        expect(refreshAfterHide).toBe("next");
+        expect(uploaded()).toBe(true);
+        return;
+      }
+      if (scenario === "先移交后可见") transfer();
+      const foreground = show(true);
+      if (earlyCompletion || scenario === "先可见后移交") {
+        if (earlyCompletion) {
+          releaseUpload?.();
+          await vi.waitFor(() => expect(uploaded()).toBe(true));
+          await vi.waitFor(() => expect(host.status.phase).toBe("idle"));
+          publishLate();
+        }
+        await vi.advanceTimersByTimeAsync(0);
+        expect(refreshTask?.workId).toBe("refresh");
+        transfer();
+      }
+      listeners.get("cancel")?.onmessage({ id: "refresh" });
+      await vi.advanceTimersByTimeAsync(26_000);
+      expect(refreshTask?.workId).toBeUndefined();
+      expect(refreshSignal?.aborted).toBe(false);
+      expect(uploaded()).toBe(earlyCompletion);
+      releaseUpload?.();
+      await foreground;
+      await vi.waitFor(() => expect(subscription).toBe(refreshSignal));
+      await vi.waitFor(() =>
+        expect(
+          store.driver.db.prepare("SELECT title FROM folders ORDER BY title").pluck().all()
+        ).toEqual(["last edit", "late", "prepared"])
+      );
+    } else {
+      await vi.waitFor(() => expect(completed).toBe("done"));
+    }
     expect(uploaded()).toBe(true);
     expect(prepared && [...remote.keys()].some(name => name.endsWith(prepared))).toBe(true);
   } finally {
+    releaseUpload?.();
     await stop();
     await host.close();
+    source.close();
     store.close();
     planning.open.mockReset();
     vi.unstubAllGlobals();

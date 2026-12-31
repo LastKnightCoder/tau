@@ -7,6 +7,7 @@ final class ReplicaRefresh {
   let deadline: Date
   private var sent = false
   private var claimed = false
+  private(set) var handedOff = false
   private var completion: ((Bool) -> Void)?
 
   init(owner: String, deadline: Date, completion: @escaping (Bool) -> Void) {
@@ -30,6 +31,14 @@ final class ReplicaRefresh {
   func finish(_ key: String, outcome: String, now: Date) {
     guard claimed, id == key else { return }
     complete(now < deadline && (outcome == "done" || outcome == "idle"))
+  }
+
+  func handoff(owner: String, now: Date) -> Bool {
+    guard claimed, completion != nil, self.owner == owner, now < deadline else { return false }
+    // 系统任务到此结束，前台继续的收发还没有确认成功。
+    handedOff = true
+    complete(false)
+    return true
   }
 
   func cancel() { complete(false) }

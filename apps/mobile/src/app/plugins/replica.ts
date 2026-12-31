@@ -39,9 +39,8 @@ export async function openMobileReplicaProvider(
   const config = getMobileSettingSnapshot()?.sync.plugin?.configurations?.[registration.providerId];
   if (!selected || selected.context.signal.aborted || config === undefined)
     throw new Error("原同步提供方或配置不可用，原队列保留");
-  const workId = task?.workId;
   const background = !!task && supportsBackground(selected.definition);
-  if (!background && (workId || !isMobileForeground()))
+  if (!background && (task?.workId || !isMobileForeground()))
     throw new DOMException("同步插件仅支持前台运行", "AbortError");
   const encoded = canonicalJson(config);
   const current = () => {
@@ -66,6 +65,7 @@ export async function openMobileReplicaProvider(
     const caller =
       init?.signal === undefined && input instanceof Request ? input.signal : init?.signal;
     const request = AbortSignal.any(caller ? [signal, caller] : [signal]);
+    const workId = task?.workId;
     if (background)
       providerTasks.set(request, workId ? { kind: "system", id: workId } : { kind: "replica" });
     const response = await selected.context.fetch(input, { ...init, signal: request });

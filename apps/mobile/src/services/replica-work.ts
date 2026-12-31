@@ -53,16 +53,24 @@ export function recordReplicaStage(stage: ExitStage, round = "local", sample?: U
     });
 }
 
+export function isIosReplicaHost(): boolean {
+  return (
+    typeof navigator !== "undefined" &&
+    "__TAURI_INTERNALS__" in globalThis &&
+    (/iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1))
+  );
+}
+
 /** 任务只携带本次宿主身份，资料库和插件凭据仍由当前受管会话解析。 */
 export function bindMobileReplicaWork(host: MobileReplicaHost) {
   if (typeof navigator === "undefined" || !("__TAURI_INTERNALS__" in globalThis))
     return () => undefined;
-  const ios =
-    /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
-    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const ios = isIosReplicaHost();
   if (!ios && !/Android/i.test(navigator.userAgent)) return () => undefined;
   const owner = crypto.randomUUID();
   let iosDrain = crypto.randomUUID();
+  let grace: string | undefined;
   let androidTurn = 0;
   let serviceTurn: number | undefined;
   const listeners: PluginListener[] = [];
@@ -70,7 +78,9 @@ export function bindMobileReplicaWork(host: MobileReplicaHost) {
   let frozen = false;
   let unsubscribe: (() => void) | undefined;
   let active: { id: string; controller: AbortController } | undefined;
-  let configured: { enabled: boolean; pending: boolean; drain?: string; turn?: number } | undefined;
+  let configured:
+    | { enabled: boolean; pending: boolean; drain?: string; turn?: number; realtime?: boolean }
+    | undefined;
   let configuring = Promise.resolve();
   const report = (error: unknown) => host.diagnostics.changed("lifecycle", "state", {}, error);
   const configure = () => {
@@ -80,14 +90,22 @@ export function bindMobileReplicaWork(host: MobileReplicaHost) {
     if (needsTime && !configured?.drain) iosDrain = crypto.randomUUID();
     const turn = serviceTurn;
     const drain = needsTime ? iosDrain : !ios && enabled ? host.backgroundDrain : undefined;
+    const realtime = ios
+      ? needsTime && enabled && host.status.activeTrigger !== "manual"
+      : undefined;
+    if (grace && (!realtime || grace !== drain)) {
+      grace = undefined;
+      host.endIosGrace();
+    }
     if (
       configured?.enabled === enabled &&
       configured.pending === pending &&
+      configured.realtime === realtime &&
       configured.turn === turn &&
       configured.drain === drain
     )
       return;
-    const next = { enabled, pending, drain, turn };
+    const next = { enabled, pending, drain, turn, realtime };
     configured = next;
     configuring = configuring
       .then(async () => {
@@ -102,7 +120,10 @@ export function bindMobileReplicaWork(host: MobileReplicaHost) {
     // 快速切回再隐藏时，上一轮 UIKit 到期通知可能还在 WebView 队列里。
     if (foreground && ios) iosDrain = crypto.randomUUID();
     // 先让宿主建立或解除本次后台时段，避免订阅顺序决定原生授权。
-    queueMicrotask(configure);
+    queueMicrotask(() => {
+      configure();
+      if (grace && !foreground) host.setBackgroundRealtime(true);
+    });
   };
   // 页面冻结后仍能收到原生事件，但规划线程已无法回传结果。
   const onFreeze = () => {
@@ -130,7 +151,7 @@ export function bindMobileReplicaWork(host: MobileReplicaHost) {
       // WebView 也可能在领取任务和收到回执之间被冻结。
       const budget = deadline - Date.now() - 5000;
       if (budget > 0 && !controller.signal.aborted)
-        outcome = await host.runSystemWork(event.upload, budget, controller.signal, event.id);
+        outcome = await host.runSystemWork(event.upload, budget, controller.signal, event.id, ios);
     } finally {
       active = undefined;
       await invoke(`plugin:${plugin}|finish`, { id: event.id, outcome });
@@ -143,6 +164,38 @@ export function bindMobileReplicaWork(host: MobileReplicaHost) {
     if (closed) return cancel.unregister();
     listeners.push(cancel);
     if (ios) {
+      const granted = await addPluginListener<{ owner: string; drain: string }>(
+        plugin,
+        "grace",
+        event => {
+          if (
+            closed ||
+            !configured?.realtime ||
+            event.owner !== owner ||
+            event.drain !== configured.drain
+          )
+            return;
+          grace = event.drain;
+          host.setBackgroundRealtime(true);
+        }
+      );
+      if (closed) return granted.unregister();
+      listeners.push(granted);
+      const handoff = await addPluginListener<{ owner: string; id: string }>(
+        plugin,
+        "handoff",
+        event => {
+          if (
+            !closed &&
+            event.owner === owner &&
+            event.id === active?.id &&
+            !active.controller.signal.aborted
+          )
+            host.takeOverRefresh(event.id);
+        }
+      );
+      if (closed) return handoff.unregister();
+      listeners.push(handoff);
       const expiry = await addPluginListener<{ owner: string; drain: string }>(
         plugin,
         "expire",
@@ -152,8 +205,10 @@ export function bindMobileReplicaWork(host: MobileReplicaHost) {
             event.owner === owner &&
             event.drain === configured?.drain &&
             !isMobileForeground()
-          )
+          ) {
+            grace = undefined;
             void host.expireBackgroundTime().catch(report);
+          }
         }
       );
       if (closed) return expiry.unregister();

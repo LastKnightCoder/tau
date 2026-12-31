@@ -1092,7 +1092,7 @@ export async function restoreMobileReplicaRegistration(input: {
     registration: ReplicaRegistration,
     signal: AbortSignal,
     checkSession: () => void,
-    workId?: string
+    task: Parameters<MobileReplicaRegistration["provider"]>[2]
   ) => ReturnType<MobileReplicaRegistration["provider"]>;
   readonly check: () => void;
   readonly transport?: ReplicaInvoke;
@@ -1206,7 +1206,7 @@ export async function restoreMobileReplicaRegistration(input: {
             ),
           },
           pairing,
-          provider: () => input.provider(registration, signal, active),
+          provider: () => input.provider(registration, signal, active, {}),
           check: active,
           transport: input.transport,
           policies: input.policies,
@@ -1224,11 +1224,11 @@ export async function restoreMobileReplicaRegistration(input: {
         check();
       },
       supportsBackground: () => input.supportsBackground?.(registration.providerId) ?? false,
-      async provider(signal, checkSession, workId) {
+      async provider(signal, checkSession, task) {
         const saved = await current();
         signal.throwIfAborted();
         if (!saved.enabled) throw new Error("REPLICA_REGISTRATION_PAUSED: 同步已暂停");
-        return input.provider(saved, signal, checkSession, workId);
+        return input.provider(saved, signal, checkSession, task);
       },
     },
     check,

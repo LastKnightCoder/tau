@@ -395,8 +395,8 @@ export function startMobileReplicaBackground(
         registrations: mobileReplicaRegistrations,
         check: active,
         supportsBackground: id => supportsReplicaBackground(registry, id),
-        provider: (registration, signal, checkSession, workId) =>
-          openMobileReplicaProvider(registry, registration, signal, checkSession, { workId }),
+        provider: (registration, signal, checkSession, task) =>
+          openMobileReplicaProvider(registry, registration, signal, checkSession, task),
       });
       if (!host) {
         report("no-host");

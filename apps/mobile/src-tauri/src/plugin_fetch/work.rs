@@ -16,7 +16,7 @@ pub(crate) enum Task {
 pub(crate) struct Gate {
     drain_until: Option<Instant>,
     replica_expired: bool,
-    realtime: Option<String>,
+    replica_extension: Option<String>,
     system: Option<(String, Instant)>,
 }
 
@@ -25,14 +25,25 @@ impl Gate {
         let now = Instant::now();
         match task {
             None => true,
-            Some(Task::System { id }) => self
-                .system
-                .as_ref()
-                .is_some_and(|(key, until)| key == id && now < *until),
+            Some(Task::System { id }) => self.system.as_ref().is_some_and(|(key, until)| {
+                key == id && (self.drain_until.is_none() || now < *until)
+            }),
             Some(Task::Foreground) => self.drain_until.is_none(),
             Some(Task::Replica) if self.replica_expired => false,
-            Some(Task::Replica) if self.realtime.is_some() => true,
+            Some(Task::Replica) if self.replica_extension.is_some() => true,
             Some(Task::Replica | Task::Upload) => self.drain_until.is_none_or(|until| now < until),
+        }
+    }
+
+    // 只有首次收尾尚未过期时才能延长同步，不改变协作上传的期限。
+    #[cfg(any(target_os = "android", target_os = "ios", test))]
+    fn extend_replica(&mut self, id: &str) {
+        if !id.is_empty()
+            && !self.replica_expired
+            && self.replica_extension.is_none()
+            && self.drain_until.is_some_and(|until| Instant::now() < until)
+        {
+            self.replica_extension = Some(id.into());
         }
     }
 }
@@ -77,23 +88,29 @@ pub(crate) fn update(event: &str, id: &str, millis: i64) {
     let mut deadline = None;
     match event {
         "background" if gate.drain_until.is_none() => {
+            gate.system = None;
             deadline = Some(Instant::now() + Duration::from_secs(60));
             gate.drain_until = deadline;
         }
-        "foreground" => *gate = Gate::default(),
-        // 只有首次收尾尚未过期时才能接续实时服务，不能延长协作上传的期限。
-        #[cfg(any(target_os = "android", test))]
-        "realtime"
-            if !id.is_empty()
-                && !gate.replica_expired
-                && gate.realtime.is_none()
-                && gate.drain_until.is_some_and(|until| Instant::now() < until) =>
-        {
-            gate.realtime = Some(id.into());
+        "foreground" if gate.drain_until.is_some() => {
+            // iOS 移交时保留已领取且仍有效的刷新身份，直到下一次进入后台。
+            let system = gate.system.take().filter(|(key, until)| {
+                cfg!(any(target_os = "ios", test)) && key == id && Instant::now() < *until
+            });
+            *gate = Gate {
+                system,
+                ..Gate::default()
+            };
         }
+        #[cfg(any(target_os = "ios", test))]
+        "grace" => gate.extend_replica(id),
+        #[cfg(any(target_os = "ios", test))]
+        "ungrace" if gate.replica_extension.as_deref() == Some(id) => gate.replica_extension = None,
         #[cfg(any(target_os = "android", test))]
-        "release" if gate.realtime.as_deref() == Some(id) => {
-            gate.realtime = None;
+        "realtime" => gate.extend_replica(id),
+        #[cfg(any(target_os = "android", test))]
+        "release" if gate.replica_extension.as_deref() == Some(id) => {
+            gate.replica_extension = None;
             gate.replica_expired = true;
         }
         "expire" if gate.drain_until.is_some() => gate.replica_expired = true,
@@ -102,7 +119,12 @@ pub(crate) fn update(event: &str, id: &str, millis: i64) {
             gate.system = Some((id.into(), until));
             deadline = Some(until);
         }
-        "finish" if gate.system.as_ref().is_some_and(|(key, _)| key == id) => gate.system = None,
+        "finish"
+            if gate.drain_until.is_some()
+                && gate.system.as_ref().is_some_and(|(key, _)| key == id) =>
+        {
+            gate.system = None
+        }
         _ => return,
     }
     state.revoke_expired();
@@ -140,6 +162,63 @@ async fn realtime_service_extends_only_replication_and_cannot_outlive_its_period
     update("foreground", "", 0);
     assert!(allowed(Task::Replica));
     assert!(allowed(Task::Upload));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ios_grace_only_covers_active_replication_and_preserves_the_original_deadline() {
+    let _guard = crate::plugin_transport::test_host("ios-grace");
+    let allowed = |task| register(Some(&task), || Ok(())).is_ok();
+    update("background", "", 0);
+    update("grace", "first", 0);
+    update("ungrace", "first", 0);
+    assert!(allowed(Task::Replica));
+    update("grace", "next", 0);
+    network().lock().unwrap().work.drain_until = Some(Instant::now());
+    update("ungrace", "first", 0);
+    assert!(allowed(Task::Replica));
+    assert!(!allowed(Task::Upload));
+    assert!(!allowed(Task::Foreground));
+    update("ungrace", "next", 0);
+    assert!(!allowed(Task::Replica));
+    update("foreground", "", 0);
+    update("background", "", 0);
+    update("grace", "final", 0);
+    update("expire", "", 0);
+    update("grace", "final", 0);
+    assert!(!allowed(Task::Replica));
+    assert!(allowed(Task::Upload));
+    update("foreground", "", 0);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn foreground_handoff_preserves_only_the_live_refresh_until_background() {
+    let _guard = crate::plugin_transport::test_host("ios-handoff");
+    let allowed = |id: &str| register(Some(&Task::System { id: id.into() }), || Ok(())).is_ok();
+    update("background", "", 0);
+    update("claim", "active", 25_000);
+    update("foreground", "active", 0);
+    update("finish", "active", 0);
+    assert!(allowed("active"));
+    assert!(!allowed("other"));
+    update("background", "", 0);
+    assert!(!allowed("active"));
+    update("claim", "next", 25_000);
+    update("foreground", "active", 0);
+    assert!(!allowed("active"));
+    assert!(!allowed("next"));
+    update("background", "", 0);
+    update("claim", "cancelled", 25_000);
+    update("finish", "cancelled", 0);
+    update("foreground", "cancelled", 0);
+    assert!(!allowed("cancelled"));
+    update("background", "", 0);
+    update("claim", "expired", 25_000);
+    network().lock().unwrap().work.system.as_mut().unwrap().1 = Instant::now();
+    update("foreground", "expired", 0);
+    assert!(!allowed("expired"));
+    update("foreground", "", 0);
 }
 
 #[cfg(test)]

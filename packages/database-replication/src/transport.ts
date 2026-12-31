@@ -920,18 +920,24 @@ export class AutomaticReplicaSync {
   }
   setBackgroundDeadline(until: number | undefined): void {
     if (this.#backgroundUntil === until) return;
+    const expired = this.#backgroundUntil !== undefined && Date.now() >= this.#backgroundUntil;
     this.#backgroundUntil = until;
     this.#earlyIndex = undefined;
     if (!this.#running) return;
     if (this.canWatch) {
-      if (!this.#stopWatch && this.#watchState === "disconnected") this.bindWatch();
+      // 独立系统刷新启动时没有订阅，前台接管后才首次建立。
+      if (expired || !this.#stopWatch) this.bindWatch();
     } else {
       // 原生提交通知可能迟到。手动收尾只传已读取的数据，不再获取会补捕获的新发件页。
       if (this.#task && !this.#configuration.autoSyncEnabled) this.#deferredLocal = true;
       this.#maintenanceGeneration++;
       this.#maintenanceInterrupt++;
       this.#interruptIdleWait?.();
-      if (this.#watchState === "reconnecting" || this.#watchState === "disconnected")
+      if (
+        this.#watchState === "reconnecting" ||
+        this.#watchState === "disconnected" ||
+        (this.#stopWatch && until !== undefined && Date.now() >= until)
+      )
         this.deferWatch();
       // 切走前的最后一批写入不再等合并定时器，也不能借切后台跳过原有退避。
       if (

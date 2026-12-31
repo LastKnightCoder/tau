@@ -38,7 +38,7 @@ import {
   observeMobileLifecycle,
   startBackgroundTask,
 } from "./mobile-lifecycle";
-import { bindMobileReplicaWork, type ReplicaWorkOutcome } from "./replica-work";
+import { bindMobileReplicaWork, isIosReplicaHost, type ReplicaWorkOutcome } from "./replica-work";
 import type { MobileCaptureScope, ReplicaInvoke } from "./replica-capture";
 import { MobileReplicaResources } from "./replica-resources";
 import { mobilePdfSessionSync, type SessionObservations } from "./replica-session-preparation";
@@ -73,7 +73,7 @@ export interface MobileReplicaRegistration {
   readonly provider: (
     signal: AbortSignal,
     check: () => void,
-    workId?: string
+    task: { readonly workId?: string }
   ) => Promise<MobileReplicaProvider>;
   readonly enabled?: () => Promise<boolean>;
   readonly ready?: () => Promise<void>;
@@ -121,7 +121,12 @@ export class MobileReplicaHost {
   private sessionObservations: SessionObservations = { persistent: true };
   private background?: ReturnType<typeof startBackgroundTask> & {
     system: boolean;
-    workId?: string;
+    task: { workId?: string };
+    handoff?: {
+      state: "pending" | "visible" | "approved";
+      released: Promise<void>;
+      release: () => void;
+    };
     drain?: string;
   };
   private configuration: ReplicaSyncConfiguration = defaultReplicaSyncConfiguration;
@@ -223,6 +228,30 @@ export class MobileReplicaHost {
     period.cancel();
     period.until = Infinity;
     this.session?.sync.setBackgroundDeadline(period.until);
+  }
+  endIosGrace(): void {
+    if (this.background?.until !== Infinity || isMobileForeground()) return;
+    // UIKit 归还时间后仍沿用首次隐藏的截止时间。
+    const period = this.startBackgroundPeriod();
+    this.session?.sync.setBackgroundDeadline(period.until);
+  }
+  takeOverRefresh(id: string): void {
+    const period = this.background;
+    if (
+      !period?.handoff ||
+      period.task.workId !== id ||
+      !this.systemWorkEnabled ||
+      Date.now() >= period.until
+    )
+      return;
+    if (period.handoff.state !== "visible") {
+      period.handoff.state = "approved";
+      return;
+    }
+    if (!isMobileForeground()) return;
+    // 已发请求由原生层接续，新请求从此使用普通同步身份。
+    period.task.workId = undefined;
+    this.cancelBackgroundRelease();
   }
   get canPrepareInBackground(): boolean {
     return (
@@ -735,10 +764,38 @@ export class MobileReplicaHost {
       throw error;
     }
   }
+  private get canKeepIdleSession(): boolean {
+    const session = this.session;
+    return (
+      !!this.background &&
+      !this.background.system &&
+      isIosReplicaHost() &&
+      this.systemWorkEnabled &&
+      !!session &&
+      !session.closing &&
+      !session.suspended &&
+      !session.worker.closed &&
+      session.sync.status.phase === "idle"
+    );
+  }
   resume(): Promise<void> {
+    const period = this.background;
+    if (period?.handoff && Date.now() < period.until) {
+      const approved = period.handoff.state === "approved";
+      period.handoff.state = "visible";
+      if (approved && period.task.workId) this.takeOverRefresh(period.task.workId);
+      // 可见性事件可能早于原生移交或撤销。两者都由当前任务的截止时间兜底。
+      return period.handoff.released.then(() => {
+        if (!this.closed && !this.background && isMobileForeground()) return this.resume();
+      });
+    }
     if (this.configuration.autoSyncEnabled && globalThis.navigator?.onLine !== false)
       this.cancelLocalPreparation();
-    if (this.background && (this.background.system || Date.now() >= this.background.until)) {
+    // iOS 挂起空闲页面后，网络时限可能已过，但原规划线程仍可复用。
+    if (
+      this.background &&
+      (this.background.system || (Date.now() >= this.background.until && !this.canKeepIdleSession))
+    ) {
       // 系统挂起期间计时器可能没有运行，过期会话的释放必须排在恢复之前。
       void this.pause().catch(error => this.diagnostics.changed("lifecycle", "stop", {}, error));
     } else this.cancelBackgroundRelease();
@@ -869,7 +926,7 @@ export class MobileReplicaHost {
       const opening =
         !manual && !this.registration.options.bootstrap ? { suspended: false } : undefined;
       this.opening = opening;
-      const workId = this.background?.workId;
+      const task = this.background?.task ?? {};
       const check = () => {
         if (this.background && (!this.supportsBackground || Date.now() >= this.background.until))
           throw new DOMException("后台同步时间已到", "AbortError");
@@ -886,7 +943,7 @@ export class MobileReplicaHost {
           : this.registration.options;
         if (options.bootstrap === "join")
           provider = new ReplicaProviderSession(
-            signal => this.registration.provider(signal, check, workId),
+            signal => this.registration.provider(signal, check, task),
             check
           );
         worker = await createMobileReplicaWorker(
@@ -911,7 +968,7 @@ export class MobileReplicaHost {
         await this.registration.ready?.();
         check();
         provider ??= new ReplicaProviderSession(
-          signal => this.registration.provider(signal, check, workId),
+          signal => this.registration.provider(signal, check, task),
           check
         );
         const resources = worker.endpoint.profile.tables.some(
@@ -1132,23 +1189,28 @@ export class MobileReplicaHost {
   }
   private cancelBackgroundRelease() {
     this.background?.cancel();
+    this.background?.handoff?.release();
     this.background = undefined;
   }
   private startBackgroundPeriod(systemBudget?: number, workId?: string, hiddenSince?: number) {
-    const period = {
+    const period: NonNullable<MobileReplicaHost["background"]> = {
       ...startBackgroundTask(
         () => {
-          if (this.background === period)
-            void this.pause().catch(error =>
-              this.diagnostics.changed("lifecycle", "stop", {}, error)
-            );
+          if (this.background !== period) return;
+          if (this.canKeepIdleSession) {
+            this.session?.sync.setBackgroundDeadline(0);
+            return;
+          }
+          void this.pause().catch(error =>
+            this.diagnostics.changed("lifecycle", "stop", {}, error)
+          );
         },
         systemBudget,
         hiddenSince
       ),
       system: systemBudget !== undefined,
       drain: systemBudget === undefined ? crypto.randomUUID() : undefined,
-      workId,
+      task: { workId },
     };
     this.background = period;
     return period;
@@ -1161,7 +1223,8 @@ export class MobileReplicaHost {
     upload: boolean,
     budgetMs: number,
     signal: AbortSignal,
-    workId: string
+    workId: string,
+    canHandOff = false
   ): Promise<ReplicaWorkOutcome> {
     const available = () => !signal.aborted && this.systemWorkEnabled && !isMobileForeground();
     if (!workId || !available() || !Number.isFinite(budgetMs) || budgetMs <= 0) return "stale";
@@ -1195,6 +1258,13 @@ export class MobileReplicaHost {
     if (this.retryState?.retryAt && Date.now() < this.retryState.retryAt) return "retry";
 
     const period = this.startBackgroundPeriod(until - Date.now(), workId);
+    if (canHandOff) {
+      let release!: () => void;
+      const released = new Promise<void>(resolve => {
+        release = resolve;
+      });
+      period.handoff = { state: "pending", released, release };
+    }
     const active = () => this.background === period && available() && Date.now() < period.until;
     const stop = () => {
       if (this.background === period)
@@ -1237,11 +1307,20 @@ export class MobileReplicaHost {
       this.diagnostics.changed("lifecycle", "resume", {}, error);
       return "retry";
     } finally {
+      // 可见性先到时，本轮也可能先返回。等原生交接结束再决定是否释放会话。
+      if (
+        this.background === period &&
+        period.handoff &&
+        (isMobileForeground() || period.handoff.state === "approved") &&
+        !signal.aborted
+      )
+        await period.handoff.released;
       signal.removeEventListener("abort", stop);
       if (this.background === period) await this.pause();
     }
   }
   async suspend(): Promise<void> {
+    if (this.background?.handoff?.state === "visible") return this.pause();
     if (this.background || this.closed) return;
     this.cancelLocalPreparation();
     if (!this.supportsBackground) return this.pause();

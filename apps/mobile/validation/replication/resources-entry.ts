@@ -475,7 +475,8 @@ const resourceBrowser = {
           },
           registrations: registrationStore(),
           supportsBackground: registration.supportsBackground,
-          provider: (_saved, signal, checkSession) => registration.provider(signal, checkSession),
+          provider: (_saved, signal, checkSession, task) =>
+            registration.provider(signal, checkSession, task),
           check,
           transport,
           policies,

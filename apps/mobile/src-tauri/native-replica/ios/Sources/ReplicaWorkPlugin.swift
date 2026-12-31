@@ -17,6 +17,7 @@ private struct Configuration: Decodable {
   let owner: String
   let enabled: Bool
   let drain: String?
+  let realtime: Bool?
 }
 
 private struct Claim: Decodable { let id: String }
@@ -33,6 +34,8 @@ final class ReplicaWorkPlugin: Plugin {
   private var background = false
   private var grace = UIBackgroundTaskIdentifier.invalid
   private var graceToken: String?
+  private var graceActive = false
+  private var drainUntil = DispatchTime(uptimeNanoseconds: 0)
   private var refresh: ReplicaRefresh?
   private var pathMonitor: NWPathMonitor?
 
@@ -78,20 +81,29 @@ final class ReplicaWorkPlugin: Plugin {
   }
 
   @objc private func enterBackground() {
+    guard !background else { return }
+    drainUntil = .now() + 60
     network("background")
     background = true
     schedule()
   }
 
   @objc private func enterForeground() {
-    network("foreground")
+    if let request = refresh, let owner = configuration?.owner,
+       let path = pathMonitor?.currentPath, canTransfer(path),
+       request.handoff(owner: owner, now: Date()) {
+      network("foreground", request.id)
+      trigger("handoff", data: ["owner": owner, "id": request.id] as JSObject)
+    } else {
+      network("foreground")
+    }
     background = false
     stop()
   }
 
   @objc private func protectionChanged() {
     refresh?.cancel()
-    if grace != .invalid { expireGrace() }
+    if background { expireGrace() }
   }
 
   private var refreshAllowed: Bool {
@@ -127,15 +139,7 @@ final class ReplicaWorkPlugin: Plugin {
 
   private func schedule() {
     guard let config = configuration else { return }
-    if let token = config.drain, graceToken != token, refresh == nil {
-      endGrace()
-      graceToken = token
-      grace = UIApplication.shared.beginBackgroundTask(withName: "TauReplica") { [weak self] in
-        guard let self = self, self.graceToken == token, self.grace != .invalid else { return }
-        self.expireGrace()
-      }
-      if grace == .invalid { expireGrace() }
-    }
+    updateGrace(config)
     guard refreshAllowed, registered, !scheduled else { return }
     let request = BGAppRefreshTaskRequest(identifier: refreshIdentifier)
     request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
@@ -148,9 +152,34 @@ final class ReplicaWorkPlugin: Plugin {
     }
   }
 
+  private func updateGrace(_ config: Configuration) {
+    guard let token = config.drain, !token.isEmpty, refresh == nil else { return }
+    if graceToken != token {
+      endGrace()
+      let deadline = drainUntil
+      guard DispatchTime.now() < deadline else { return }
+      graceToken = token
+      grace = UIApplication.shared.beginBackgroundTask(withName: "TauReplica") { [weak self] in
+        guard let self = self, self.graceToken == token, self.drainUntil == deadline,
+              self.grace != .invalid else { return }
+        self.expireGrace()
+      }
+      if grace == .invalid { return expireGrace() }
+    }
+    guard grace != .invalid else { return }
+    guard UIApplication.shared.isProtectedDataAvailable else { return expireGrace() }
+    guard config.enabled, config.realtime == true else { return releaseGraceNetwork() }
+    guard !graceActive, DispatchTime.now() < drainUntil else { return }
+    graceActive = true
+    network("grace", token)
+    trigger("grace", data: ["owner": config.owner, "drain": token] as JSObject)
+  }
+
   private func expireGrace() {
-    if let owner = configuration?.owner, let token = graceToken {
-      network("expire")
+    // 到期后，同一后台时段的迟到配置不能重新申请同步网络。
+    drainUntil = DispatchTime(uptimeNanoseconds: 0)
+    network("expire")
+    if let owner = configuration?.owner, let token = graceToken, token == configuration?.drain {
       trigger("expire", data: ["owner": owner, "drain": token] as JSObject)
     }
     endGrace()
@@ -158,9 +187,17 @@ final class ReplicaWorkPlugin: Plugin {
 
   private func endGrace() {
     guard grace != .invalid else { return }
+    releaseGraceNetwork()
     let previous = grace
     grace = .invalid
     UIApplication.shared.endBackgroundTask(previous)
+  }
+
+  private func releaseGraceNetwork() {
+    if graceActive, let token = graceToken {
+      network("ungrace", token)
+      graceActive = false
+    }
   }
 
   private func startRefresh(_ task: BGTask) {
@@ -176,9 +213,9 @@ final class ReplicaWorkPlugin: Plugin {
       monitor.cancel()
       self?.pathMonitor = nil
       task.expirationHandler = nil
-      if let id = self?.refresh?.id { network("finish", id) }
-      if !success, let id = self?.refresh?.id {
-        self?.trigger("cancel", data: ["id": id] as JSObject)
+      if let current = self?.refresh, !current.handedOff {
+        network("finish", current.id)
+        if !success { self?.trigger("cancel", data: ["id": current.id] as JSObject) }
       }
       self?.refresh = nil
       task.setTaskCompleted(success: success)
@@ -186,7 +223,8 @@ final class ReplicaWorkPlugin: Plugin {
     refresh = request
     schedule()
     task.expirationHandler = { [weak request] in
-      DispatchQueue.main.async { request?.cancel() }
+      if Thread.isMainThread { request?.cancel() }
+      else { DispatchQueue.main.async { request?.cancel() } }
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 25) { [weak request] in request?.cancel() }
     guard grace == .invalid, UIApplication.shared.isProtectedDataAvailable else {
