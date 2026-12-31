@@ -62,9 +62,10 @@ export function mainReplicaBootstrapPreparation(
         )
       ),
     ],
-    async run(database, check, driver, availableCodecs = mainReplicaCodecs) {
+    async run(database, check, driver, availableCodecs = mainReplicaCodecs, onStep) {
       const prepareReferences = async () => {
         if (!references) return;
+        onStep?.("bootstrap-profile");
         const profile = await compileReplicationProfile(
           readReplicationCatalog(database),
           policies,
@@ -82,15 +83,19 @@ export function mainReplicaBootstrapPreparation(
             ["plugin_records", "plugin_entities", "plugin_operations"].includes(table.name)
           )
         ) {
+          onStep?.("bootstrap-plugins");
           assertPluginStorageReady(readPluginStorageReadiness(database));
           preserveLocalRows(driver, { source, profile, codecs, check, localScope });
         }
         if (types.includes("content")) {
+          onStep?.("bootstrap-content");
           const result = prepareLegacyContentHeaders(database, { source, check });
           if (result.unresolved.length)
             throw new Error(`REPLICA_LEGACY_CONTENT: ${result.unresolved[0]!.code}`);
+          onStep?.("bootstrap-tables");
           prepareLegacyTableContents(driver, source, profile, codecs, localScope, check);
         }
+        onStep?.("bootstrap-references");
         prepareLegacyReferences(driver, {
           source,
           profile,
@@ -119,6 +124,7 @@ export function mainReplicaBootstrapPreparation(
             );
           },
         });
+        onStep?.("bootstrap-collections");
         prepareLegacyCollections(driver, {
           source,
           profile,
@@ -126,13 +132,20 @@ export function mainReplicaBootstrapPreparation(
           check,
         });
       };
-      if (recurrence) await taskRecurrenceBootstrapPreparation(source).run(database, check, driver);
-      if (flashcards) prepareLegacyFlashcardSchedules(database, check);
+      if (recurrence) {
+        onStep?.("bootstrap-recurrence");
+        await taskRecurrenceBootstrapPreparation(source).run(database, check, driver);
+      }
+      if (flashcards) {
+        onStep?.("bootstrap-flashcards");
+        prepareLegacyFlashcardSchedules(database, check);
+      }
       if (!calendar) {
         await prepareReferences();
         return;
       }
       let after: bigint | undefined;
+      onStep?.("bootstrap-pomodoro");
       do {
         check();
         const page = prepareLegacyPomodoroCalendars(database, { source, after });
@@ -144,6 +157,7 @@ export function mainReplicaBootstrapPreparation(
         after = page.after;
       } while (true);
       after = undefined;
+      onStep?.("bootstrap-calendar");
       do {
         check();
         const page = prepareLegacyCalendarRecords(database, { source, after });

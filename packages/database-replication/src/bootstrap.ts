@@ -11,6 +11,7 @@ import {
   type ReplicaCodecs,
 } from "@tau/db-schema/replication";
 import type { CapturedSourceOptions } from "./captured-source";
+import type { ReplicaDiagnosticDetail } from "./diagnostics";
 import type { CapturedRow, ReplicaDriver } from "./driver";
 import { ReplicaStore } from "./store";
 import { standaloneImage } from "./physical";
@@ -57,6 +58,19 @@ export interface ReplicaJoinDelta {
   close(): void;
 }
 
+type BootstrapStep = Extract<ReplicaDiagnosticDetail["step"], `bootstrap-${string}`>;
+
+function bootstrapSqliteCode(error: unknown): number | undefined {
+  try {
+    if (error instanceof Error && "resultCode" in error) {
+      const code = error.resultCode;
+      if (typeof code === "number") return code;
+    }
+  } catch {
+    // 外部异常的属性可能不可读，不能覆盖原错误。
+  }
+}
+
 export interface ReplicaBootstrapAccess {
   observe(): Promise<ReplicaBootstrapObservation>;
   createDriver(image: Uint8Array): Promise<ReplicaDriver>;
@@ -80,7 +94,8 @@ export interface ReplicaBootstrapAccess {
       database: Database.Database,
       check: () => void,
       driver: ReplicaDriver,
-      codecs?: ReplicaCodecs
+      codecs?: ReplicaCodecs,
+      onStep?: (step: BootstrapStep) => void
     ): void | Promise<void>;
   };
   check(): void;
@@ -114,9 +129,18 @@ export async function prepareReplicaBootstrap(
 ): Promise<void> {
   const configuration = structuredClone(options.configuration);
   const policies = structuredClone(options.policies);
+  const diagnostics = options.storeOptions?.diagnostics;
   for (let attempt = 0; attempt < 3; attempt++) {
     let spool: ReplicaChangesetSpool | undefined;
     let joinDelta: ReplicaJoinDelta | undefined;
+    let step: BootstrapStep = "bootstrap-snapshot";
+    let started = performance.now();
+    let table: string | undefined;
+    const enter = (next: BootstrapStep, currentTable?: string) => {
+      if (step !== next) started = performance.now();
+      step = next;
+      table = currentTable;
+    };
     try {
       access.check();
       const observation = access.openSnapshot
@@ -149,6 +173,7 @@ export async function prepareReplicaBootstrap(
           driver = await access.createDriver(standaloneImage(observation.image));
         if (!driver) throw new Error("REPLICA_REPLY_INVALID: 首次登记缺少隔离规划连接");
         access.check();
+        enter("bootstrap-delta");
         const hasSchemaMeta = driver.db
           .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='schema_meta'")
           .get();
@@ -170,12 +195,14 @@ export async function prepareReplicaBootstrap(
         if (access.checkpoint) joinDelta = access.changes?.beginJoin?.(driver, tables);
         if (!joinDelta) driver.startDelta(tables);
         if (access.preparation && !access.checkpoint) {
-          await access.preparation.run(driver.db, access.check, driver, options.codecs);
+          enter("bootstrap-prepare");
+          await access.preparation.run(driver.db, access.check, driver, options.codecs, enter);
           access.check();
         }
         let checkpoint: ReplicaBootstrapJoinSource | undefined;
         let profileMaterial: string | undefined;
         if (access.checkpoint) {
+          enter("bootstrap-profile");
           const profile = await compileReplicationProfile(
             readReplicationCatalog(driver.db),
             { ...policies, ...replicaMetadataPolicies },
@@ -192,6 +219,7 @@ export async function prepareReplicaBootstrap(
               driver.db.prepare(`SELECT 1 FROM "${table.name.replaceAll('"', '""')}" LIMIT 1`).get()
             )
               throw new Error("REPLICA_BOOTSTRAP_NOT_EMPTY: 加入不能覆盖现有资料");
+          enter("bootstrap-checkpoint");
           checkpoint = await access.checkpoint(profile);
           access.check();
         }
@@ -200,6 +228,7 @@ export async function prepareReplicaBootstrap(
           epoch: configuration.epoch,
           actor: configuration.actor,
         };
+        enter("bootstrap-store");
         store =
           checkpoint && "rollup" in checkpoint
             ? await importReplicaRollup({
@@ -219,8 +248,17 @@ export async function prepareReplicaBootstrap(
                 checkpoint,
                 undefined,
                 options.codecs,
-                { ...options.storeOptions, initialization: "create" }
+                {
+                  ...options.storeOptions,
+                  initialization: "create",
+                  onBootstrapProgress(progress) {
+                    if (progress.stage === "scanning") enter("bootstrap-scan", progress.table);
+                    if (progress.stage === "building") enter("bootstrap-build", progress.table);
+                    options.storeOptions?.onBootstrapProgress?.(progress);
+                  },
+                }
               );
+        enter("bootstrap-capture");
         access.check();
         if (store.profile.hash !== configuration.profileHash)
           throw new Error("REPLICA_PROFILE_CHANGED: 首次登记结构不匹配，原材料保留");
@@ -269,6 +307,7 @@ export async function prepareReplicaBootstrap(
           )
             throw new Error("REPLICA_BOOTSTRAP_INVALID: 首次基线修改越出核验范围");
         };
+        enter("bootstrap-export");
         if (access.changes) {
           if (joinDelta) changes = joinDelta.finish();
           else {
@@ -278,13 +317,16 @@ export async function prepareReplicaBootstrap(
             changes = output.seal();
           }
           const current = driver;
+          enter("bootstrap-verify");
           readVerifiedChanges(changes, read => current.visitChanges(read, validate));
         } else {
           bytes = driver.takeDelta();
           if (!bytes.length || bytes.length > 64 * 1024 * 1024)
             throw new Error("REPLICA_BOOTSTRAP_INVALID: 首次基线超出平面字节预算");
+          enter("bootstrap-verify");
           driver.inspect(bytes).forEach(validate);
         }
+        enter("bootstrap-close");
       } finally {
         if (driver?.db.open) {
           try {
@@ -295,6 +337,7 @@ export async function prepareReplicaBootstrap(
           }
         }
       }
+      enter("bootstrap-commit");
       access.check();
       const input: ReplicaBootstrapCommit = {
         expected: observation.stamp,
@@ -313,6 +356,22 @@ export async function prepareReplicaBootstrap(
           throw new Error("REPLICA_REPLY_INVALID: 首次登记提交回执无效");
         return;
       }
+    } catch (error) {
+      // Worker 回传时只剩消息，在这里保留 SQLite 数字码和最后执行的步骤。
+      diagnostics?.emit(
+        "plan",
+        "summary",
+        {
+          storageStage: "bootstrap",
+          step,
+          table,
+          outcome: "error",
+          durationMs: performance.now() - started,
+          sqliteCode: bootstrapSqliteCode(error),
+        },
+        error
+      );
+      throw error;
     } finally {
       joinDelta?.close();
       spool?.close();

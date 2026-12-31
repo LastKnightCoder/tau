@@ -511,7 +511,10 @@ class WasmDatabase {
   }
   private check(status: number) {
     if (status !== this.capi.SQLITE_OK)
-      throw new Error(`SQLite WASM失败(${status}): ${this.capi.sqlite3_errmsg(this.pointer)}`);
+      throw Object.assign(
+        new Error(`SQLite WASM失败(${status}): ${this.capi.sqlite3_errmsg(this.pointer)}`),
+        { resultCode: status }
+      );
   }
   private input<T>(bytes: Uint8Array, body: (pointer: number) => T): T {
     const pointer = this.wasm.alloc(Math.max(1, bytes.length));

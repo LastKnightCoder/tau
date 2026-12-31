@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { upgradeWorkers } from "./activation-worker-fixture";
 import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
+import { prepareReplicaBootstrap } from "@tau/database-replication/bootstrap";
 import { type ReplicaSyncProgress } from "@tau/database-replication/progress";
 // @vitest-environment node
 import { afterEach, expect, it } from "vitest";
@@ -41,6 +42,60 @@ it("手机历史失败进入诊断摘要后能关联发布阻塞，不保留数�
     errorCode: "CONTENT_HISTORY_INVALID",
   };
   expect(readReplicaDiagnosticEvent({ ...event, message: "private fault" })).toEqual(event);
+});
+
+// 手机首次启用曾只留下外层 open/start 失败，快照导入后的原始错误在 Worker 回传时丢失。
+it("首次准备失败后，截短的反馈仍保留出错步骤和 SQLite 码，不带原始错误", async () => {
+  const identity = { ...namespace, actor: "phone" };
+  const host = new ReplicaDiagnostics(identity, () => undefined);
+  const worker = new ReplicaDiagnostics(identity, event => host.forward(event));
+  const driver = (await WasmReplicaRuntime.create()).open();
+  driver.db.exec(`CREATE TABLE notes(id INTEGER PRIMARY KEY);
+    CREATE TRIGGER refuse BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT,'private-note'); END`);
+  await expect(
+    prepareReplicaBootstrap(
+      {
+        configuration: {
+          sourceId: namespace.source,
+          epoch: namespace.epoch,
+          actor: identity.actor,
+          generation: "local",
+          profileHash: "a".repeat(64),
+          tables: ["notes"],
+        },
+        policies: { notes: {} },
+        storeOptions: { diagnostics: worker },
+      },
+      {
+        check: () => undefined,
+        openSnapshot: async () => ({ status: "snapshot", driver, stamp: "local" }),
+        preparation: {
+          kind: "notes",
+          tables: ["notes"],
+          run(db) {
+            db.exec("INSERT INTO notes VALUES(1)");
+          },
+        },
+        observe: async () => ({ status: "ready" }),
+        createDriver: async () => driver,
+        commit: async () => null,
+      }
+    )
+  ).rejects.toThrow("private-note");
+  host.emit("lifecycle", "open", {}, new Error("REPLICA_FAILURE"));
+  host.emit("lifecycle", "start", {}, new Error("REPLICA_FAILURE"));
+  const snapshot = host.snapshot();
+  const feedback = replicaFeedbackMessage(
+    "feedback",
+    {
+      ...snapshot,
+      state: { registered: false, queues: {}, watermarks: [], watermarksTruncated: false },
+    },
+    1050
+  );
+  expect(feedback).toContain("bootstrap-prepare");
+  expect(feedback).toMatch(/"sqliteCode":(19|1811)\b/);
+  expect(JSON.stringify(snapshot)).not.toContain("private-note");
 });
 
 // 手机白板删除曾只留下 SQLite 19，事务回滚后再检查已看不到孤立关联。
