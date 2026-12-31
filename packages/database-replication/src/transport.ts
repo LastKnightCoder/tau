@@ -104,6 +104,7 @@ import { replicaRollupObjectRoot } from "./rollup-transfer";
 import {
   defaultReplicaSyncConfiguration,
   readReplicaSyncConfiguration,
+  replicaConfigurationIncompatible,
   replicaHttpFailure,
   replicaResourceBackoff,
   replicaSyncRetryMilliseconds,
@@ -745,6 +746,9 @@ export class AutomaticReplicaSync {
   get configuration(): ReplicaSyncConfiguration {
     return this.#configuration;
   }
+  private get configurationBlocked() {
+    return this.#status.error?.startsWith(replicaConfigurationIncompatible);
+  }
   get pollMilliseconds(): number {
     return this.#pollOverride ?? this.#configuration.pollIntervalMs;
   }
@@ -768,7 +772,7 @@ export class AutomaticReplicaSync {
       this.bindWatch();
       this.statusChanged(this.#status);
     }
-    if (!value.autoSyncEnabled && !this.#task)
+    if (!value.autoSyncEnabled && !this.#task && !this.configurationBlocked)
       this.statusChanged({
         phase: this.#pendingLocal ? "waiting" : "idle",
         backlog: this.#backlog,
@@ -889,6 +893,7 @@ export class AutomaticReplicaSync {
     );
   }
   private armLocalCommit(checkedMs = 0): void {
+    if (this.configurationBlocked) return;
     if (
       this.#retryAt !== undefined &&
       Date.now() < this.#retryAt &&
@@ -1689,7 +1694,13 @@ export class AutomaticReplicaSync {
   }
   private armTimer(): void {
     this.clearTimer();
-    if (!this.#running || !this.#configuration.autoSyncEnabled || this.#task) return;
+    if (
+      !this.#running ||
+      !this.#configuration.autoSyncEnabled ||
+      this.#task ||
+      this.configurationBlocked
+    )
+      return;
     if (
       this.#backgroundUntil !== undefined &&
       (this.#retryAt === undefined || this.#retryAt >= this.#backgroundUntil)
@@ -1931,6 +1942,11 @@ export class AutomaticReplicaSync {
   }
   private async perform(trigger: Trigger): Promise<void> {
     if (!this.#running) return;
+    // 配置错误期间继续接收本地提交，只有手动同步或新会话才重新访问远端。
+    if (this.configurationBlocked && trigger !== "manual") {
+      if (trigger === "flush") throw new Error(this.#status.error);
+      return;
+    }
     this.clearTimer();
     clearTimeout(this.#pushTimer);
     this.#pushTimer = undefined;
@@ -1972,6 +1988,12 @@ export class AutomaticReplicaSync {
             return;
           }
           if (this.#status.phase === "error") {
+            if (this.configurationBlocked) {
+              this.#retryAt = undefined;
+              this.#failureError = undefined;
+              this.statusChanged(this.#status);
+              throw new Error(this.#status.error);
+            }
             if (isReplicaDeviceUnregistered(this.#status.error)) {
               this.halt();
               throw new Error(replicaDeviceUnregistered);
@@ -2641,6 +2663,7 @@ export class AutomaticReplicaSync {
       target = this.provider.targetIdentity;
     if (
       !this.#running ||
+      this.configurationBlocked ||
       !this.#configuration.autoSyncEnabled ||
       this.#task ||
       this.#backgroundUntil !== undefined ||
@@ -4012,6 +4035,14 @@ export class AutomaticReplicaSync {
       });
       // 在拒收输入、发布失败或补轮决定之前交还调度，避免覆盖服务端的等待时间。
       const backoff = replicaResourceBackoff(failed);
+      const blocked = failed.find(item => item.error.startsWith(replicaConfigurationIncompatible));
+      if (blocked) {
+        // 同一页还可能有限流，手动重试失败时仍须遵守原服务端期限。
+        const retryAfter = replicaHttpFailure(backoff)?.retryAfterMs;
+        if (retryAfter)
+          this.#serverRetryAt = Math.max(this.#serverRetryAt ?? 0, Date.now() + retryAfter);
+        throw new Error(blocked.error);
+      }
       if (backoff) throw new Error(`部分附件等待重试: ${backoff}`);
       // 分页是附件的让出点。仅在有新改动、失败或本页无法推进时交还调度。
       if (this.#dirty || !examined || !pending || pending >= previousPending || failed.length)

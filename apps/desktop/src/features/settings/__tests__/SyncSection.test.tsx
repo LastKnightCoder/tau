@@ -1,6 +1,10 @@
 import { useSettingsStore } from "@/app/settingsStore";
 import { appTranslator } from "@/app/i18n/messages";
 import { desktopLocaleSource } from "@/app/i18n/runtime";
+import { rendererSyncRegistry } from "@/app/plugins/sync-registry";
+import { PluginHost, createMemoryStorage } from "@tau/plugins/host";
+import type { SyncProviderDefinition } from "@tau/plugins/sync";
+import { toast } from "@tau/ui";
 import { EventEmitter } from "node:events";
 import * as electron from "@/electron";
 import { syncDisplayContext, syncTranslator } from "../sync/i18n";
@@ -203,7 +207,47 @@ const providerSection = (pluginId: string, title: string) => ({
   },
 });
 
-beforeEach(() => {
+let syncHost: PluginHost;
+async function registerSyncPlugin(
+  options: {
+    fetch?: typeof globalThis.fetch;
+    preflightReplica?: SyncProviderDefinition["preflightReplica"];
+  } = {}
+) {
+  const host = new PluginHost({
+    workspaceId: "data.db",
+    storage: createMemoryStorage(),
+    sync: rendererSyncRegistry,
+    fetch: options.fetch,
+  });
+  host.registerTrusted({
+    id: "test.sync",
+    name: "test",
+    version: "1.0.0",
+    apiVersion: 1,
+    create: () => ({
+      activate(context) {
+        context.sync.register({
+          id: context.pluginId,
+          name: "test",
+          ...(options.preflightReplica && { preflightReplica: options.preflightReplica }),
+          create: () => ({
+            uploadFile: async () => true,
+            downloadFile: async () => new Uint8Array(),
+            fileExists: async () => false,
+            createFileIfAbsent: async () => true,
+            listFiles: async () => [],
+          }),
+        });
+      },
+    }),
+  });
+  await host.enable("test.sync");
+  return host;
+}
+
+beforeEach(async () => {
+  syncHost = await registerSyncPlugin();
   libraries.controlRead.mockReset().mockResolvedValue({ runtime: { phase: "stopped" } });
   libraries.controlSet.mockReset();
   libraries.scheduleRead.mockReset().mockResolvedValue({
@@ -424,8 +468,10 @@ it("配对目标连接成功前不确认完成，接纳沿普通资料库状态�
   await act(async () => button(syncTranslator.t("pair.expand")).click());
   expect(button(syncTranslator.t("pair.add")).disabled).toBe(true);
 });
-afterEach(() => {
+afterEach(async () => {
   act(() => root.unmount());
+  await syncHost.dispose();
+  toast.dismiss();
   queryClient.clear();
   document.body.innerHTML = "";
   vi.useRealTimers();
@@ -1314,6 +1360,90 @@ it("重启后未完成的登记可以直接重试，沿用原资料库和启用�
   await vi.waitFor(() =>
     expect(libraries.controlSet).toHaveBeenCalledWith(
       expect.objectContaining({ enabled: true, providerId: "test.sync", intentId: "interrupted" }),
+      { databaseName: "data.db", connectionId: "settings-fixture" }
+    )
+  );
+});
+
+it("页面已就绪但同步插件已注销时不启用，重新注册的旧插件仍可启用", async () => {
+  render();
+  await switchToIncremental();
+  const enable = () => button(syncTranslator.t("automatic.enable"));
+  await vi.waitFor(() => expect(enable()?.disabled).toBe(false));
+  await syncHost.disable("test.sync");
+  await act(async () => enable().click());
+  expect(libraries.controlSet).not.toHaveBeenCalled();
+  expect(toast.items().some(item => item.type === "error")).toBe(true);
+  await syncHost.enable("test.sync");
+  await act(async () => enable().click());
+  await vi.waitFor(() =>
+    expect(libraries.controlSet).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: true, providerId: "test.sync" }),
+      { databaseName: "data.db", connectionId: "settings-fixture" }
+    )
+  );
+});
+
+it("恢复同步丢弃旧配置的预检结果，新配置通过后才沿原登记恢复", async () => {
+  const registration = {
+    providerId: "test.sync",
+    intentId: "paused-original",
+    phase: "active" as const,
+    enabled: false,
+  };
+  libraries.controlRead.mockResolvedValue({ registration, runtime: { phase: "stopped" } });
+  libraries.controlSet.mockResolvedValue({
+    registration: { ...registration, enabled: true },
+    runtime: { phase: "idle" },
+  });
+  let finish!: () => void;
+  let pendingSignal: AbortSignal | undefined;
+  const reason = "fixture-bucket-incompatible";
+  await syncHost.dispose();
+  syncHost = await registerSyncPlugin({
+    fetch: async (_url, init) => {
+      pendingSignal = init?.signal ?? undefined;
+      await new Promise<void>(resolve => {
+        finish = resolve;
+      });
+      return new Response();
+    },
+    async preflightReplica(config, fetch) {
+      const { bucket } = config as { bucket?: string };
+      if (!bucket) await fetch("https://storage.example.test/?versioning");
+      if (bucket === "incompatible") throw new Error(reason);
+    },
+  });
+  const setBucket = (bucket: string) =>
+    act(async () => {
+      useSettingStore.setState(({ setting }) => ({
+        setting: {
+          ...setting,
+          sync: {
+            ...setting.sync,
+            plugin: { id: "test.sync", configurations: { "test.sync": { bucket } } },
+          },
+        },
+      }));
+    });
+  const resume = () => button(syncTranslator.t("automatic.resume"));
+  render();
+  await vi.waitFor(() => expect(resume()?.disabled).toBe(false));
+  await act(async () => resume().click());
+  expect(libraries.controlSet).not.toHaveBeenCalled();
+  expect(pendingSignal?.aborted).toBe(false);
+  await setBucket("incompatible");
+  expect(pendingSignal?.aborted).toBe(true);
+  await act(async () => finish());
+  expect(libraries.controlSet).not.toHaveBeenCalled();
+  await act(async () => resume().click());
+  await vi.waitFor(() => expect(toast.items().some(item => item.message === reason)).toBe(true));
+  expect(libraries.controlSet).not.toHaveBeenCalled();
+  await setBucket("fixed");
+  await act(async () => resume().click());
+  await vi.waitFor(() =>
+    expect(libraries.controlSet).toHaveBeenCalledWith(
+      { enabled: true, providerId: "test.sync", intentId: registration.intentId },
       { databaseName: "data.db", connectionId: "settings-fixture" }
     )
   );

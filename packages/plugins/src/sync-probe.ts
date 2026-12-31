@@ -5,6 +5,47 @@ import type { SyncWatchHandle } from "./sync";
 
 export type SyncRealtimeProbeState = "unsupported" | "connected" | "blocked";
 
+export async function preflightReplicaSync(
+  registry: RendererSyncRegistry,
+  pluginId: string,
+  config: JsonValue,
+  signal: AbortSignal
+): Promise<void> {
+  signal.throwIfAborted();
+  const registration = registry.list().find(item => item.context.pluginId === pluginId);
+  if (!registration || registration.context.signal.aborted)
+    throw new Error("同步插件未在当前窗口启用");
+  const preflight = registration.definition.preflightReplica;
+  if (!preflight) return;
+  const { context } = registration;
+  const scope = AbortSignal.any([signal, context.signal, AbortSignal.timeout(15_000)]);
+  const check = () => {
+    scope.throwIfAborted();
+    if (!registry.list().includes(registration))
+      throw new DOMException("同步插件已切换", "AbortError");
+  };
+  const sessionFetch: typeof fetch = (input, init) => {
+    check();
+    const caller = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    return context.fetch(input, {
+      ...init,
+      signal: caller ? AbortSignal.any([scope, caller]) : scope,
+    });
+  };
+  let rejectAbort: (reason: unknown) => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    rejectAbort = reject;
+  });
+  const abort = () => rejectAbort(scope.reason);
+  scope.addEventListener("abort", abort, { once: true });
+  try {
+    await Promise.race([preflight(copyJson(config), sessionFetch), cancelled]);
+  } finally {
+    scope.removeEventListener("abort", abort);
+    check();
+  }
+}
+
 export interface RealtimeUrlHint {
   readonly kind: "wss" | "ws-local" | "https-required";
   readonly preview?: string;

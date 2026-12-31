@@ -6,7 +6,7 @@ import {
   type ReplicaSyncRoundSummary,
   type ReplicaSyncTrigger,
 } from "./progress";
-import { replicaHttpFailure } from "./schedule";
+import { replicaConfigurationIncompatible, replicaHttpFailure } from "./schedule";
 import type { ReplicaPresentationView } from "./presentation";
 import type { ReplicationStatus } from "./transport";
 
@@ -118,6 +118,15 @@ export function formatReplicaWaitingDevices(
 
 export function describeReplicaHttpError(error: unknown, t: Translate) {
   if (isReplicaDeviceUnregistered(error)) return t("automatic.deviceUnregistered");
+  const message = error instanceof Error ? error.message : error;
+  if (typeof message === "string") {
+    if (message.startsWith(replicaConfigurationIncompatible))
+      return message.slice(replicaConfigurationIncompatible.length).trim() || t("automatic.error");
+    const reason = /^REPLICA_CONDITIONAL_WRITE_UNAVAILABLE: (?:REPLICA_HTTP_403: )?(.+)$/.exec(
+      message
+    )?.[1];
+    if (reason && !reason.startsWith("REPLICA_")) return reason;
+  }
   const http = replicaHttpFailure(error);
   if (!http) return;
   const { status } = http;

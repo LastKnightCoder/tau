@@ -1,5 +1,6 @@
 import { vi } from "vitest";
 import { definePlugin, type ProviderForm } from "@tau/plugins";
+import type { SyncProviderDefinition } from "@tau/plugins/sync";
 import { createMemoryStorage } from "@tau/plugins/host";
 import { createPluginEnvironmentStore } from "@tau/plugins/environment-host";
 import { MobilePluginRuntime } from "../../../app/plugins/runtime";
@@ -91,7 +92,9 @@ const forms: Record<(typeof providers)[number][0], ProviderForm> = {
   },
 };
 
-export async function createStorageRuntime() {
+export async function createStorageRuntime(
+  preflightReplica?: SyncProviderDefinition["preflightReplica"]
+) {
   const runtime = new MobilePluginRuntime(
     createPluginEnvironmentStore({
       platform: "android",
@@ -117,6 +120,7 @@ export async function createStorageRuntime() {
                 context.sync.register({
                   id,
                   name,
+                  preflightReplica,
                   create: () => ({
                     uploadFile: async () => true,
                     downloadFile: async () => new Uint8Array(),

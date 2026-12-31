@@ -32,7 +32,7 @@ import { useMemoizedFn } from "ahooks";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Cloud, CloudOff, CloudUpload, Download, RefreshCw, Square } from "lucide-react";
 import { localDatabaseVersion } from "@tau/db-schema/sync-protocol";
-import { syncProviderSupportsRealtime } from "@tau/plugins/provider-host";
+import { preflightReplicaSync, syncProviderSupportsRealtime } from "@tau/plugins/provider-host";
 import type { JsonValue } from "@tau/plugins";
 import { Button, ConfirmDialog, Panel, ProgressStatus, SettingRow, toast } from "@tau/ui";
 import { useDesktopPlugins } from "@/app/plugins/context";
@@ -314,6 +314,27 @@ export function SyncSection() {
   );
   const [acceptedPlugins, setAcceptedPlugins] = useState<string>();
   const activation = useSyncActivation(controlOwner, {
+    preflight: {
+      scope: JSON.stringify([
+        settingsOpen,
+        tab,
+        selectedMode,
+        selectedId,
+        storedConfig,
+        registration?.intentId,
+        canEnable,
+      ]),
+      check: async signal => {
+        if (!canEnable || !selectedId) throw new DOMException("Abort", "AbortError");
+        await preflightReplicaSync(
+          rendererSyncRegistry,
+          selectedId,
+          storedConfig as JsonValue,
+          signal
+        );
+      },
+      failed: reason => toast.error(describeReplicaHttpError(reason, syncTranslator.t) ?? reason),
+    },
     enable: async (id, plugins) => {
       if (!canEnable) return;
       setAcceptedPlugins(pendingPlugins);
@@ -383,13 +404,12 @@ export function SyncSection() {
     collection?: MainReplicaControlRequest["collection"]
   ) => {
     const registration = automatic.data?.registration;
-    if (
-      enabled &&
-      !retireActor &&
-      !collection &&
-      (!registration || registration.phase === "requested")
-    ) {
-      void activation.start(plugins);
+    if (enabled && !retireActor && !collection) {
+      if (!registration || registration.phase === "requested") void activation.start(plugins);
+      else
+        void activation.resume(() => {
+          void changeAutomatic(true, plugins).catch(() => undefined);
+        });
     } else
       void changeAutomatic(
         enabled,
@@ -871,7 +891,7 @@ export function SyncSection() {
             <ActivationPanel
               inline
               onOverwrite={requestOverwrite}
-              retryDisabled={!canEnable || controlPending.has(controlOwner)}
+              retryDisabled={!canEnable || activation.checking || controlPending.has(controlOwner)}
               activation={activation}
               library={controlScope.databaseName ?? database.active ?? ""}
               provider={providerTitle}
@@ -962,7 +982,7 @@ export function SyncSection() {
                     syncingNow={manualSync.isPending && isCurrentScope(manualSync.variables.scope)}
                     providerTitle={isConfigured ? providerTitle : undefined}
                     loading={!activeControl || automatic.isLoading}
-                    busy={controlPending.has(controlOwner)}
+                    busy={activation.checking || controlPending.has(controlOwner)}
                     removingActor={
                       currentControl && control.isPending
                         ? control.variables.request.retireActor

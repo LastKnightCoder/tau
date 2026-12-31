@@ -46,6 +46,9 @@ export function readReplicaSyncConfiguration(
   });
 }
 
+export const replicaConfigurationIncompatible =
+  "REPLICA_CONDITIONAL_WRITE_UNAVAILABLE: REPLICA_CONFIGURATION_INCOMPATIBLE:";
+
 // 同步插件跨进程只保留错误消息，旧版 WebDAV SDK 使用 Invalid response。
 export function replicaHttpFailure(error: unknown) {
   const message = error instanceof Error ? error.message : error;

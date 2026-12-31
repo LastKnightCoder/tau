@@ -27,6 +27,11 @@ interface Attempt {
   confirming?: boolean;
 }
 interface ActivationActions {
+  preflight: {
+    scope: string;
+    check(signal: AbortSignal): Promise<void>;
+    failed(reason: string): void;
+  };
   enable(
     id: string,
     plugins?: readonly string[]
@@ -37,6 +42,14 @@ interface ActivationActions {
 export function useSyncActivation(owner: string, actions: ActivationActions) {
   const [current, setCurrent] = useState<Attempt>();
   const live = useRef<Attempt | undefined>(undefined);
+  const probe = useRef<AbortController | undefined>(undefined);
+  const [checking, setChecking] = useState(false);
+  const cancelCheck = useCallback(() => {
+    probe.current?.abort();
+    probe.current = undefined;
+    setChecking(false);
+  }, []);
+  useLayoutEffect(() => cancelCheck, [owner, actions.preflight.scope, cancelCheck]);
   const attempt = current?.owner === owner ? current : undefined;
   useLayoutEffect(() => {
     setCurrent(undefined);
@@ -48,8 +61,27 @@ export function useSyncActivation(owner: string, actions: ActivationActions) {
     live.current = next;
     setCurrent(next);
   }, []);
-  const start = async (plugins?: readonly string[]) => {
-    if (live.current?.phase === "running" || live.current?.phase === "stopping") return;
+  const preflight = async (proceed: () => void | Promise<void>) => {
+    if (probe.current || live.current?.phase === "running" || live.current?.phase === "stopping")
+      return;
+    const controller = new AbortController();
+    probe.current = controller;
+    setChecking(true);
+    try {
+      await actions.preflight.check(controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted && !(error instanceof Error && error.name === "AbortError"))
+        actions.preflight.failed(error instanceof Error ? error.message : String(error));
+      return;
+    } finally {
+      if (probe.current === controller) {
+        probe.current = undefined;
+        setChecking(false);
+      }
+    }
+    if (!controller.signal.aborted) await proceed();
+  };
+  const enable = async (plugins?: readonly string[]) => {
     const id = crypto.randomUUID();
     const base = { owner, id, plugins, at: Date.now() };
     change({ ...base, phase: "running" });
@@ -79,13 +111,14 @@ export function useSyncActivation(owner: string, actions: ActivationActions) {
   };
   const requestExit = useCallback(
     (leave?: () => void) => {
+      cancelCheck();
       const job = live.current;
       if (!job || job.owner !== owner || (job.phase !== "running" && job.phase !== "stopping"))
         return false;
       if (job.phase === "running" && !job.confirming) change({ ...job, confirming: true, leave });
       return true;
     },
-    [owner, change]
+    [owner, change, cancelCheck]
   );
   const stay = () => {
     const job = live.current;
@@ -109,7 +142,9 @@ export function useSyncActivation(owner: string, actions: ActivationActions) {
   };
   return {
     attempt,
-    start,
+    checking,
+    start: (plugins?: readonly string[]) => preflight(() => enable(plugins)),
+    resume: preflight,
     stay,
     stop,
     requestExit,

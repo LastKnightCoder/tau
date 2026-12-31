@@ -13,7 +13,7 @@ import { describeReplicaHttpError } from "@tau/database-replication/activity";
 import { describeActivationProgress } from "@tau/database-replication/progress";
 import { useAppContext } from "../../../app/AppContext";
 import { BottomSheet } from "../../../components/BottomSheet";
-import { usePageGuard } from "../../../router";
+import { usePageGuard, usePageInstanceContext } from "../../../router";
 import { formatDatabaseSyncStatus } from "@tau/shared/sync-progress";
 import {
   type LargeFileCandidate,
@@ -23,7 +23,7 @@ import {
   normalizeLargeFileThresholdMB,
 } from "@tau/shared/sync-large-files";
 import { syncTranslator, syncCount, useSyncI18n, syncDisplayContext } from "./i18n";
-import { syncProviderSupportsRealtime } from "@tau/plugins/provider-host";
+import { preflightReplicaSync, syncProviderSupportsRealtime } from "@tau/plugins/provider-host";
 import { formatRelativeTime } from "../storage/format";
 import { storageDisplayContext } from "../storage/i18n";
 import { formatSyncFileSize } from "./format";
@@ -697,18 +697,37 @@ export function SyncCenterSection(props: SyncCenterProps) {
 
   const openProvider = (providerId: string) => navigator.push("syncProvider", { providerId });
   const activationStrings = useActivationI18n();
+  const { phase } = usePageInstanceContext();
+  const storedConfig = props.setting && provider ? provider.stored(props.setting) : undefined;
+  const registration = automatic.status?.registration;
+  const originalProvider = registration?.providerId;
+  const ready =
+    configured &&
+    plugins?.workspaceId === props.activeDatabase &&
+    (!originalProvider || originalProvider === provider?.id);
   const activation = useSyncActivation(automatic.scopeKey, {
+    preflight: {
+      scope: JSON.stringify([
+        phase,
+        selectedMode,
+        provider?.id,
+        storedConfig,
+        registration?.intentId,
+        ready,
+        busy,
+      ]),
+      check: async signal => {
+        if (!ready || !plugins || !provider) throw new DOMException("Abort", "AbortError");
+        await preflightReplicaSync(plugins.sync, provider.id, storedConfig ?? null, signal);
+      },
+      failed: reason => toast.error(describeReplicaHttpError(reason, syncTranslator.t) ?? reason),
+    },
     enable: (id, plugins) => automatic.activate(id, provider?.id, plugins),
     stop: automatic.stopActivation,
   });
   usePageGuard(() => !activation.requestExit(() => void navigator.goBackBypassed("ui")), {
     blockForward: activation.locked,
   });
-  const originalProvider = automatic.status?.registration?.providerId;
-  const ready =
-    configured &&
-    plugins?.workspaceId === props.activeDatabase &&
-    (!originalProvider || originalProvider === provider?.id);
   const describePairing = useCallback(async () => {
     const context = await captureContentWriteContext();
     return describeMobileReplicaLibrary({
@@ -735,7 +754,7 @@ export function SyncCenterSection(props: SyncCenterProps) {
 
   const providerRealtime =
     props.setting && provider
-      ? syncProviderSupportsRealtime(plugins?.sync, provider.id, provider.stored(props.setting))
+      ? syncProviderSupportsRealtime(plugins?.sync, provider.id, storedConfig)
       : false;
 
   const serviceAndDbSection =
@@ -812,16 +831,16 @@ export function SyncCenterSection(props: SyncCenterProps) {
         syncingNow={automatic.syncingNow}
         error={automatic.error}
         loading={automatic.loading}
-        busy={automatic.busy || busy}
+        busy={activation.checking || automatic.busy || busy}
         ready={ready}
         afterDevices={automatic.status?.registration ? serviceAndDbSection : undefined}
         onRegisterMore={props.onRegisterMore}
-        onSet={(enabled, localReadOnlyPlugins) =>
-          enabled &&
-          (!automatic.status?.registration || automatic.status.registration.phase === "requested")
-            ? void activation.start(localReadOnlyPlugins)
-            : automatic.set(enabled, provider?.id, localReadOnlyPlugins)
-        }
+        onSet={(enabled, localReadOnlyPlugins) => {
+          if (!enabled) automatic.set(false, provider?.id);
+          else if (!registration || registration.phase === "requested")
+            void activation.start(localReadOnlyPlugins);
+          else void activation.resume(() => automatic.set(true, provider?.id));
+        }}
         onRead={automatic.read}
         onSyncNow={automatic.syncNow}
         onConfigure={automatic.configure}
@@ -847,6 +866,7 @@ export function SyncCenterSection(props: SyncCenterProps) {
               : undefined
           }
           activation={activation}
+          retryDisabled={activation.checking || !ready}
           library={props.activeDatabase ?? ""}
           provider={provider?.name}
           {...describeActivationProgress(
@@ -865,7 +885,6 @@ export function SyncCenterSection(props: SyncCenterProps) {
         </BottomSheet>
       </>
     );
-  const registration = automatic.status?.registration;
   const exitSheet = (
     <BottomSheet
       open={Boolean(exitIntent && exitIntent === registration?.intentId)}

@@ -244,6 +244,78 @@ it("本机长时间重放失败时延长自动等待，恢复后仍发布原来�
   expect(f.puts.some(name => name.includes("/events/"))).toBe(true);
 });
 
+it.each(["立即同步", "重启会话"])(
+  "确认不支持条件写入后自动唤醒不再联网，%s能补发阻断前后的修改",
+  async recovery => {
+    // OSS 版本控制不兼容时，曾在首次发布失败后持续自动重试。
+    const f = await fixture(config({ pollIntervalMs: 60_000 }));
+    let push!: () => void;
+    f.provider.watch = (_prefix, changed) => {
+      push = changed;
+      return () => undefined;
+    };
+    const marker = "REPLICA_CONFIGURATION_INCOMPATIBLE";
+    const failure = `REPLICA_CONDITIONAL_WRITE_UNAVAILABLE: ${marker}: test`;
+    const write = vi.spyOn(f.provider, "putImmutable").mockRejectedValueOnce(new Error(failure));
+    const read = vi.spyOn(f.provider, "get");
+    f.store.write(db => db.exec("INSERT INTO folders(title)VALUES('before')"));
+    const before = f.store.frames();
+    expect(before.length).toBeGreaterThan(0);
+    await expect(f.sync.start()).rejects.toThrow(marker);
+    expect(f.sync.status.retryAt).toBeUndefined();
+    write.mockClear();
+    read.mockClear();
+    f.lists.length = 0;
+    f.store.write(db => db.exec("INSERT INTO folders(title)VALUES('during')"));
+    await f.sync.refreshPending();
+    push();
+    await vi.advanceTimersByTimeAsync(120_000);
+    f.sync.setBackgroundDeadline(Date.now() + 10_000);
+    const stillBlocked = (error: Error) => expect(error.message).toContain(marker);
+    await f.sync.runBackgroundCheck().catch(stillBlocked);
+    f.sync.setBackgroundDeadline(undefined);
+    await f.sync.foreground().catch(stillBlocked);
+    await f.sync.start().catch(stillBlocked);
+    await f.sync.flush().catch(stillBlocked);
+    f.sync.configure(config({ autoSyncEnabled: false }));
+    f.sync.configure(config({ resourceDownloadMode: "idle-prefetch" }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.sync.status).toMatchObject({ phase: "error", pendingLocal: true });
+    expect(f.sync.status.error).toContain(marker);
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(f.lists).toEqual([]);
+    const queued = f.store.frames();
+    expect(queued.length).toBeGreaterThan(before.length);
+    expect(queued).toEqual(expect.arrayContaining(before));
+    if (recovery === "立即同步") {
+      await f.sync.start({ foreground: false });
+      await f.sync.syncNow();
+    } else {
+      await f.sync.stop();
+      await f.sync.start();
+    }
+    expect(f.sync.status).toMatchObject({ phase: "idle", pendingLocal: false });
+    expect([...f.objects.values()]).toEqual(expect.arrayContaining(queued));
+  }
+);
+
+it.each(["REPLICA_HTTP_503", "unknown"])(
+  "暂时无法核实条件写入能力时仍自动重试（%s）",
+  async reason => {
+    const f = await fixture(config());
+    const failure = `REPLICA_CONDITIONAL_WRITE_UNAVAILABLE: ${reason}`;
+    vi.spyOn(f.provider, "putImmutable").mockRejectedValueOnce(new Error(failure));
+    f.store.write(db => db.exec("INSERT INTO folders(title)VALUES('pending')"));
+    await expect(f.sync.start()).rejects.toThrow(reason);
+    const retryAt = f.sync.status.retryAt;
+    if (!retryAt) throw new Error("临时错误没有安排重试");
+    await vi.advanceTimersByTimeAsync(retryAt - Date.now());
+    expect(f.sync.status).toMatchObject({ phase: "idle", pendingLocal: false });
+    expect(f.puts.some(name => name.includes("/events/"))).toBe(true);
+  }
+);
+
 it.each([429, 503, 502])("HTTP %d 自动重试遵守冷却，成功和立即同步均重置失败序列", async code => {
   const f = await fixture(config({ pollIntervalMs: 60_000 }));
   f.fail(`REPLICA_HTTP_${code}`);
@@ -294,6 +366,44 @@ it.each([429, 503, 502])("HTTP %d 自动重试遵守冷却，成功和立即同�
   f.fail(`REPLICA_HTTP_${code}`);
   await expect(f.sync.flush()).rejects.toThrow(`REPLICA_HTTP_${code}`);
   expect(f.sync.status.retryAt).toBe(Date.now() + delays[0]);
+});
+
+it("附件批次中条件写入不兼容时停止自动重试，手动恢复失败仍遵守同页限流", async () => {
+  const failed = [
+    { id: "first", error: "offline" },
+    {
+      id: "second",
+      error: "REPLICA_CONDITIONAL_WRITE_UNAVAILABLE: REPLICA_CONFIGURATION_INCOMPATIBLE: test",
+    },
+  ];
+  const f = await fixture(config({ pollIntervalMs: 60_000 }), undefined, async () => ({
+    examined: 2,
+    pending: failed.length,
+    failed: [...failed],
+  }));
+  await expect(f.sync.start()).rejects.toThrow("REPLICA_CONFIGURATION_INCOMPATIBLE");
+  expect(f.sync.status.retryAt).toBeUndefined();
+  failed[0].error = "REPLICA_HTTP_503: Retry-After=30";
+  await expect(f.sync.syncNow()).rejects.toThrow("REPLICA_CONFIGURATION_INCOMPATIBLE");
+  expect(f.sync.status.retryAt).toBeUndefined();
+  const blocked = f.lists.length;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(f.lists).toHaveLength(blocked);
+
+  failed[0].error = "REPLICA_HTTP_503: Retry-After=420";
+  await expect(f.sync.syncNow()).rejects.toThrow("REPLICA_CONFIGURATION_INCOMPATIBLE");
+  const deadline = Date.now() + 420_000;
+  await vi.advanceTimersByTimeAsync(1000);
+  failed.length = 0;
+  f.fail("offline");
+  await expect(f.sync.syncNow()).rejects.toThrow("offline");
+  expect(f.sync.status.retryAt).toBe(deadline);
+  f.fail();
+  const attempts = f.lists.length;
+  await vi.advanceTimersByTimeAsync(deadline - Date.now() - 1);
+  expect(f.lists).toHaveLength(attempts);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.sync.status).toMatchObject({ phase: "idle", resources: { pending: 0 } });
 });
 
 it("附件失败沿用最长服务端冷却，旧版 WebDAV 的 503 也能进入诊断并延长退避", async () => {

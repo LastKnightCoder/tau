@@ -1,3 +1,4 @@
+import "../../../../utils/abort-signal-any-install";
 import { mobilePluginState } from "../../../../app/plugins/content";
 import { mobileLocaleSource } from "../../../../services/i18n";
 import { RepairPanel } from "../CaptureRepair";
@@ -486,6 +487,35 @@ describe("同步中心", () => {
     expect(app.handleSyncUpload).not.toHaveBeenCalled();
     expect(app.handleSyncDownload).not.toHaveBeenCalled();
     expect(app.handleCheckVersions).not.toHaveBeenCalled();
+  });
+
+  it("增量预检拒绝时只提示原因，未开始备份或登记，修改配置前仍可选择覆盖同步", async () => {
+    await storageRuntime.dispose();
+    const reason = "fixture-bucket-incompatible";
+    storageRuntime = await createStorageRuntime(async () => {
+      throw new Error(
+        "REPLICA_CONDITIONAL_WRITE_UNAVAILABLE: REPLICA_CONFIGURATION_INCOMPATIBLE: " + reason
+      );
+    });
+    const { app } = createApp({
+      setting: makeSetting("s3"),
+      versions: { databaseName: "data.db", localVersion: 9, remoteVersion: 0 },
+    });
+    mount(app);
+    await openCenter(app);
+    await click(
+      activePage()?.querySelector<HTMLInputElement>('input[value="incremental"]') ?? null
+    );
+    await click(findButton(syncTranslator.t("automatic.enable"), activePage()));
+    await vi.waitFor(() => expect(toastSpies.error).toHaveBeenCalledWith(reason));
+    expect(tauriMock.beforeBackup).not.toHaveBeenCalled();
+    expect(
+      await mobileReplicaRegistrations.readGeneration("sync-center-generation")
+    ).toBeUndefined();
+    await switchToOverwrite();
+    expect(activePage()?.querySelector<HTMLInputElement>('input[value="overwrite"]')?.checked).toBe(
+      true
+    );
   });
 
   it("首次启用阻止跳转，系统返回要确认，停止完成后才允许退出", async () => {

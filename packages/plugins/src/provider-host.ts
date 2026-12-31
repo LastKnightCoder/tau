@@ -481,6 +481,7 @@ export class RendererUploadRegistry {
 
 export {
   deriveRealtimeUrlHint,
+  preflightReplicaSync,
   probeSyncProviderRealtime,
   REVERSE_PROXY_WS_SNIPPET,
   syncProviderSupportsRealtime,
