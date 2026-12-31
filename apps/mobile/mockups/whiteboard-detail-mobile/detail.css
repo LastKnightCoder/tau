@@ -1,0 +1,897 @@
+/* 白板详情页核心交互样式：全画布暖纸、悬浮工具岛、手写托盘、选区浮条、停靠侧栏与演示/专注态
+ * 遵守暖纸设计语言：
+ * - 所有悬浮条均为不透明暖纸（--tau-bg-surface + 1px --tau-line-1 + --tau-shadow-lift），不做半透明糊底；
+ * - 纸内分区/按钮不用 --tau-bg-page 凹槽底，只用同纸色 + 细描边或极淡 hover 叠层；
+ * - iPad 辅助面板优先停靠进纸面，不盖住用户正在画的内容。
+ */
+
+.studio-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  position: relative;
+  overflow: hidden;
+  background-color: var(--tau-bg-surface);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--tau-ink-1) 14%, transparent) 1.05px,
+    transparent 1.2px
+  );
+  background-size: 20px 20px;
+}
+
+.canvas-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+
+/* ── 统一悬浮暖纸胶囊（所有画布 Chrome 共用） ── */
+.chrome-pill {
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  box-shadow: var(--tau-shadow-lift);
+  border-radius: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+}
+
+.chrome-btn {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--tau-ink-2);
+  flex: none;
+  transition:
+    background 0.14s ease,
+    color 0.14s ease;
+}
+
+.device.tablet-port .chrome-btn,
+.device.tablet-land .chrome-btn {
+  width: 38px;
+  height: 38px;
+}
+
+.chrome-btn:hover:not(:disabled) {
+  background: var(--tau-bg-hover);
+  color: var(--tau-ink-1);
+}
+
+.chrome-btn:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+
+.chrome-btn.on {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+}
+
+.chrome-btn.accent-soft {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+}
+
+.chrome-btn.accent-solid {
+  background: var(--tau-accent);
+  color: var(--tau-ink-inverse);
+}
+
+.chrome-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--tau-line-1);
+  margin: 0 3px;
+  flex: none;
+}
+
+/* ── 顶部栏：手机极简单行 · iPad 三段悬浮胶囊（永不双层堆叠） ── */
+.top-hud {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  right: 12px;
+  z-index: 26;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.top-hud > * {
+  pointer-events: auto;
+}
+
+.device.phone .top-hud {
+  top: 4px;
+  left: 10px;
+  right: 10px;
+}
+
+.crumb-btn {
+  height: 36px;
+  max-width: 176px;
+  padding: 0 9px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--tau-ink-1);
+  font-size: 13.5px;
+  font-weight: 700;
+  transition: background 0.14s ease;
+}
+
+.device.tablet-land .crumb-btn {
+  max-width: 240px;
+}
+
+.crumb-btn:hover {
+  background: var(--tau-bg-hover);
+}
+
+.crumb-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.crumb-page-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--tau-ink-3);
+  font-family: var(--mono);
+  flex: none;
+}
+
+.collab-pill-btn {
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 9px;
+  background: var(--tau-ok-soft);
+  color: var(--tau-ok);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.collab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* ── 手机底部主工具岛（5 枚克制高频位，绝不横向溢出） ── */
+.phone-bottom-dock {
+  position: absolute;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 28;
+  padding: 5px 6px;
+  border-radius: 18px;
+  gap: 4px;
+  box-shadow: var(--tau-shadow-float);
+}
+
+.dock-slot {
+  height: 44px;
+  min-width: 52px;
+  padding: 0 8px;
+  border-radius: 12px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--tau-ink-2);
+  font-size: 10px;
+  font-weight: 600;
+  position: relative;
+  transition:
+    background 0.14s ease,
+    color 0.14s ease;
+}
+
+.dock-slot:hover {
+  background: var(--tau-bg-hover);
+  color: var(--tau-ink-1);
+}
+
+.dock-slot.on {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+}
+
+.dock-slot.insert-slot {
+  background: var(--tau-accent);
+  color: var(--tau-ink-inverse);
+  min-width: 46px;
+  border-radius: 13px;
+}
+
+.dock-slot.insert-slot:hover {
+  background: var(--tau-accent-hover);
+  color: var(--tau-ink-inverse);
+}
+
+.pen-color-bar {
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 16px;
+  height: 3px;
+  border-radius: 99px;
+}
+
+/* ── 手写笔二级托盘（开启手写模式时展开；手机贴在底岛上方，iPad 贴在顶栏下方或底居中） ── */
+.ink-tray {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 29;
+  padding: 5px 7px;
+  border-radius: 16px;
+  box-shadow: var(--tau-shadow-float);
+  gap: 3px;
+  max-width: calc(100% - 20px);
+}
+
+.device.phone .ink-tray {
+  bottom: 84px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  padding: 6px 8px;
+}
+
+.device.tablet-port .ink-tray,
+.device.tablet-land .ink-tray {
+  top: 62px;
+}
+
+.ink-tray-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.pen-btn {
+  position: relative;
+  width: 38px;
+  height: 36px;
+  border-radius: 10px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--tau-ink-2);
+  padding-bottom: 4px;
+}
+
+.pen-btn:hover {
+  background: var(--tau-bg-hover);
+  color: var(--tau-ink-1);
+}
+
+.pen-btn.on {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+}
+
+.swatch-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(67, 57, 44, 0.16);
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  flex: none;
+}
+
+.swatch-btn.on {
+  outline-color: var(--tau-accent);
+}
+
+.width-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  color: var(--tau-ink-2);
+}
+
+.width-btn.on {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+}
+
+/* ── 画布内交互元素（导图、文档卡、PDF 旁注卡、手写笔迹、演示画框） ── */
+.board-canvas-world {
+  position: absolute;
+  inset: 0;
+  transform-origin: center center;
+  transition: transform 0.2s ease;
+}
+
+.el-box {
+  position: absolute;
+  border-radius: 14px;
+  cursor: pointer;
+  transition:
+    box-shadow 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.el-box.selected {
+  outline: 2px solid var(--tau-accent);
+  outline-offset: 3px;
+}
+
+.el-handle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--tau-bg-surface);
+  border: 2px solid var(--tau-accent);
+}
+
+.el-frame {
+  border: 1.5px dashed color-mix(in srgb, var(--tau-ink-3) 65%, transparent);
+  background: color-mix(in srgb, var(--tau-bg-surface) 45%, transparent);
+  border-radius: 16px;
+}
+
+.el-frame-tag {
+  position: absolute;
+  top: -22px;
+  left: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--tau-ink-3);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.el-doc-card {
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  box-shadow: var(--tau-shadow-card);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.el-doc-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--tau-accent-text);
+}
+
+.el-doc-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--tau-ink-1);
+  line-height: 1.35;
+}
+
+.el-doc-excerpt {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--tau-ink-2);
+}
+
+.el-mind-node {
+  padding: 8px 13px;
+  border-radius: 11px;
+  font-size: 12.5px;
+  font-weight: 700;
+  box-shadow: var(--tau-shadow-card);
+  white-space: nowrap;
+}
+
+.el-note-card {
+  padding: 11px 13px;
+  border-radius: 13px;
+  border: 1px solid;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.el-note-card.editing {
+  box-shadow: var(--tau-focus-ring);
+}
+
+.remote-cursor {
+  position: absolute;
+  z-index: 18;
+  pointer-events: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.remote-cursor-tag {
+  margin-top: 12px;
+  padding: 2px 7px;
+  border-radius: 7px;
+  background: var(--tau-tag-1);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  box-shadow: var(--tau-shadow-lift);
+}
+
+/* ── 对象选中悬浮属性条（浮在选中对象上方） ── */
+.sel-bar {
+  position: absolute;
+  z-index: 25;
+  padding: 4px 6px;
+  border-radius: 13px;
+  box-shadow: var(--tau-shadow-float);
+  gap: 3px;
+}
+
+.sel-badge {
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 7px;
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+}
+
+.sel-text-btn {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tau-ink-1);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sel-text-btn:hover {
+  background: var(--tau-bg-hover);
+}
+
+/* ── iPad 底部双浮条（左下 SheetBar 多页签 · 右下缩放适配） ── */
+.ipad-sheet-bar {
+  position: absolute;
+  left: 14px;
+  bottom: 18px;
+  z-index: 24;
+  padding: 4px;
+  border-radius: 13px;
+  max-width: calc(100% - 240px);
+}
+
+.sheet-tab-btn {
+  height: 32px;
+  max-width: 132px;
+  padding: 0 11px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--tau-ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition:
+    background 0.14s ease,
+    color 0.14s ease;
+}
+
+.sheet-tab-btn:hover {
+  background: var(--tau-bg-hover);
+  color: var(--tau-ink-1);
+}
+
+.sheet-tab-btn.on {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-weight: 700;
+}
+
+.ipad-zoom-bar {
+  position: absolute;
+  right: 14px;
+  bottom: 18px;
+  z-index: 24;
+  padding: 4px;
+  border-radius: 13px;
+}
+
+.zoom-pct-btn {
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tau-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.zoom-pct-btn:hover {
+  background: var(--tau-bg-hover);
+  color: var(--tau-ink-1);
+}
+
+/* ── iPad 纸内停靠侧栏（左大纲 264px / 右选区属性 288px） ── */
+.dock-panel {
+  width: 276px;
+  flex: none;
+  background: var(--tau-bg-surface);
+  display: flex;
+  flex-direction: column;
+  z-index: 22;
+}
+
+.dock-panel.left {
+  border-right: 1px solid var(--tau-line-1);
+}
+
+.dock-panel.right {
+  width: 292px;
+  border-left: 1px solid var(--tau-line-1);
+}
+
+.dock-panel-head {
+  height: 48px;
+  padding: 0 12px 0 16px;
+  border-bottom: 1px solid var(--tau-line-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+}
+
+.dock-panel-head h4 {
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.dock-panel-body {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ── 查找浮条 ── */
+.find-pill {
+  position: absolute;
+  top: 60px;
+  right: 14px;
+  z-index: 28;
+  padding: 5px 8px;
+  border-radius: 13px;
+  gap: 6px;
+  box-shadow: var(--tau-shadow-float);
+}
+
+.device.phone .find-pill {
+  top: 52px;
+  left: 10px;
+  right: 10px;
+}
+
+.find-pill input {
+  width: 156px;
+  flex: 1;
+  height: 30px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 13.5px;
+  color: var(--tau-ink-1);
+}
+
+/* ── 演示 HUD 与 专注模式退出胶囊 ── */
+.present-hud {
+  position: absolute;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 30;
+  padding: 6px 8px;
+  border-radius: 16px;
+  gap: 6px;
+  box-shadow: var(--tau-shadow-float);
+}
+
+.present-label {
+  padding: 0 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--tau-ink-1);
+  white-space: nowrap;
+}
+
+.focus-exit-pill {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 30;
+  padding: 5px 10px;
+  border-radius: 12px;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tau-ink-2);
+}
+
+/* ── 手机文字编辑键盘工具条 ── */
+.kb-mock {
+  flex: none;
+  background: var(--tau-bg-surface);
+  border-top: 1px solid var(--tau-line-1);
+  display: flex;
+  flex-direction: column;
+  z-index: 32;
+}
+
+.kb-toolbar {
+  height: 44px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-bottom: 1px solid var(--tau-line-2);
+}
+
+.kb-keys {
+  height: 176px;
+  padding: 10px 8px 20px;
+  background: color-mix(in srgb, var(--tau-bg-track) 42%, var(--tau-bg-page));
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 7px;
+}
+
+.kb-row {
+  display: flex;
+  justify-content: center;
+  gap: 5px;
+}
+
+.kb-key {
+  height: 36px;
+  min-width: 30px;
+  flex: 1;
+  max-width: 34px;
+  border-radius: 7px;
+  background: var(--tau-bg-surface);
+  box-shadow: 0 1px 0 rgba(67, 57, 44, 0.2);
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--tau-ink-1);
+}
+
+/* ── 浮层内部组件（无 bg-page 凹槽） ── */
+.group-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tau-ink-3);
+  margin-bottom: 6px;
+}
+
+.insert-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.insert-tile {
+  padding: 11px 8px;
+  border-radius: 14px;
+  border: 1px solid var(--tau-line-1);
+  background: var(--tau-bg-surface);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tau-ink-1);
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease;
+}
+
+.insert-tile:hover {
+  background: var(--tau-bg-hover);
+  border-color: color-mix(in srgb, var(--tau-accent) 42%, var(--tau-line-1));
+}
+
+.insert-tile-ic {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+}
+
+.outline-item {
+  width: 100%;
+  min-height: 38px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  color: var(--tau-ink-1);
+  text-align: left;
+  transition: background 0.14s ease;
+}
+
+.outline-item:hover {
+  background: var(--tau-bg-hover);
+}
+
+.outline-item.on {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-weight: 700;
+}
+
+.prop-card {
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--tau-line-1);
+  background: var(--tau-bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.prop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--tau-ink-2);
+}
+
+.page-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.page-card {
+  border-radius: 14px;
+  border: 1px solid var(--tau-line-1);
+  background: var(--tau-bg-surface);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+}
+
+.page-card.on {
+  border-color: var(--tau-accent);
+  background: color-mix(in srgb, var(--tau-accent-soft) 28%, var(--tau-bg-surface));
+}
+
+.page-card-thumb {
+  aspect-ratio: 16 / 10;
+  border-radius: 9px;
+  background-color: var(--tau-bg-surface-hover);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--tau-ink-1) 12%, transparent) 1px,
+    transparent 1.1px
+  );
+  background-size: 12px 12px;
+  box-shadow: inset 0 0 0 1px var(--tau-line-2);
+  overflow: hidden;
+  position: relative;
+}
+
+.action-row {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--tau-ink-1);
+  text-align: left;
+}
+
+.action-row:hover {
+  background: var(--tau-bg-hover);
+}
+
+.action-row .hint {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--tau-ink-3);
+}
+
+.action-sep {
+  height: 1px;
+  background: var(--tau-line-2);
+  margin: 4px 8px;
+}
+
+.stroke-preview {
+  height: 52px;
+  border-radius: 11px;
+  border: 1px solid var(--tau-line-1);
+  background-color: var(--tau-bg-surface);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--tau-ink-1) 12%, transparent) 1px,
+    transparent 1.1px
+  );
+  background-size: 14px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.switch-pill {
+  width: 36px;
+  height: 21px;
+  border-radius: 99px;
+  background: var(--tau-bg-track);
+  position: relative;
+  flex: none;
+  transition: background 0.15s ease;
+}
+
+.switch-pill::after {
+  content: "";
+  position: absolute;
+  top: 2.5px;
+  left: 2.5px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--tau-bg-surface);
+  box-shadow: 0 1px 2px rgba(67, 57, 44, 0.25);
+  transition: transform 0.15s ease;
+}
+
+.switch-pill.on {
+  background: var(--tau-accent);
+}
+
+.switch-pill.on::after {
+  transform: translateX(15px);
+}

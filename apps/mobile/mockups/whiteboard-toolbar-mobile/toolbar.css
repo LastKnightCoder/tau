@@ -1,0 +1,697 @@
+/* 白板画布、带字选区工具栏（手机原位选区坞 + iPad 近场带字浮条）、非遮罩属性半屏卡与停靠栏 */
+.studio-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  position: relative;
+  overflow: hidden;
+  background-color: var(--tau-bg-surface);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--tau-ink-1) 14%, transparent) 1.05px,
+    transparent 1.2px
+  );
+  background-size: 20px 20px;
+}
+.canvas-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+}
+.board-world {
+  position: absolute;
+  inset: 0;
+}
+
+/* 统一不透明暖纸胶囊（遵守交互规范：要么常驻不透明，要么完全收起；纸内绝不用 bg-page 凹槽底） */
+.chrome-pill {
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  box-shadow: var(--tau-shadow-lift);
+  border-radius: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+}
+.chrome-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--tau-line-1);
+  margin: 0 3px;
+  flex: none;
+}
+.chrome-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--tau-ink-2);
+  position: relative;
+  flex: none;
+}
+.chrome-btn:hover {
+  background: var(--tau-bg-hover);
+  color: var(--tau-ink-1);
+}
+.chrome-btn.on {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+}
+
+/* 顶栏 HUD & iPad 带字主工具岛 */
+.top-hud {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  right: 12px;
+  z-index: 26;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+.top-hud > * {
+  pointer-events: auto;
+}
+.device.phone .top-hud {
+  top: 4px;
+  left: 10px;
+  right: 10px;
+}
+.crumb-btn {
+  height: 44px;
+  max-width: 148px;
+  padding: 0 8px;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.device.tablet-land .crumb-btn {
+  max-width: 210px;
+}
+.crumb-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ipad-tool-btn {
+  min-width: 43px;
+  height: 44px;
+  padding: 0 5px;
+  border-radius: 11px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--tau-ink-2);
+  position: relative;
+  flex: none;
+}
+.device.tablet-land .ipad-tool-btn {
+  min-width: 48px;
+  height: 46px;
+  font-size: 10.5px;
+  padding: 0 7px;
+}
+.ipad-tool-btn:hover {
+  background: var(--tau-bg-hover);
+  color: var(--tau-ink-1);
+}
+.ipad-tool-btn.on {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-weight: 700;
+}
+.ipad-tool-btn.insert {
+  background: var(--tau-accent);
+  color: var(--tau-ink-inverse);
+  font-weight: 700;
+}
+
+.create-hint-pill {
+  position: absolute;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 26;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  gap: 8px;
+  box-shadow: var(--tau-shadow-float);
+}
+
+/* ── 手机端核心创新：底部 5 槽工具岛 ⇄ 选中对象原位上下文操作坞 ── */
+.phone-bottom-dock {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 20px;
+  z-index: 28;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  border-radius: 20px;
+  box-shadow: var(--tau-shadow-float);
+  padding: 5px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.dock-main-row {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 3px;
+  align-items: center;
+}
+.dock-slot {
+  height: 46px;
+  border-radius: 13px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--tau-ink-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  position: relative;
+}
+.dock-slot:hover {
+  background: var(--tau-bg-hover);
+  color: var(--tau-ink-1);
+}
+.dock-slot.on {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-weight: 700;
+}
+.dock-slot.primary {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-weight: 700;
+}
+.dock-slot.insert-slot {
+  background: var(--tau-accent);
+  color: var(--tau-ink-inverse);
+  height: 44px;
+  border-radius: 14px;
+}
+.dock-slot.danger {
+  color: var(--tau-danger);
+}
+.dock-slot.danger:hover {
+  background: var(--tau-danger-soft);
+}
+
+/* 手机选区坞顶部眉栏（对象身份 + 白话「+ 加选」+ 完成收起） */
+.sel-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 6px 4px;
+  border-bottom: 1px solid var(--tau-line-2);
+}
+.sel-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--tau-ink-1);
+}
+.sel-kind-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tau-accent);
+}
+.sel-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.mini-chip-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid var(--tau-line-1);
+  color: var(--tau-ink-2);
+  background: var(--tau-bg-surface);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.mini-chip-btn.on {
+  background: var(--tau-accent);
+  color: var(--tau-ink-inverse);
+  border-color: var(--tau-accent);
+}
+
+/* ── iPad / 方案 B：选中对象正上方「图标在上、中文名在下」上下文胶囊浮条（与手机完全统一视觉语法） ── */
+.obj-float-bar {
+  position: absolute;
+  z-index: 27;
+  padding: 5px 6px;
+  border-radius: 16px;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  box-shadow: var(--tau-shadow-float);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: calc(100% - 16px);
+}
+.float-act-btn {
+  min-width: 48px;
+  height: 46px;
+  padding: 0 6px;
+  border-radius: 12px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--tau-ink-2);
+  white-space: nowrap;
+}
+.float-act-btn:hover {
+  background: var(--tau-bg-hover);
+  color: var(--tau-ink-1);
+}
+.float-act-btn.on,
+.float-act-btn.primary {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-weight: 700;
+}
+.float-act-btn.danger {
+  color: var(--tau-danger);
+}
+.float-act-btn.danger:hover {
+  background: var(--tau-danger-soft);
+}
+.swatch-ring {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(67, 57, 44, 0.22);
+  flex: none;
+}
+
+/* ── 现状痛点对照：无字盲盒横滑条 ── */
+.legacy-blind-bar {
+  position: absolute;
+  z-index: 27;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--tau-bg-surface);
+  border: 1.5px solid var(--tau-danger);
+  border-radius: 12px;
+  padding: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - 20px);
+  overflow-x: auto;
+  scrollbar-width: none;
+  box-shadow: var(--tau-shadow-float);
+}
+.legacy-blind-bar .chrome-btn {
+  width: 40px;
+  height: 40px;
+  color: var(--tau-ink-2);
+}
+.legacy-callout {
+  position: absolute;
+  z-index: 29;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--tau-danger-soft);
+  color: var(--tau-danger);
+  border: 1px solid color-mix(in srgb, var(--tau-danger) 35%, transparent);
+  padding: 5px 10px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* ── 画布元素与「+ 加选」可视化勾选圆环 ── */
+.el-node {
+  position: absolute;
+  border-radius: 13px;
+  cursor: pointer;
+  user-select: none;
+}
+.el-node.selected {
+  outline: 2px solid var(--tau-accent);
+  outline-offset: 3px;
+}
+.el-node.locked.selected {
+  outline: 2px dashed var(--tau-ink-3);
+}
+.el-handle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--tau-bg-surface);
+  border: 2px solid var(--tau-accent);
+}
+.el-rot-handle {
+  position: absolute;
+  top: -28px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--tau-bg-surface);
+  border: 1.5px solid var(--tau-accent);
+  color: var(--tau-accent-text);
+  display: grid;
+  place-items: center;
+}
+.el-lock-badge {
+  position: absolute;
+  top: -9px;
+  right: -9px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  color: var(--tau-ink-2);
+  box-shadow: var(--tau-shadow-lift);
+  display: grid;
+  place-items: center;
+}
+.el-add-check {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--tau-bg-surface);
+  border: 2px solid var(--tau-ink-3);
+  box-shadow: var(--tau-shadow-lift);
+  display: grid;
+  place-items: center;
+  color: transparent;
+}
+.el-add-check.checked {
+  background: var(--tau-accent);
+  border-color: var(--tau-accent);
+  color: var(--tau-ink-inverse);
+}
+
+/* ── 带中文短名的手写笔盒（一眼分清局部擦 vs 整笔擦） ── */
+.ink-tray {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 28;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  border-radius: 17px;
+  box-shadow: var(--tau-shadow-float);
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: calc(100% - 16px);
+}
+.device.phone .ink-tray {
+  bottom: 86px;
+  width: calc(100% - 20px);
+}
+.device.tablet-port .ink-tray,
+.device.tablet-land .ink-tray {
+  top: 66px;
+  flex-direction: row;
+  align-items: center;
+}
+.ink-slot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+}
+.ink-slot-btn {
+  min-width: 48px;
+  height: 44px;
+  padding: 0 5px;
+  border-radius: 11px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--tau-ink-2);
+  position: relative;
+}
+.ink-slot-btn.on {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-weight: 700;
+}
+.swatch-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(67, 57, 44, 0.18);
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+}
+.swatch-dot.on {
+  outline-color: var(--tau-accent);
+}
+
+/* ── 非遮罩紧凑属性半屏卡（手机立在选区坞上方，画布实时可见！）& iPad 右侧停靠栏 ── */
+.half-sheet {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 112px;
+  z-index: 30;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  border-radius: 20px;
+  box-shadow: var(--tau-shadow-float);
+  max-height: 330px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.device.tablet-port .half-sheet,
+.device.tablet-land .half-sheet {
+  left: auto;
+  right: 16px;
+  top: 106px;
+  bottom: auto;
+  width: 320px;
+  max-height: 520px;
+}
+.dock-inspector {
+  width: 296px;
+  flex: none;
+  background: var(--tau-bg-surface);
+  border-left: 1px solid var(--tau-line-1);
+  display: flex;
+  flex-direction: column;
+  z-index: 22;
+}
+.panel-head {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--tau-line-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.panel-head h4 {
+  font-size: 13px;
+  font-weight: 700;
+}
+.panel-body {
+  padding: 11px 14px 13px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.field-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.field-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--tau-ink-3);
+  display: flex;
+  justify-content: space-between;
+}
+.seg-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--tau-line-1);
+}
+.seg-opt {
+  height: 28px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--tau-ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.seg-opt.on {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-weight: 700;
+}
+.grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.tile-btn {
+  min-height: 44px;
+  padding: 6px 4px;
+  border-radius: 11px;
+  border: 1px solid var(--tau-line-1);
+  background: var(--tau-bg-surface);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--tau-ink-1);
+}
+.tile-btn:hover {
+  background: var(--tau-bg-hover);
+}
+.tile-btn.on {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  border-color: color-mix(in srgb, var(--tau-accent) 42%, var(--tau-line-1));
+}
+.menu-row-btn {
+  min-height: 38px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--tau-line-1);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.menu-row-btn:hover {
+  background: var(--tau-bg-hover);
+}
+.menu-row-btn.danger {
+  color: var(--tau-danger);
+  border-color: color-mix(in srgb, var(--tau-danger) 28%, var(--tau-line-1));
+}
+
+/* 手机键盘上方暖纸浮岛编辑条 & Toast */
+.kb-wrap {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  z-index: 32;
+  background: color-mix(in srgb, var(--tau-bg-track) 40%, var(--tau-bg-page));
+  padding-top: 6px;
+}
+.kb-float-island {
+  margin: 0 10px 6px;
+  height: 42px;
+  padding: 0 6px;
+  border-radius: 14px;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  box-shadow: var(--tau-shadow-lift);
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.kb-grid {
+  padding: 6px 8px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.kb-row {
+  display: flex;
+  justify-content: center;
+  gap: 5px;
+}
+.kb-key {
+  height: 34px;
+  flex: 1;
+  max-width: 33px;
+  border-radius: 7px;
+  background: var(--tau-bg-surface);
+  box-shadow: 0 1px 0 rgba(67, 57, 44, 0.2);
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 600;
+}
+.toast-pill {
+  position: absolute;
+  left: 50%;
+  top: 56px;
+  transform: translateX(-50%);
+  z-index: 48;
+  padding: 7px 13px;
+  border-radius: 999px;
+  background: var(--tau-ink-1);
+  color: var(--tau-ink-inverse);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: var(--tau-shadow-float);
+  white-space: nowrap;
+  pointer-events: none;
+}

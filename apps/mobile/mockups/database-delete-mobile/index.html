@@ -1,0 +1,960 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper" data-mode="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>移动端 · 删除数据库设计稿</title>
+  <link rel="stylesheet" href="../../../../packages/themes/src/tokens.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="page-head">
+    <div class="head-row">
+      <h1>
+        移动端 · 删除数据库设计稿
+        <small>基于 @tau/themes 暖纸语言 · 手机帧 360×760 · 对齐现有 ActionSheet / BottomSheet</small>
+      </h1>
+      <div class="theme-pick">
+        <select id="theme-family" aria-label="主题族">
+          <option value="paper">暖纸</option>
+          <option value="ocean">海盐</option>
+          <option value="mint">薄荷</option>
+          <option value="wisteria">紫藤</option>
+          <option value="sakura">樱花</option>
+          <option value="ink">水墨</option>
+        </select>
+        <button id="theme-mode" type="button">浅色</button>
+      </div>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab" type="button" data-tab="overview">0 现状与约束</button>
+      <button class="tab" type="button" data-tab="delete">1 删除非当前库<span class="rec">推荐</span></button>
+      <button class="tab" type="button" data-tab="special">2 当前库与最后一库</button>
+      <button class="tab" type="button" data-tab="guards">3 异常与忙态保护</button>
+      <button class="tab" type="button" data-tab="play">4 交互试玩</button>
+      <button class="tab" type="button" data-tab="decide">5 待你确认</button>
+    </nav>
+  </header>
+
+  <!-- ═══════════ 0 现状与约束 ═══════════ -->
+  <section class="scene" data-scene="overview">
+    <p class="intro">
+      移动端目前已在「<b>我的 › 同步 › 数据库</b>」支持新建与切换数据库，但<b>删除数据库</b>在上一阶段作为可选后续项暂缓。
+      本设计稿基于移动端真实的存储布局、组件契约与并发锁设计完整的删除交互与边界处理，确认后即可落地。
+    </p>
+    <div class="cards3">
+      <div class="card">
+        <h3><span class="tile t-tag3" data-i="database" data-s="16"></span>移动端库文件与资源盘点</h3>
+        <ul>
+          <li>新库按 <code>libraries/&lt;sha256(name)&gt;/</code> 隔离存放：主库、WAL/SHM、<code>indexes/</code>、<code>sessions/</code>、<code>install.json</code>。</li>
+          <li>旧版 <code>data.db</code> 位于应用根目录，伴随 <code>indexes/</code> 与 <code>vibe-learning/&lt;stem&gt;/</code>。</li>
+          <li>增量附件目录 <code>replica-resources/&lt;sha256(source_id)&gt;/</code> 须核验是否被其他本机副本共用（无共用才清理）；旧版全局 <code>resources/</code> 保留不删。</li>
+        </ul>
+        <div class="code-list">
+          .editor/libraries/&lt;hash&gt;/<br />
+          ├─ &lt;name&gt;.db (-wal / -shm)<br />
+          ├─ indexes/ &nbsp;&nbsp;&nbsp;├─ sessions/<br />
+          └─ install.json &nbsp;(name 标记)
+        </div>
+      </div>
+
+      <div class="card">
+        <h3><span class="tile t-danger" data-i="trash" data-s="16"></span>破坏性语义与原子清理</h3>
+        <ul>
+          <li>整库删除属于<b>不可撤销的高危操作</b>（不进入 7 天最近删除），按产品裁决走二次确认而非 Toast 撤销。</li>
+          <li><b>仅删除这台手机上的本地数据</b>，不会删除云端或其他设备上的副本。</li>
+          <li>后端采用两阶段原子清理：先 <code>rename</code> 到隐藏目录 <code>.deleting-&lt;uuid&gt;</code> 并从 <code>setting.json</code> 注销，再异步/同步清理目录；启动时自动清扫中断残留，杜绝半残库。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h3><span class="tile t-warn" data-i="shield-alert" data-s="16"></span>忙态与并发门禁</h3>
+        <ul>
+          <li>前端在 <code>isSyncing</code>、<code>isResourceSyncing</code> 或 <code>optimizing</code>（空间优化进行中）期间统一禁用列表行、<code>⋯</code> 与「新建」。</li>
+          <li>后端删除命令进入前获取 <code>ai::lifecycle::begin_switch()</code> 与同步/维护互斥校验，若 AI 对话、同步或空间优化正在运行则拒绝并给出明确错误码。</li>
+          <li>删除确认面板提交后进入锁定态，禁止点击遮罩、下拉或返回手势中断。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="flow-strip">
+      <h3>主流程（推荐方案：仅删非当前库 + 分级确认）</h3>
+      <div class="flow-steps">
+        <div class="flow-step">
+          <b>1. 列表行尾点「⋯」</b>
+          <span>非当前库展示操作按钮；当前库只显示选中对勾，避免误触</span>
+        </div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-step">
+          <b>2. ActionSheet 分派</b>
+          <span>常规项「切换到此数据库」与危险项「删除此数据库」发丝线分隔</span>
+        </div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-step">
+          <b>3. 确认面板（BottomSheet）</b>
+          <span>展示影响清单与释放空间；仅本机库需输入名称，已同步库直接确认</span>
+        </div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-step">
+          <b>4. 原子注销并清理</b>
+          <span>rename → 更新 setting.json → 检查共享附件 → 删除文件</span>
+        </div>
+        <span class="flow-arrow">→</span>
+        <div class="flow-step">
+          <b>5. 刷新列表与 Toast</b>
+          <span>移除条目并提示「已删除数据库「x」，已释放 y MB」</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ 1 删除非当前库 ═══════════ -->
+  <section class="scene" data-scene="delete">
+    <p class="intro">
+      入口保持在现有的「<b>我的 › 同步 › 数据库</b>」。遵循本仓库 UI 规范：<b>行内不常驻红色垃圾桶</b>，非当前库通过行尾 <code>⋯</code> 打开 <code>ActionSheet</code>；
+      确认弹窗复用 <code>BottomSheet</code>，并根据<b>是否同步过</b>分级确认强度。
+    </p>
+    <div class="frames">
+      <!-- 1A -->
+      <div class="frame">
+        <div class="phone-box">
+          <div class="phone">
+            <div class="status" data-status></div>
+            <div class="nav">
+              <span class="ib" data-i="chevron-left" data-s="22"></span>
+              <span class="t">数据库</span>
+              <button class="nav-action" type="button"><span data-i="plus" data-s="14"></span>新建</button>
+            </div>
+            <div class="scr no-scroll">
+              <div class="gl">这台手机上的数据库</div>
+              <div class="grp">
+                <div class="row">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">工作资料</span><span class="pill acc">正在使用</span></b>
+                    <span class="sub">已同步 · 版本 12</span>
+                  </span>
+                  <span class="row-end">
+                    <span class="check-bubble" data-i="check" data-s="13"></span>
+                  </span>
+                </div>
+                <div class="row">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">读书笔记</span></b>
+                    <span class="sub">已同步 · 版本 5</span>
+                  </span>
+                  <span class="row-end">
+                    <span class="more-btn" data-i="ellipsis" data-s="17"></span>
+                  </span>
+                </div>
+                <div class="row">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">data</span></b>
+                    <span class="sub">仅本机 · 尚未同步</span>
+                  </span>
+                  <span class="row-end">
+                    <span class="more-btn hot" data-i="ellipsis" data-s="17"></span>
+                  </span>
+                </div>
+              </div>
+              <div class="gn">
+                切换数据库后，应用会重新加载数据，同步也会改用所选数据库。要加入电脑上的增量同步，请在「我的 › 同步」中配对，填写手机上尚未使用的名称。
+              </div>
+
+              <div class="maint-gap">
+                <div class="gl">当前数据库维护</div>
+                <div class="grp">
+                  <div class="row">
+                    <span class="tile t-acc" data-i="sparkles" data-s="17"></span>
+                    <span class="mid">
+                      <b><span class="name-txt">空间优化</span></b>
+                      <span class="sub">当前 42.6 MB · 上次优化 3 天前</span>
+                    </span>
+                    <span class="row-end">
+                      <span class="val">检查</span>
+                      <span class="chev" data-i="chevron-right" data-s="16"></span>
+                    </span>
+                  </div>
+                </div>
+                <div class="gn">清理失效索引与空闲页，不影响笔记内容与云端数据。</div>
+              </div>
+
+              <span class="anno" style="right:16px;top:10px">当前库只显示对勾</span>
+              <span class="anno" style="right:16px;bottom:40px">非当前库点右侧 ⋯ 打开操作菜单</span>
+            </div>
+            <div class="home-ind"></div>
+          </div>
+        </div>
+        <div class="frame-cap"><span class="no">1A</span>数据库列表页</div>
+        <div class="frame-note">对齐真实 <code>DatabasesView</code> + <code>DatabaseMaintenanceSection</code> 布局；点整行直接切库，点 ⋯ 弹出更多操作。</div>
+      </div>
+
+      <!-- 1B -->
+      <div class="frame">
+        <div class="phone-box">
+          <div class="phone">
+            <div class="status" data-status></div>
+            <div class="nav">
+              <span class="ib" data-i="chevron-left" data-s="22"></span>
+              <span class="t">数据库</span>
+              <button class="nav-action" type="button"><span data-i="plus" data-s="14"></span>新建</button>
+            </div>
+            <div class="scr no-scroll">
+              <div class="gl">这台手机上的数据库</div>
+              <div class="grp">
+                <div class="row">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">工作资料</span><span class="pill acc">正在使用</span></b>
+                    <span class="sub">已同步 · 版本 12</span>
+                  </span>
+                  <span class="check-bubble" data-i="check" data-s="13"></span>
+                </div>
+                <div class="row">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">读书笔记</span></b>
+                    <span class="sub">已同步 · 版本 5</span>
+                  </span>
+                  <span class="more-btn" data-i="ellipsis" data-s="17"></span>
+                </div>
+                <div class="row selected">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">data</span></b>
+                    <span class="sub">仅本机 · 尚未同步</span>
+                  </span>
+                  <span class="more-btn hot" data-i="ellipsis" data-s="17"></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="sheet-scrim"></div>
+            <div class="action-sheet">
+              <div class="grab"></div>
+              <div class="as-head">
+                <div class="as-kind">数据库</div>
+                <div class="as-title">data</div>
+                <div class="as-sub">仅本机 · 尚未同步 · 约 6.8 MB</div>
+              </div>
+              <div class="as-list">
+                <button class="as-item" type="button">
+                  <span class="as-chip apricot" data-i="arrow-right-left" data-s="16"></span>
+                  <span class="as-mid">
+                    <span class="as-label">切换到此数据库</span>
+                    <span class="as-desc">重新加载数据并改用此库同步</span>
+                  </span>
+                </button>
+                <div class="as-sep"></div>
+                <button class="as-item" type="button">
+                  <span class="as-chip rose" data-i="trash" data-s="16"></span>
+                  <span class="as-mid">
+                    <span class="as-label danger">删除此数据库</span>
+                    <span class="as-desc">永久移除这台手机上的本地数据</span>
+                  </span>
+                </button>
+              </div>
+              <button class="as-cancel" type="button">取消</button>
+            </div>
+            <div class="home-ind"></div>
+          </div>
+        </div>
+        <div class="frame-cap"><span class="no">1B</span>操作菜单（ActionSheet）</div>
+        <div class="frame-note">复用现有 <code>ActionSheet</code> 视觉规格：眉题、库名、占用空间副标题，危险项置于发丝线下方并配玫瑰色圆标。</div>
+      </div>
+
+      <!-- 1C -->
+      <div class="frame">
+        <div class="phone-box">
+          <div class="phone">
+            <div class="status" data-status></div>
+            <div class="nav">
+              <span class="ib" data-i="chevron-left" data-s="22"></span>
+              <span class="t">数据库</span>
+              <button class="nav-action" type="button"><span data-i="plus" data-s="14"></span>新建</button>
+            </div>
+            <div class="scr no-scroll">
+              <div class="gl">这台手机上的数据库</div>
+              <div class="grp">
+                <div class="row">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">工作资料</span><span class="pill acc">正在使用</span></b>
+                    <span class="sub">已同步 · 版本 12</span>
+                  </span>
+                  <span class="check-bubble" data-i="check" data-s="13"></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="sheet-scrim"></div>
+            <div class="sheet above-kb">
+              <div class="grab"></div>
+              <div class="sheet-head">
+                <h3>永久删除「data」</h3>
+                <span class="more-btn" data-i="x" data-s="18"></span>
+              </div>
+              <div class="sheet-sub">删除操作不可撤销，不会进入「最近删除」。</div>
+
+              <div class="banner danger" style="margin-bottom:10px">
+                <span data-i="triangle-alert" data-s="16"></span>
+                <span><b>此数据库从未同步到云端</b>删除后这台手机上的全部内容将无法找回。</span>
+              </div>
+
+              <div class="impact-card">
+                <div class="impact-row">
+                  <span class="dot-ic danger" data-i="trash" data-s="14"></span>
+                  <span><b>将永久删除：</b>笔记、日记、白板、AI 对话、搜索索引及此库独享的附件（预计释放 <b>6.8 MB</b>）</span>
+                </div>
+                <div class="impact-row">
+                  <span class="dot-ic ok" data-i="circle-check" data-s="14"></span>
+                  <span><b>不受影响：</b>应用设置、插件、设备凭据与其他数据库</span>
+                </div>
+              </div>
+
+              <div class="field">
+                <label>输入数据库名称「data」以确认</label>
+                <div class="input-box focus">
+                  <span>data</span><span class="caret"></span>
+                </div>
+              </div>
+
+              <div class="btn-stack">
+                <button class="btn danger" type="button">永久删除「data」</button>
+              </div>
+            </div>
+            <div class="kb" data-kb="data　　database　　取消"></div>
+            <span class="anno" style="right:16px;top:114px">仅本机库需输名称防误删</span>
+            <div class="home-ind"></div>
+          </div>
+        </div>
+        <div class="frame-cap"><span class="no">1C</span>仅本机库 · 强确认</div>
+        <div class="frame-note">未同步过的数据库唯一副本就在手机上，必须完整输入显示名（忽略首尾空格与大小写）才激活红色按钮。</div>
+      </div>
+
+      <!-- 1D -->
+      <div class="frame">
+        <div class="phone-box">
+          <div class="phone">
+            <div class="status" data-status></div>
+            <div class="nav">
+              <span class="ib" data-i="chevron-left" data-s="22"></span>
+              <span class="t">数据库</span>
+              <button class="nav-action" type="button"><span data-i="plus" data-s="14"></span>新建</button>
+            </div>
+            <div class="scr no-scroll">
+              <div class="gl">这台手机上的数据库</div>
+              <div class="grp">
+                <div class="row">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">工作资料</span><span class="pill acc">正在使用</span></b>
+                    <span class="sub">已同步 · 版本 12</span>
+                  </span>
+                  <span class="check-bubble" data-i="check" data-s="13"></span>
+                </div>
+                <div class="row selected">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">读书笔记</span></b>
+                    <span class="sub">已同步 · 版本 5</span>
+                  </span>
+                  <span class="more-btn hot" data-i="ellipsis" data-s="17"></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="sheet-scrim"></div>
+            <div class="sheet">
+              <div class="grab"></div>
+              <div class="sheet-head">
+                <h3>删除本机「读书笔记」？</h3>
+                <span class="more-btn" data-i="x" data-s="18"></span>
+              </div>
+              <div class="sheet-sub">已同步 · 版本 5 · 预计释放 18.2 MB</div>
+
+              <div class="banner info" style="margin-bottom:10px">
+                <span data-i="cloud" data-s="16"></span>
+                <span><b>仅删除本机副本</b>云端和其他设备的数据不受影响。尚未上传的本地修改会丢失，以后可新建同名库或重新配对拉回。</span>
+              </div>
+
+              <div class="impact-card">
+                <div class="impact-row">
+                  <span class="dot-ic danger" data-i="trash" data-s="14"></span>
+                  <span><b>将永久删除：</b>本机主库、搜索索引、AI 对话及无其他库共用的缓存附件</span>
+                </div>
+                <div class="impact-row">
+                  <span class="dot-ic ok" data-i="circle-check" data-s="14"></span>
+                  <span><b>不受影响：</b>云端版本、其他设备、应用设置、插件与其他数据库</span>
+                </div>
+              </div>
+
+              <div class="btn-stack">
+                <button class="btn danger" type="button">删除本机副本</button>
+                <button class="btn ghost" type="button">取消</button>
+              </div>
+            </div>
+            <span class="anno" style="right:14px;top:292px">已同步库免输名称直接确认</span>
+            <div class="home-ind"></div>
+          </div>
+        </div>
+        <div class="frame-cap"><span class="no">1D</span>已同步库 · 轻确认</div>
+        <div class="frame-note">云端仍有副本时降低操作阻力：清晰说明「未上传修改会丢失」，无需手动键入库名即可确认删除。</div>
+      </div>
+
+      <!-- 1E -->
+      <div class="frame">
+        <div class="phone-box">
+          <div class="phone">
+            <div class="status" data-status></div>
+            <div class="nav">
+              <span class="ib" data-i="chevron-left" data-s="22"></span>
+              <span class="t">数据库</span>
+              <button class="nav-action" type="button"><span data-i="plus" data-s="14"></span>新建</button>
+            </div>
+            <div class="scr no-scroll">
+              <div class="gl">这台手机上的数据库</div>
+              <div class="grp">
+                <div class="row">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">工作资料</span><span class="pill acc">正在使用</span></b>
+                    <span class="sub">已同步 · 版本 12</span>
+                  </span>
+                  <span class="check-bubble" data-i="check" data-s="13"></span>
+                </div>
+                <div class="row">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">读书笔记</span></b>
+                    <span class="sub">已同步 · 版本 5</span>
+                  </span>
+                  <span class="more-btn" data-i="ellipsis" data-s="17"></span>
+                </div>
+              </div>
+              <div class="gn">
+                切换数据库后，应用会重新加载数据，同步也会改用所选数据库。
+              </div>
+
+              <div class="maint-gap">
+                <div class="gl">当前数据库维护</div>
+                <div class="grp">
+                  <div class="row">
+                    <span class="tile t-acc" data-i="sparkles" data-s="17"></span>
+                    <span class="mid">
+                      <b><span class="name-txt">空间优化</span></b>
+                      <span class="sub">当前 42.6 MB · 上次优化 3 天前</span>
+                    </span>
+                    <span class="row-end">
+                      <span class="val">检查</span>
+                      <span class="chev" data-i="chevron-right" data-s="16"></span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="m-toast">
+                <span data-i="circle-check" data-s="15"></span>
+                <span>已删除「data」，释放 6.8 MB</span>
+              </div>
+            </div>
+            <div class="home-ind"></div>
+          </div>
+        </div>
+        <div class="frame-cap"><span class="no">1E</span>删除完成与反馈</div>
+        <div class="frame-note">面板自动关闭并刷新 <code>bootstrap.databases</code>；释放字节为实际删除大小（不含被共享保留的附件）。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ 2 当前库与最后一库 ═══════════ -->
+  <section class="scene" data-scene="special">
+    <p class="intro">
+      删除「正在使用」的数据库或「仅剩最后一个数据库」会触发应用级切换/引导状态变化。下面并排对比推荐方案与备选方案，方便你直接拍板。
+    </p>
+    <div class="frames">
+      <!-- 2A -->
+      <div class="frame">
+        <div class="phone-box">
+          <div class="phone">
+            <div class="status" data-status></div>
+            <div class="nav">
+              <span class="ib" data-i="chevron-left" data-s="22"></span>
+              <span class="t">数据库</span>
+              <button class="nav-action" type="button"><span data-i="plus" data-s="14"></span>新建</button>
+            </div>
+            <div class="scr no-scroll">
+              <div class="gl">这台手机上的数据库</div>
+              <div class="grp">
+                <div class="row">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">工作资料</span><span class="pill acc">正在使用</span></b>
+                    <span class="sub">已同步 · 版本 12</span>
+                  </span>
+                  <span class="check-bubble" data-i="check" data-s="13"></span>
+                </div>
+                <div class="row">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">data</span></b>
+                    <span class="sub">仅本机 · 尚未同步</span>
+                  </span>
+                  <span class="more-btn" data-i="ellipsis" data-s="17"></span>
+                </div>
+              </div>
+              <div class="gn">
+                要删除当前正在使用的数据库，请先点击其他数据库切换过去，再点其右侧「⋯」删除。
+              </div>
+
+              <div class="banner info" style="margin-top:18px">
+                <span data-i="info" data-s="16"></span>
+                <span><b>为什么推荐先切再删？</b>避免删除过程中卸载插件宿主、清理查询缓存、切换失败回滚等复杂竞态；用户在切库后也能再看一眼确认自己真的不需要旧库。</span>
+              </div>
+
+              <span class="anno" style="right:16px;top:10px">当前库无 ⋯ 按钮，防误删</span>
+            </div>
+            <div class="home-ind"></div>
+          </div>
+        </div>
+        <div class="frame-cap"><span class="no">2A</span>方案 A：仅删非当前库<span class="tag-rec">推荐</span></div>
+        <div class="frame-note">最稳妥、实现面最小，与移动端现有 <code>AppShell</code> 插件按 <code>key=activeDatabase</code> 挂载的生命周期完全一致。</div>
+      </div>
+
+      <!-- 2B -->
+      <div class="frame">
+        <div class="phone-box">
+          <div class="phone">
+            <div class="status" data-status></div>
+            <div class="nav">
+              <span class="ib" data-i="chevron-left" data-s="22"></span>
+              <span class="t">数据库</span>
+              <button class="nav-action" type="button"><span data-i="plus" data-s="14"></span>新建</button>
+            </div>
+            <div class="scr no-scroll">
+              <div class="gl">这台手机上的数据库</div>
+              <div class="grp">
+                <div class="row selected">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">工作资料</span><span class="pill acc">正在使用</span></b>
+                    <span class="sub">已同步 · 版本 12</span>
+                  </span>
+                  <span class="row-end">
+                    <span class="check-bubble" data-i="check" data-s="13"></span>
+                    <span class="more-btn hot" data-i="ellipsis" data-s="17"></span>
+                  </span>
+                </div>
+                <div class="row">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">读书笔记</span></b>
+                    <span class="sub">已同步 · 版本 5</span>
+                  </span>
+                  <span class="more-btn" data-i="ellipsis" data-s="17"></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="sheet-scrim"></div>
+            <div class="sheet">
+              <div class="grab"></div>
+              <div class="sheet-head">
+                <h3>删除当前数据库「工作资料」</h3>
+                <span class="more-btn" data-i="x" data-s="18"></span>
+              </div>
+              <div class="sheet-sub">正在使用 · 已同步 · 约 42.6 MB</div>
+
+              <div class="switch-preview">
+                <span>删除后自动切换到 <b>读书笔记</b></span>
+                <button class="switch-link" type="button">更改</button>
+              </div>
+
+              <div class="banner info" style="margin-bottom:10px">
+                <span data-i="cloud" data-s="16"></span>
+                <span><b>先切库再清理</b>应用会先卸载当前库会话并切换到「读书笔记」，成功后再删除「工作资料」的本机文件。</span>
+              </div>
+
+              <div class="impact-card">
+                <div class="impact-row">
+                  <span class="dot-ic danger" data-i="trash" data-s="14"></span>
+                  <span><b>将永久删除：</b>本机主库、搜索索引、AI 对话与独享附件（释放 <b>42.6 MB</b>）</span>
+                </div>
+                <div class="impact-row">
+                  <span class="dot-ic ok" data-i="circle-check" data-s="14"></span>
+                  <span><b>不受影响：</b>云端版本与其他设备</span>
+                </div>
+              </div>
+
+              <div class="btn-stack">
+                <button class="btn danger" type="button">切换并删除本机副本</button>
+                <button class="btn ghost" type="button">取消</button>
+              </div>
+            </div>
+            <div class="home-ind"></div>
+          </div>
+        </div>
+        <div class="frame-cap"><span class="no">2B</span>方案 B：直接删当前库<span class="tag-alt">备选</span></div>
+        <div class="frame-note">当前库行尾也显示 <code>⋯</code>；确认面板多出「自动切换目标」预告条。若切换失败则中止删除、原库不受影响。</div>
+      </div>
+
+      <!-- 2C -->
+      <div class="frame">
+        <div class="phone-box">
+          <div class="phone">
+            <div class="status" data-status></div>
+            <div class="nav">
+              <span class="ib" data-i="chevron-left" data-s="22"></span>
+              <span class="t">数据库</span>
+              <button class="nav-action" type="button"><span data-i="plus" data-s="14"></span>新建</button>
+            </div>
+            <div class="scr no-scroll">
+              <div class="gl">这台手机上的数据库</div>
+              <div class="grp">
+                <div class="row">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">工作资料</span><span class="pill acc">正在使用</span></b>
+                    <span class="sub">已同步 · 版本 12</span>
+                  </span>
+                  <span class="check-bubble" data-i="check" data-s="13"></span>
+                </div>
+              </div>
+              <div class="gn">
+                至少保留一个数据库；如需清理此数据库，请先点击右上角「新建」创建其他数据库。
+              </div>
+
+              <div class="maint-gap">
+                <div class="gl">备选方案：允许删最后一库</div>
+                <div class="card" style="padding:12px 14px;font-size:12px;line-height:1.6">
+                  <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+                    <span class="tile t-warn" style="width:26px;height:26px;border-radius:8px" data-i="rotate-ccw" data-s="14"></span>
+                    <b style="color:var(--tau-ink-1);font-size:12.5px">删除后回到首次建库页</b>
+                  </div>
+                  <p style="color:var(--tau-ink-2)">
+                    若开放删除最后一库，确认后清空 <code>setting.database.active</code>，应用退回 <code>FirstDatabaseGate</code>（「创建你的数据库」）。
+                    你可以在「<b>4 交互试玩</b>」切换到该策略实际体验。
+                  </p>
+                </div>
+              </div>
+            </div>
+            <div class="home-ind"></div>
+          </div>
+        </div>
+        <div class="frame-cap"><span class="no">2C</span>仅剩最后一个数据库<span class="tag-rec">推荐保留 1 个</span></div>
+        <div class="frame-note">只有一个库时隐藏删除入口并在底部说明原因，防止用户误删后被迫重走冷启动流程。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ 3 异常与忙态保护 ═══════════ -->
+  <section class="scene" data-scene="guards">
+    <p class="intro">
+      删除数据库必须保证<b>不会在同步、空间优化或 AI 对话写入期间撕裂数据</b>，且删除失败时能清晰告诉用户原数据完好并安全重试。
+    </p>
+    <div class="frames">
+      <!-- 3A -->
+      <div class="frame">
+        <div class="phone-box">
+          <div class="phone">
+            <div class="status" data-status></div>
+            <div class="nav">
+              <span class="ib" data-i="chevron-left" data-s="22"></span>
+              <span class="t">数据库</span>
+              <button class="nav-action" type="button" disabled><span data-i="plus" data-s="14"></span>新建</button>
+            </div>
+            <div class="scr no-scroll">
+              <div class="banner warn" style="margin:6px 0 2px">
+                <span data-i="triangle-alert" data-s="16"></span>
+                <span><b>空间优化进行中</b>请等待当前任务结束后再切换、新建或删除数据库。</span>
+              </div>
+
+              <div class="gl">这台手机上的数据库</div>
+              <div class="grp dim">
+                <div class="row disabled">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">工作资料</span><span class="pill acc">正在使用</span></b>
+                    <span class="sub">已同步 · 版本 12</span>
+                  </span>
+                  <span class="check-bubble" data-i="check" data-s="13"></span>
+                </div>
+                <div class="row disabled">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">data</span></b>
+                    <span class="sub">仅本机 · 尚未同步</span>
+                  </span>
+                  <span class="more-btn" data-i="ellipsis" data-s="17"></span>
+                </div>
+              </div>
+
+              <div class="maint-gap">
+                <div class="gl">当前数据库维护</div>
+                <div class="grp">
+                  <div class="row">
+                    <span class="tile t-acc" data-i="loader" data-s="17"></span>
+                    <span class="mid">
+                      <b><span class="name-txt">步骤 2/4 · 重建索引</span></b>
+                      <div class="progress-track">
+                        <div class="progress-fill" style="width:58%"></div>
+                      </div>
+                    </span>
+                    <span class="val" style="color:var(--tau-accent-text);font-weight:650;font-variant-numeric:tabular-nums">00:18</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="home-ind"></div>
+          </div>
+        </div>
+        <div class="frame-cap"><span class="no">3A</span>同步 / 空间优化忙态</div>
+        <div class="frame-note">复刻真实 <code>rowDisabled</code> 门禁：同步中、资源同步中或空间优化中，「新建」与列表行 <code>⋯</code> 一并置灰禁用。</div>
+      </div>
+
+      <!-- 3B -->
+      <div class="frame">
+        <div class="phone-box">
+          <div class="phone">
+            <div class="status" data-status></div>
+            <div class="nav">
+              <span class="ib" data-i="chevron-left" data-s="22"></span>
+              <span class="t">数据库</span>
+              <button class="nav-action" type="button"><span data-i="plus" data-s="14"></span>新建</button>
+            </div>
+            <div class="scr no-scroll">
+              <div class="gl">这台手机上的数据库</div>
+              <div class="grp">
+                <div class="row">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">工作资料</span><span class="pill acc">正在使用</span></b>
+                    <span class="sub">已同步 · 版本 12</span>
+                  </span>
+                  <span class="check-bubble" data-i="check" data-s="13"></span>
+                </div>
+                <div class="row selected">
+                  <span class="tile t-tag3" data-i="database" data-s="17"></span>
+                  <span class="mid">
+                    <b><span class="name-txt">data</span></b>
+                    <span class="sub">仅本机 · 尚未同步</span>
+                  </span>
+                  <span class="more-btn hot" data-i="ellipsis" data-s="17"></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="sheet-scrim"></div>
+            <div class="sheet">
+              <div class="grab"></div>
+              <div class="sheet-head">
+                <h3>永久删除「data」</h3>
+                <span class="more-btn" data-i="x" data-s="18"></span>
+              </div>
+              <div class="sheet-sub">删除操作不可撤销，不会进入「最近删除」。</div>
+
+              <div class="banner danger" style="margin-bottom:10px">
+                <span data-i="triangle-alert" data-s="16"></span>
+                <span><b>删除未完成</b>数据库文件正被其他任务占用，原数据未受影响，请稍后重试。</span>
+              </div>
+
+              <div class="impact-card">
+                <div class="impact-row">
+                  <span class="dot-ic ok" data-i="circle-check" data-s="14"></span>
+                  <span><b>状态说明：</b><code>setting.json</code> 与数据库文件均保持原样，未产生残留记录。</span>
+                </div>
+              </div>
+
+              <div class="btn-row">
+                <button class="btn sec" type="button">取消</button>
+                <button class="btn danger" type="button">重试删除</button>
+              </div>
+            </div>
+            <div class="home-ind"></div>
+          </div>
+        </div>
+        <div class="frame-cap"><span class="no">3B</span>删除失败与安全重试</div>
+        <div class="frame-note">面板保持打开并显示行内错误原因；因为采用原子 <code>rename</code>，失败不会留下损坏或半删的库。</div>
+      </div>
+    </div>
+
+    <div class="state-grid">
+      <div class="state">
+        <div class="cap"><span class="tile t-danger" style="width:26px;height:26px;border-radius:8px" data-i="lock" data-s="14"></span>删除中锁定态</div>
+        <div class="when">提交删除后 <code>BottomSheet</code> 的 <code>dismissible</code> 置为 <code>false</code>：拦截遮罩点击、下滑和系统返回手势，按钮显示加载态「正在删除…」，防止重复提交。</div>
+        <button class="btn danger" type="button" disabled style="height:40px;font-size:13px">
+          <span class="spin" data-i="loader" data-s="15"></span>正在删除…
+        </button>
+      </div>
+
+      <div class="state">
+        <div class="cap"><span class="tile t-warn" style="width:26px;height:26px;border-radius:8px" data-i="triangle-alert" data-s="14"></span>AI 对话 / 后台任务拦截</div>
+        <div class="when">后端在 <code>delete_database</code> 入口复核 <code>ai::lifecycle::begin_switch()</code>。若后台仍有 AI 流式任务或同步锁，返回 <code>SYNC_BUSY</code>，前端以行内错误提示用户稍后重试。</div>
+        <div class="banner warn">
+          <span data-i="info" data-s="15"></span>
+          <span>当前有 AI 对话或同步任务正在运行，请结束后再删除。</span>
+        </div>
+      </div>
+
+      <div class="state">
+        <div class="cap"><span class="tile t-info" style="width:26px;height:26px;border-radius:8px" data-i="cloud" data-s="14"></span>增量同步（配对库）</div>
+        <div class="when">若目标库曾开启增量同步，删除只清理本机副本、捕获日志与未上传队列，不向云端发送删除指令；日后在「我的 › 同步」重新配对即可拉回云端版本。</div>
+      </div>
+
+      <div class="state">
+        <div class="cap"><span class="tile t-ok" style="width:26px;height:26px;border-radius:8px" data-i="folder" data-s="14"></span>共享资源保护</div>
+        <div class="when">本机副本可能与原库共用同一个 <code>replica-resources/&lt;source_id&gt;/</code>。删除前遍历剩余本机库检查引用，仅在零引用时回收；旧版全局 <code>resources/</code> 一律保留不删。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ 4 交互试玩 ═══════════ -->
+  <section class="scene" data-scene="play">
+    <p class="intro">
+      左侧手机帧可<b>直接点击试玩</b>：切库、新建、点 <code>⋯</code> 唤起 <code>ActionSheet</code>、触发分级确认、模拟删除中锁定态与 I/O 失败重试。右侧可切换不同产品策略，观察界面变化与模拟后端执行日志。
+    </p>
+    <div class="play-layout">
+      <div class="frame">
+        <div class="phone-box">
+          <div class="phone" id="play-phone">
+            <div class="status" data-status></div>
+            <div class="nav" id="play-nav">
+              <span class="ib" data-i="chevron-left" data-s="22"></span>
+              <span class="t">数据库</span>
+              <button class="nav-action" id="play-new-btn" type="button">
+                <span data-i="plus" data-s="14"></span>新建
+              </button>
+            </div>
+            <div class="scr" id="play-screen"></div>
+            <div id="play-overlay"></div>
+            <div id="play-toast" class="m-toast hidden"></div>
+            <div class="home-ind"></div>
+          </div>
+        </div>
+        <div class="frame-cap"><span class="no">试玩</span>可交互完整状态机</div>
+      </div>
+
+      <div class="play-panel">
+        <h3>策略切换（实时联动左侧手机）</h3>
+
+        <div class="ctrl-group">
+          <span class="ctrl-label">1. 当前正在使用的数据库</span>
+          <div class="seg" data-policy="allowCurrent">
+            <button type="button" data-val="false">仅删非当前库（推荐）</button>
+            <button type="button" data-val="true">允许删当前库并自动切换</button>
+          </div>
+        </div>
+
+        <div class="ctrl-group">
+          <span class="ctrl-label">2. 仅剩最后一个数据库</span>
+          <div class="seg" data-policy="allowLast">
+            <button type="button" data-val="false">禁止删最后一库（推荐）</button>
+            <button type="button" data-val="true">允许删最后一库回引导页</button>
+          </div>
+        </div>
+
+        <div class="ctrl-group">
+          <span class="ctrl-label">3. 删除确认强度</span>
+          <div class="seg" data-policy="confirmMode">
+            <button type="button" data-val="tiered">按同步状态分级（推荐）</button>
+            <button type="button" data-val="alwaysName">全部输入库名</button>
+            <button type="button" data-val="neverName">全部直接确认</button>
+          </div>
+        </div>
+
+        <div>
+          <label class="toggle-row">
+            <span>模拟同步 / 空间优化忙态</span>
+            <input type="checkbox" id="play-busy" />
+          </label>
+          <label class="toggle-row">
+            <span>模拟删除失败（测试原子回滚与重试）</span>
+            <input type="checkbox" id="play-fail" />
+          </label>
+        </div>
+
+        <div style="display:flex;gap:8px">
+          <button class="btn sec" id="play-reset" type="button" style="height:38px;font-size:13px">重置演示数据</button>
+        </div>
+
+        <div class="ctrl-group">
+          <span class="ctrl-label">模拟后端执行轨迹</span>
+          <div class="log-box" id="play-log"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ 5 待你确认 ═══════════ -->
+  <section class="scene" data-scene="decide">
+    <p class="intro">
+      下面 4 个问题会直接影响交互流程与后端删除命令边界。请确认你的选择，确认后我就按选定方案开始实现前后端代码。
+    </p>
+    <div class="dec">
+      <div class="q">
+        <div class="q-head"><span class="no">1</span>是否允许直接删除「正在使用」的数据库？</div>
+        <div class="opt">
+          <div class="o r">
+            <b>A. 仅允许删非当前库（推荐）</b>
+            <span>当前库行尾只保留选中对勾，想删它须先切到其他库。规避插件宿主重载与切库失败回滚竞态，误删概率最低。</span>
+          </div>
+          <div class="o">
+            <b>B. 支持直接删当前库并自动切换</b>
+            <span>当前库也提供 <code>⋯</code>，确认面板显示「删除后自动切换到 X」。后端先切库卸载旧会话，再清理旧库目录，步骤稍多但少点一次。</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="q">
+        <div class="q-head"><span class="no">2</span>仅剩最后一个数据库时是否允许删除？</div>
+        <div class="opt">
+          <div class="o r">
+            <b>A. 禁止删最后一个库（推荐）</b>
+            <span>只有一个库时隐藏删除入口并提示「至少保留一个数据库；如需清理请先新建」。用户不会意外回到空白冷启动状态。</span>
+          </div>
+          <div class="o">
+            <b>B. 允许删最后一库并回到首次建库页</b>
+            <span>删除后清空 <code>activeDatabase</code> 并退回 <code>FirstDatabaseGate</code>，适合想彻底重置本机库的用户。</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="q">
+        <div class="q-head"><span class="no">3</span>删除确认强度如何设计？</div>
+        <div class="opt">
+          <div class="o r">
+            <b>A. 按同步状态分级（推荐）</b>
+            <span><b>仅本机（从未同步）</b>库需输入显示名防永久丢失；<b>已同步</b>库展示「云端不受影响、未上传修改会丢失」后直接点击确认。</span>
+          </div>
+          <div class="o">
+            <b>B. 全部库都必须输入名称确认</b>
+            <span>防护最严，但清理多个旧云端同步测试库时手机端打字成本偏高。</span>
+          </div>
+          <div class="o">
+            <b>C. 全部直接点击确认（不输名称）</b>
+            <span>操作最快，但手滑删除未同步本地库无法挽回。</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="q">
+        <div class="q-head"><span class="no">4</span>列表入口采用行尾「⋯」还是左滑删除？</div>
+        <div class="opt">
+          <div class="o r">
+            <b>A. 行尾「⋯」打开 ActionSheet（推荐）</b>
+            <span>发现性清晰，与平板居中面板、无障碍及系统边缘返回手势完全不冲突，还能同时容纳「切换到此数据库」等后续操作。</span>
+          </div>
+          <div class="o">
+            <b>B. 左滑露出红色「删除」按钮</b>
+            <span>视觉更贴近 iOS 通讯录/邮件习惯，但在 Android 边缘返回和列表内横向滚动场景下容易误触且不直观。</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper" data-mode="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>移动端白板工具栏与选区交互 · 设计稿</title>
+  <link rel="stylesheet" href="../../../../packages/themes/src/tokens.css" />
+  <link rel="stylesheet" href="./shell.css" />
+  <link rel="stylesheet" href="./toolbar.css" />
+</head>
+<body>
+  <header class="doc-head">
+    <div class="doc-head-row">
+      <div class="doc-title-wrap">
+        <h1 class="doc-title">移动端白板工具栏与选区交互 · 重设计</h1>
+        <p class="doc-sub">
+          每个按钮必带中文名 · 手机底岛原位变身「拇指选区坞」（零遮挡画布）· iPad 对象上方带字浮条 + 顶栏常驻不消失 · 白话「+ 加选」圆环勾选
+        </p>
+      </div>
+      <div class="doc-controls">
+        <div class="seg-switch" role="group" aria-label="方案对比">
+          <button class="seg-btn on" data-mode-ui="dock" type="button">方案 A · 手机底坞 + iPad 浮条（推荐）</button>
+          <button class="seg-btn" data-mode-ui="float" type="button">方案 B · 双端上方带字浮条</button>
+          <button class="seg-btn warn" data-mode-ui="legacy" type="button">现状痛点（无字盲盒排）</button>
+        </div>
+        <div class="seg-switch" role="group" aria-label="设备视口">
+          <button class="vp-btn on" data-vp="compare" type="button">手机 + iPad</button>
+          <button class="vp-btn" data-vp="phone" type="button">手机 375</button>
+          <button class="vp-btn" data-vp="tablet-port" type="button">iPad 竖屏</button>
+          <button class="vp-btn" data-vp="tablet-land" type="button">iPad 横屏</button>
+        </div>
+        <select id="theme-family" class="ctrl-select" aria-label="主题族">
+          <option value="paper">暖纸</option>
+          <option value="ocean">海盐</option>
+          <option value="mint">薄荷</option>
+          <option value="wisteria">紫藤</option>
+          <option value="sakura">樱花</option>
+          <option value="ink">水墨</option>
+        </select>
+        <button id="theme-mode" class="ctrl-btn" type="button">浅色</button>
+        <button id="btn-reset" class="ctrl-btn" type="button">重置</button>
+      </div>
+    </div>
+
+    <nav class="scene-bar" aria-label="场景切换">
+      <button class="scene-pill on" data-scene="shape" type="button">1. 选中形状（对比现状）</button>
+      <button class="scene-pill" data-scene="mind" type="button">2. 思维导图专属条</button>
+      <button class="scene-pill" data-scene="style" type="button">3. 样式半屏卡 / iPad 停靠</button>
+      <button class="scene-pill" data-scene="doc-arrow" type="button">4. 文档卡与连线</button>
+      <button class="scene-pill" data-scene="multi" type="button">5. 「+ 加选」多选与对齐</button>
+      <button class="scene-pill" data-scene="more-lock" type="button">6. 更多面板与锁定态</button>
+      <button class="scene-pill" data-scene="ink" type="button">7. 带字手写笔盒与笔迹选区</button>
+      <button class="scene-pill" data-scene="typing" type="button">8. 文字编辑键盘浮岛</button>
+    </nav>
+  </header>
+
+  <main class="stage-wrap">
+    <div class="stage-banner">
+      <div id="stage-banner-text"></div>
+      <div id="stage-banner-pills" class="stage-banner-pills"></div>
+    </div>
+    <div id="frames-row" class="frames-row"></div>
+  </main>
+
+  <section class="spec-section" aria-label="核心交互改进说明">
+    <div class="spec-grid">
+      <article class="spec-card">
+        <h3>1. 告别无字盲盒：每个按钮都有名字，单条 ≤ 5 项</h3>
+        <ul>
+          <li><b>现状根因：</b>触屏没有悬停 Tooltip，旧版 <code>TouchSelection</code> 把 8~12 个裸图标（其中多选/组合/置顶/置底全是叠方框）塞进一条隐藏横滑栏，删除甚至没标红。</li>
+          <li><b>三级渐进披露：</b>一级直达条只放 <b>4~5 个带中文名的高频动作</b>（样式 + 类型专属主动作 + 复制/删除 + 更多）；二级开「样式」面板；三级开「更多」分组面板。</li>
+        </ul>
+      </article>
+      <article class="spec-card">
+        <h3>2. 手机底岛原位变身 vs iPad 近场带字浮条</h3>
+        <ul>
+          <li><b>手机（单手拇指热区）：</b>选中元素时不在窄画布中间再叠一条横栏挡连线，而是让底部 5 槽主工具岛<b>原位切换为「选区操作坞」</b>（眉栏显示类型 + <code>+ 加选</code> + <code>完成</code>，下排 5 个 48px 带字大按钮）。</li>
+          <li><b>iPad（Apple Pencil 近场）：</b>顶栏主工具岛常驻<b>绝不因开属性而消失</b>；选中对象正上方浮出带中文短名的胶囊条，自动避让旋转手柄。</li>
+        </ul>
+      </article>
+      <article class="spec-card">
+        <h3>3. 白话「+ 加选」与可视化排列面板</h3>
+        <ul>
+          <li><b>加选看得见：</b>去掉令人费解的首位 <code>SquareMousePointer</code> 图标，改为明确的 <code>+ 加选</code> 胶囊；开启后画布元素浮现 <code>○ / ●</code> 勾选圆环，点谁加谁，满 2 项自动切出「对齐 / 组合」。</li>
+          <li><b>属性与更多不迷路：</b>废除点「属性」切去桌面幽灵浮条的逻辑；手机弹紧凑无遮罩半屏卡（画布实时预览），iPad 可就近展开或一键停靠右侧栏。</li>
+        </ul>
+      </article>
+      <article class="spec-card">
+        <h3>4. 按元素语义定制直达动作 & 手写笔盒带字</h3>
+        <ul>
+          <li><b>所选即所需：</b>导图节点直出 <code>子节点 / 同级 / 改字 / 主题</code>；文档卡直出陶土橙 <code>打开原文</code>（PDF 带页码翻页）；手写无论点选或套索统一出 <code>墨色 / 粗细 / 复制 / 删除</code>；锁定时只留 <code>已锁定 · 解锁</code>。</li>
+          <li><b>手写笔盒明辨两个橡皮：</b>笔盒槽位带 <code>压感笔 / 等宽笔 / 荧光笔 / 局部擦 / 整笔擦 / 套索</code> 短名，一眼分清局部擦与整笔擦。</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <script src="./icons.js"></script>
+  <script src="./mind-render.js"></script>
+  <script src="./data.js"></script>
+  <script src="./render-canvas.js"></script>
+  <script src="./render-bars.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

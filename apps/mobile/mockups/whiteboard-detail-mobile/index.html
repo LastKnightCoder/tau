@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper" data-mode="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>移动端白板详情页 · 交互设计稿（手机 + iPad）</title>
+  <link rel="stylesheet" href="../../../../packages/themes/src/tokens.css" />
+  <link rel="stylesheet" href="./tokens.css" />
+  <link rel="stylesheet" href="./frames.css" />
+  <link rel="stylesheet" href="./detail.css" />
+</head>
+<body>
+  <header class="doc-head">
+    <div class="doc-head-row">
+      <div class="doc-title-wrap">
+        <h1 class="doc-title">移动端白板详情页 · 交互设计稿（手机 + iPad）</h1>
+        <p class="doc-sub">
+          全画布暖纸沉浸 · 手机 5 槽底岛 + 统一插入面板 · iPad 单层悬浮顶栏 + 纸内停靠大纲/属性 + 底部浮条页签 · 彻底消除双 <code>⋯</code> 与多层堆叠
+        </p>
+      </div>
+      <div class="doc-controls">
+        <div class="vp-switch" role="group" aria-label="设备视口切换">
+          <button class="vp-btn on" data-vp="compare" type="button">手机 + iPad 对比</button>
+          <button class="vp-btn" data-vp="phone" type="button">手机 375</button>
+          <button class="vp-btn" data-vp="tablet-port" type="button">iPad 竖屏 820</button>
+          <button class="vp-btn" data-vp="tablet-land" type="button">iPad 横屏 1180</button>
+        </div>
+        <select id="theme-family" class="ctrl-select" aria-label="主题族">
+          <option value="paper">暖纸</option>
+          <option value="ocean">海盐</option>
+          <option value="mint">薄荷</option>
+          <option value="wisteria">紫藤</option>
+          <option value="sakura">樱花</option>
+          <option value="ink">水墨</option>
+        </select>
+        <button id="theme-mode" class="ctrl-btn" type="button">浅色</button>
+        <button id="btn-reset" class="ctrl-btn" type="button">重置演示</button>
+      </div>
+    </div>
+
+    <nav class="scene-bar" aria-label="交互场景切换">
+      <button class="scene-pill on" data-scene="default" type="button">1. 默认全画布<span class="badge-dot"></span></button>
+      <button class="scene-pill" data-scene="ink" type="button">2. 手写模式<span class="badge-dot"></span></button>
+      <button class="scene-pill" data-scene="insert" type="button">3. 统一插入 (+)</button>
+      <button class="scene-pill" data-scene="selection" type="button">4. 选中与停靠属性</button>
+      <button class="scene-pill" data-scene="outline" type="button">5. 大纲与查找</button>
+      <button class="scene-pill" data-scene="pages" type="button">6. 多页管理</button>
+      <button class="scene-pill" data-scene="collab" type="button">7. 协作与演示</button>
+      <button class="scene-pill" data-scene="focus" type="button">8. 专注与文字编辑</button>
+    </nav>
+  </header>
+
+  <main class="stage-wrap">
+    <div class="stage-banner">
+      <div id="stage-banner-text"></div>
+      <div id="stage-banner-pills" class="stage-banner-pills"></div>
+    </div>
+    <div id="frames-row" class="frames-row"></div>
+  </main>
+
+  <section class="spec-section" aria-label="白板详情交互重构设计说明">
+    <div class="spec-grid">
+      <article class="spec-card">
+        <h3>消除双 ⋯ 杂物箱：动作清晰三分</h3>
+        <ul>
+          <li><b>「+」统一插入面板：</b>所有创建与引用（文字、导图、文档卡、白板引用、分栏、画框、图形、连线、图片、音视频、网页）统一收进 2 组清晰网格，不再在顶栏与画布工具条各放一个 <code>⋯</code>。</li>
+          <li><b>顶栏「⋯」瘦身为白板菜单：</b>只保留画布级控制（查找、适配全貌、手绘风格、画框演示、共享与导出/导入），且全部卡片去 <code>--tau-bg-page</code> 凹槽底。</li>
+          <li><b>双指手势取代抓手工具：</b>触控屏随时双指平移缩放，不再让「抓手」白白占一个高频按钮位。</li>
+        </ul>
+      </article>
+      <article class="spec-card">
+        <h3>iPad 顶部零堆叠 & 停靠优先于遮挡</h3>
+        <ul>
+          <li><b>全画布沉浸：</b>进入白板详情自动收起左 80px <code>AppRail</code>，防止 Apple Pencil 手掌误触导航，返回键直回白板列表。</li>
+          <li><b>单层三段式悬浮顶栏：</b>左「返回 + 大纲开关 + 面包屑」· 中「撤销/重做 + 核心工具 + 插入」（支持左手模式自动换侧）· 右「协作状态 + 演示 + 专注 + 更多」，彻底消除旧版 4 层顶部条堆叠。</li>
+          <li><b>纸内停靠侧栏：</b>iPad 横屏下大纲（左 276px）与选区属性（右 292px）直接停靠进暖纸边缘，不加暗遮罩，画布仍可实时操作。</li>
+        </ul>
+      </article>
+      <article class="spec-card">
+        <h3>手机 5 槽底岛 & 一体手写托盘</h3>
+        <ul>
+          <li><b>手机底部悬浮工具岛：</b>固定 5 个拇指友好槽位（选择 / 手写 / 陶土橙 <code>+</code> / 大纲 / 适配缩放），彻底告别横向隐藏滚动条。</li>
+          <li><b>一体手写托盘：</b>点击「手写」在底岛上方（iPad 在顶栏下方）展开单块不透明暖纸托盘，集成钢笔/铅笔/荧光笔/局部擦/整笔擦/套索 + 快捷色板与线宽，点调参图标开「仅用笔」与「左手模式」。</li>
+          <li><b>编辑文字平滑让位：</b>进入便签文字编辑时底岛让位给富文本键盘条，顶栏切为「编辑文字 · 完成」。</li>
+        </ul>
+      </article>
+      <article class="spec-card">
+        <h3>多页管理、协作状态与专注模式</h3>
+        <ul>
+          <li><b>多页签不占位：</b>iPad 仅在多页时于左下浮现暖纸 <code>SheetBar</code>，单页完全隐去；页面管理改 2 列画布缩略图网格，替代旧版每行 4 个按钮 + 展开凹槽条。</li>
+          <li><b>协作状态不切屏：</b>去掉横跨整屏的 28px 协作状态条，收进顶栏绿色「3人」状态胶囊，配画布实时远程光标。</li>
+          <li><b>专注与演示：</b>iPad 支持一键「专注」隐藏全部四周 Chrome；演示模式仅保留底部极简翻页控制胶囊。</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <script src="./icons.js"></script>
+  <script src="./data.js"></script>
+  <script src="./render-canvas.js"></script>
+  <script src="./render-chrome.js"></script>
+  <script src="./render-overlays.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
