@@ -24,5 +24,10 @@
   "tagPlaceholderMore": "Add another…",
   "recentTags": "Recent:",
   "removeTag": "Remove tag {{tag}}",
-  "insertTimestampHint": "Insert current video timestamp (Alt+T)"
+  "insertTimestampHint": "Insert current video timestamp (Alt+T)",
+  "insertFrame": "Frame",
+  "insertFrameHint": "Capture current video frame into note (Alt+S)",
+  "frameAlt": "Video frame · {{time}}",
+  "frameTimeout": "Frame capture timed out. Please try again.",
+  "frameInserted": "Inserted frame at {{time}}"
 }

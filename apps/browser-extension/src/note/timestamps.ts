@@ -45,3 +45,38 @@ export function insertVideoTimestamp(editor: Editor, pageUrl: string, seconds: n
     }
   });
 }
+
+/** 插入带时间戳链接的视频截帧图片块 */
+export function insertVideoFrame(
+  editor: Editor,
+  pageUrl: string,
+  seconds: number,
+  dataUrl: string,
+  alt: string
+): void {
+  if (!dataUrl) return;
+  const url = buildTimestampUrl(pageUrl, seconds);
+  Editor.withoutNormalizing(editor, () => {
+    insertVideoTimestamp(editor, pageUrl, seconds);
+    const insertAt = editor.selection
+      ? [editor.selection.focus.path[0] + 1]
+      : [editor.children.length];
+    Transforms.insertNodes(
+      editor,
+      [
+        {
+          type: "image",
+          url: dataUrl,
+          alt: alt || (url ? `Frame ${formatTimestamp(seconds)}` : "Frame"),
+          children: [{ type: "formatted", text: "" }],
+        } as never,
+        {
+          type: "paragraph",
+          children: [{ type: "formatted", text: "" }],
+        } as never,
+      ],
+      { at: insertAt }
+    );
+    Transforms.select(editor, Editor.start(editor, [insertAt[0] + 1]));
+  });
+}

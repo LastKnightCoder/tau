@@ -51,9 +51,20 @@ const int = (value: unknown, field: string): number => {
 
 const CONTEXT_CHARS = 200;
 
-/** 锚点：TextQuote（原文 + 前后文）+ TextPosition（正文字符偏移） */
+/** 锚点：TextQuote（原文 + 前后文）+ TextPosition（正文字符偏移）+ 可选视频时间区间 */
 function parseAnchor(raw: unknown): ExcerptAnchor | null {
   if (!isRecord(raw) || !isRecord(raw.quote) || !isRecord(raw.position)) return null;
+  let videoTime: { start: number; end?: number } | undefined;
+  if (isRecord(raw.videoTime)) {
+    const start = raw.videoTime.start;
+    if (typeof start === "number" && Number.isFinite(start) && start >= 0) {
+      const end = raw.videoTime.end;
+      videoTime =
+        typeof end === "number" && Number.isFinite(end) && end >= start
+          ? { start, end }
+          : { start };
+    }
+  }
   return {
     quote: {
       exact: str(raw.quote.exact, "quote.exact", WEB_PAGE_LIMITS.quoteChars),
@@ -64,6 +75,7 @@ function parseAnchor(raw: unknown): ExcerptAnchor | null {
       start: int(raw.position.start, "position.start"),
       end: int(raw.position.end, "position.end"),
     },
+    ...(videoTime ? { videoTime } : {}),
   };
 }
 

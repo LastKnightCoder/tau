@@ -5,6 +5,7 @@
 import {
   HIGHLIGHT_COLORS,
   type HighlightColor,
+  type VideoCaptionCue,
   type WebAnnotation,
 } from "@tau/shared/browser-companion";
 import { anchorToRange, createAnchor } from "../page/anchor";
@@ -40,6 +41,8 @@ export class PageAnnotations {
     this.ranges.clear();
     const unlocated: string[] = [];
     for (const item of getState().annotations) {
+      // 视频字幕标注以时间区间定位，不在 DOM 中查找，也不记为「找不到原文」
+      if (item.anchor?.videoTime) continue;
       // 没有锚点（早期划线）时按原文在页面里找
       const anchor = item.anchor ?? {
         quote: { exact: item.text, prefix: "", suffix: "" },
@@ -72,10 +75,49 @@ export class PageAnnotations {
 
   private sortByPosition(items: WebAnnotation[]): WebAnnotation[] {
     const position = (item: WebAnnotation) => {
+      if (item.anchor?.videoTime) return item.anchor.videoTime.start;
       const range = this.ranges.get(item.id);
       return range ? (item.anchor?.position.start ?? 0) : Number.MAX_SAFE_INTEGER;
     };
     return [...items].sort((a, b) => position(a) - position(b));
+  }
+
+  /** 为视频字幕单句创建带时间锚点的标注（同句已存在时更新颜色） */
+  createFromTranscript(
+    cue: VideoCaptionCue,
+    color: HighlightColor = "yellow",
+    note = ""
+  ): WebAnnotation | null {
+    const text = cue.text.replace(/\s+/g, " ").trim();
+    if (!text) return null;
+    const existing = getState().annotations.find(
+      item =>
+        item.anchor?.videoTime &&
+        Math.abs(item.anchor.videoTime.start - cue.start) < 0.5 &&
+        item.text === text
+    );
+    if (existing) {
+      this.update(existing.id, { color, ...(note ? { note } : {}) });
+      return existing;
+    }
+    const item: WebAnnotation = {
+      id: randomId(),
+      color,
+      text,
+      note,
+      anchor: {
+        quote: { exact: text, prefix: "", suffix: "" },
+        position: { start: -1, end: -1 },
+        videoTime: { start: Math.max(0, cue.start), end: Math.max(cue.start, cue.end) },
+      },
+      createdAt: Date.now(),
+    };
+    setState(state => ({
+      annotations: this.sortByPosition([...state.annotations, item]),
+      layoutVersion: state.layoutVersion + 1,
+    }));
+    void this.save();
+    return item;
   }
 
   create(range: Range, color: HighlightColor, note = ""): WebAnnotation | null {

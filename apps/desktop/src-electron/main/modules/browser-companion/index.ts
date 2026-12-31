@@ -75,6 +75,7 @@ import {
   syncAnnotations,
 } from "./library";
 import {
+  getVideoCaptions,
   importPdf,
   importVideo,
   inspectPdf,
@@ -573,6 +574,8 @@ class BrowserCompanionModule {
         return importVideo(params);
       case COMPANION_METHODS.videoOpen:
         return openVideoNote(params);
+      case COMPANION_METHODS.videoCaptions:
+        return getVideoCaptions(params);
       case COMPANION_METHODS.pluginsOpen:
         return openPlugins(params);
       case COMPANION_METHODS.notebookList:

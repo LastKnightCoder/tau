@@ -1,3 +1,5 @@
+import { detectVideoPlatform } from "../../shared/media";
+
 /**
  * 网页内 PDF 元信息与主视频播放器检测（内容脚本使用，纯 DOM 操作，零网络请求）。
  */
@@ -34,16 +36,39 @@ export function findAcademicPdfMeta(doc: Document = document): AcademicPdfMeta |
   }
 }
 
+export function isCaptionTrack(track: TextTrack): boolean {
+  return track.kind === "subtitles" || track.kind === "captions";
+}
+
 /** 查找当前网页中的主视频元素（优先正在播放或可见面积最大的 <video>） */
 export function findPrimaryVideo(doc: Document = document): HTMLVideoElement | null {
   const videos = [...doc.querySelectorAll("video")];
   if (videos.length === 0) return null;
+  const knownPlatform = detectVideoPlatform(doc.URL);
   let best: HTMLVideoElement | null = null;
   let bestScore = -1;
   for (const video of videos) {
     const rect = video.getBoundingClientRect();
-    const area = Math.max(0, rect.width) * Math.max(0, rect.height);
-    if (area < 1600 && video.readyState === 0) continue;
+    if (rect.width < 160 || rect.height < 90) continue;
+    if (
+      video.checkVisibility &&
+      !video.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+    )
+      continue;
+    const area = rect.width * rect.height;
+    if (!knownPlatform) {
+      const silent = video.muted || video.volume === 0;
+      if (silent && video.loop && !video.controls) continue;
+      if (
+        !video.controls &&
+        !Array.from(video.textTracks).some(isCaptionTrack) &&
+        !video.querySelector(
+          'track[kind="subtitles"], track[kind="captions"], track:not([kind])'
+        ) &&
+        (video.paused || video.ended || silent)
+      )
+        continue;
+    }
     const playingBonus = !video.paused && !video.ended ? 1_000_000_000 : 0;
     const readyBonus = video.readyState > 0 ? 10_000_000 : 0;
     const score = playingBonus + readyBonus + area;
@@ -52,7 +77,7 @@ export function findPrimaryVideo(doc: Document = document): HTMLVideoElement | n
       best = video;
     }
   }
-  return best ?? videos[0] ?? null;
+  return best;
 }
 
 export function getPrimaryVideoSnapshot(doc: Document = document): PrimaryVideoSnapshot {

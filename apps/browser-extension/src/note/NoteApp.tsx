@@ -5,7 +5,7 @@
  * 在线时自动回显 Tau 中该页所有存活的笔记卡片（跨浏览器同步），草稿随即清空。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, Clock, Pin, X } from "lucide-react";
+import { ArrowUpRight, Camera, Clock, Pin, X } from "lucide-react";
 import { Editor as SlateEditor, Transforms, type Descendant } from "slate";
 import { Editor } from "@tau/editor";
 import { Button, cn, ToastHost, toast } from "@tau/ui";
@@ -30,7 +30,7 @@ import { hostSupportsMethod } from "../shared/compat";
 import { EMPTY_NOTE, isEmptyNote, loadDraft, notePreview, appendPending } from "./draft";
 import { getNoteKit } from "./kit";
 import { markdownToNodes } from "./markdown";
-import { insertVideoTimestamp } from "./timestamps";
+import { insertVideoFrame, insertVideoTimestamp } from "./timestamps";
 import { useNoteI18n, noteTranslator, noteErrorText } from "./i18n";
 
 const SAVE_DEBOUNCE_MS = 400;
@@ -62,8 +62,10 @@ export function NoteApp() {
     duration: number;
   } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [capturingFrame, setCapturingFrame] = useState(false);
   const [editorKey, setEditorKey] = useState(0);
   const editorRef = useRef<SlateEditor | null>(null);
+  const frameRequestRef = useRef<string | null>(null);
   const valueRef = useRef<Descendant[]>(EMPTY_NOTE);
   const tagsRef = useRef<string[]>([]);
   const isTopRef = useRef(false);
@@ -394,7 +396,26 @@ export function NoteApp() {
         present?: unknown;
         currentTime?: unknown;
         duration?: unknown;
+        dataUrl?: unknown;
+        seconds?: unknown;
       } | null;
+      if (data?.type === "tau:video-frame-captured" && typeof data.id === "string") {
+        if (data.id !== frameRequestRef.current) return;
+        frameRequestRef.current = null;
+        setCapturingFrame(false);
+        const editor = editorRef.current;
+        if (editor && typeof data.dataUrl === "string" && typeof data.seconds === "number") {
+          insertVideoFrame(
+            editor,
+            pageUrl,
+            data.seconds,
+            data.dataUrl,
+            noteTranslator.t("frameAlt", { time: formatTimestamp(data.seconds) })
+          );
+          toast.success(noteTranslator.t("frameInserted", { time: formatTimestamp(data.seconds) }));
+        }
+        return;
+      }
       if (data?.type === "tau:note-flush" && typeof data.id === "string") {
         void (async () => {
           await flushDraft();
@@ -439,28 +460,83 @@ export function NoteApp() {
       insertVideoTimestamp(editor, pageUrl, videoState.currentTime);
   }, [videoState]);
 
-  // 快捷键 Alt+T 插入当前视频播放时间戳
+  useEffect(() => {
+    if (!capturingFrame) return;
+    const timeout = setTimeout(() => {
+      frameRequestRef.current = null;
+      setCapturingFrame(false);
+      toast.error(noteTranslator.t("frameTimeout"));
+    }, 7000);
+    return () => clearTimeout(timeout);
+  }, [capturingFrame]);
+
+  const requestVideoFrame = useCallback(() => {
+    if (
+      window.parent === window ||
+      !parentOrigin ||
+      parentOrigin === "null" ||
+      !videoState?.present ||
+      capturingFrame
+    ) {
+      return;
+    }
+    const id = crypto.randomUUID();
+    frameRequestRef.current = id;
+    setCapturingFrame(true);
+    window.parent.postMessage({ type: "tau:video-capture-frame", id }, parentOrigin);
+  }, [parentOrigin, videoState?.present, capturingFrame]);
+
+  // 快捷键 Alt+T 插入当前视频播放时间戳，Alt+S 截当前视频帧入笔记
   useEffect(() => {
     if (!videoState?.present) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (
-        !event.isComposing &&
-        event.altKey &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        event.code === "KeyT"
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        insertTimestamp();
+      if (!event.isComposing && event.altKey && !event.metaKey && !event.ctrlKey) {
+        if (event.code === "KeyT") {
+          event.preventDefault();
+          event.stopPropagation();
+          insertTimestamp();
+        } else if (event.code === "KeyS") {
+          event.preventDefault();
+          event.stopPropagation();
+          requestVideoFrame();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [videoState?.present, insertTimestamp]);
+  }, [videoState?.present, insertTimestamp, requestVideoFrame]);
 
   return (
     <div className="bg-surface text-ink-1 flex h-full flex-col">
+      {videoState?.present && (
+        <div className="border-line-2 bg-surface-hover/55 flex flex-none items-center gap-1.5 border-b px-3.5 py-1.5">
+          <button
+            type="button"
+            title={t("insertTimestampHint")}
+            onMouseDown={event => event.preventDefault()}
+            onClick={insertTimestamp}
+            className="border-line-1 bg-surface text-ink-1 hover:bg-hover rounded-tau-sm text-tau-sm inline-flex h-7 flex-none items-center gap-1.5 border px-2 font-medium whitespace-nowrap transition-colors"
+          >
+            <Clock size={12} strokeWidth={2} className="text-accent-text" />
+            <span className="font-tau-mono tabular-nums">
+              {formatTimestamp(videoState.currentTime)}
+            </span>
+            <span className="text-tau-tiny text-ink-3 font-tau-mono">⌥T</span>
+          </button>
+          <button
+            type="button"
+            disabled={capturingFrame}
+            title={t("insertFrameHint")}
+            onMouseDown={event => event.preventDefault()}
+            onClick={requestVideoFrame}
+            className="bg-accent-soft text-accent-text rounded-tau-sm text-tau-sm inline-flex h-7 flex-none items-center gap-1.5 px-2.5 font-medium whitespace-nowrap transition-opacity hover:opacity-85 disabled:opacity-50"
+          >
+            <Camera size={12.5} strokeWidth={1.9} />
+            <span>{t("insertFrame")}</span>
+            <span className="text-tau-tiny font-tau-mono opacity-75">⌥S</span>
+          </button>
+        </div>
+      )}
       <div
         className="min-h-0 flex-1 overflow-y-auto"
         onClickCapture={event => {
@@ -631,18 +707,6 @@ export function NoteApp() {
       )}
 
       <div className="text-tau-sm text-ink-3 flex items-center gap-1.5 px-3.5 pt-2 pb-3">
-        {videoState?.present && (
-          <button
-            type="button"
-            title={t("insertTimestampHint")}
-            onMouseDown={event => event.preventDefault()}
-            onClick={insertTimestamp}
-            className="border-accent/30 bg-accent-soft text-accent-text rounded-tau-sm inline-flex h-7 flex-none items-center gap-1 border px-2 font-mono text-xs font-medium hover:opacity-85"
-          >
-            <Clock size={12} strokeWidth={2} />
-            <span>{formatTimestamp(videoState.currentTime)}</span>
-          </button>
-        )}
         <span className="min-w-0 truncate" title={t("autoSavedHint")}>
           {t("autoSaved")}
         </span>

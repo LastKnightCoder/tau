@@ -14,6 +14,7 @@ import {
   type CompanionFlashcardDecksResult,
   type CompanionRunEventNotification,
   type HighlightColor,
+  type VideoCaptionCue,
   type WebAnnotation,
 } from "@tau/shared/browser-companion";
 import {
@@ -22,6 +23,7 @@ import {
   copyMarkdown,
   formatAnnotationExcerpt,
 } from "../../shared/annotations-export";
+import { buildTimestampUrl, formatTimestamp } from "../../shared/media";
 import { pageKeyOf, type OpenPageOption } from "../../shared/messages";
 import {
   hostSupportsCapability,
@@ -45,16 +47,24 @@ import {
 
 import { BackgroundBridge } from "../bridge";
 import { pageAsPrompt, readBlocks } from "../page/extract";
-import { findAcademicPdfMeta } from "../page/media";
+import { findAcademicPdfMeta, findPrimaryVideo, seekPrimaryVideo } from "../page/media";
+import {
+  formatTranscriptMarkdown,
+  readTranscriptRange,
+  searchTranscript,
+} from "../page/transcript";
+import { capturePrimaryVideoFrame, type CapturedVideoFrame } from "../page/video-frame";
 import { PageAnnotations } from "./annotations";
 import { configureToolInteractions, registerInteractionRenderers } from "@tau/chat-ui/conversation";
 import { PageChat, QUICK_REQUEST_LABELS } from "./chat";
 import { PageClip } from "./clip";
+import { PageTranscript } from "./transcript";
 import { createInteractionHost } from "./interactions";
 import {
   getState,
   patchChat,
   patchClip,
+  patchTranscript,
   setState,
   showToast,
   toRect,
@@ -81,6 +91,7 @@ export class CompanionController {
   readonly annotations: PageAnnotations;
   readonly chat: PageChat;
   readonly clip: PageClip;
+  readonly transcript: PageTranscript;
   private url = location.href;
   private selectionRange: Range | null = null;
   /** 快答气泡对应的原文，「存为批注」时用 */
@@ -88,6 +99,9 @@ export class CompanionController {
   private disposers: Array<() => void> = [];
   private noteFlusher: (() => Promise<void>) | undefined;
   private imageRequestId = 0;
+  private pageVersion = 0;
+  private deferredFrameError: { message: string; version: number } | null = null;
+  private hashTimer: ReturnType<typeof setTimeout> | undefined;
 
   registerNoteFlusher(flush: () => Promise<void>): () => void {
     this.noteFlusher = flush;
@@ -131,8 +145,9 @@ export class CompanionController {
         items,
       })
     );
-    this.chat = new PageChat(this.bridge);
+    this.chat = new PageChat(this.bridge, () => this.refreshVideo());
     this.clip = new PageClip(this.bridge);
+    this.transcript = new PageTranscript(this.bridge);
   }
 
   async start(): Promise<void> {
@@ -156,6 +171,7 @@ export class CompanionController {
     setState({ pageUrl: this.url });
     this.chat.setPage(this.url);
     this.clip.setPage(this.url);
+    this.transcript.setPage(this.url);
     await this.loadPrefs();
     await this.loadPage();
     this.observe();
@@ -163,11 +179,14 @@ export class CompanionController {
 
   dispose(): void {
     this.imageRequestId += 1;
+    this.pageVersion++;
+    clearTimeout(this.hashTimer);
     configureToolInteractions(null);
     this.disposers.forEach(dispose => dispose());
     this.annotations.dispose();
     this.chat.dispose();
     this.clip.dispose();
+    this.transcript.dispose();
   }
 
   // ———————— 页面与偏好 ————————
@@ -236,7 +255,7 @@ export class CompanionController {
   }
 
   hideOnSite(): void {
-    setState({ panelOpen: false });
+    this.closePanel();
     void this.setSitePref({ hideOrb: true });
   }
 
@@ -246,22 +265,37 @@ export class CompanionController {
   }
 
   private async loadPage(): Promise<void> {
+    const version = this.pageVersion;
     const key = pageKeyOf(this.url);
     const items = await this.bridge.call("annotations.load", { url: key }).catch(() => []);
-    if (key !== pageKeyOf(this.url)) return;
+    if (version !== this.pageVersion) return;
     this.annotations.replaceAll(items);
     this.revealHashTarget();
   }
 
   /** 从 Tau 打开网页划线：URL 带 #tau-hl=<id> 时滚到那一条 */
   private revealHashTarget(): void {
+    clearTimeout(this.hashTimer);
     const id = new URLSearchParams(location.hash.slice(1)).get(WEB_HIGHLIGHT_HASH);
-    if (id) {
-      const url = location.href;
-      setTimeout(() => {
-        if (location.href === url) this.annotations.scrollTo(id);
-      }, 300);
-    }
+    if (!id) return;
+    const url = location.href;
+    const reveal = (remaining: number) => {
+      if (location.href !== url) return;
+      const item = getState().annotations.find(annotation => annotation.id === id);
+      if (!item) return;
+      // 视频页通常先返回标注，再挂载播放器。
+      if (item.anchor?.videoTime && !findPrimaryVideo(document)?.readyState && remaining > 0) {
+        this.hashTimer = setTimeout(() => reveal(remaining - 1), 300);
+        return;
+      }
+      this.locateAnnotation(id);
+    };
+    this.hashTimer = setTimeout(() => reveal(49), 300);
+  }
+
+  private refreshVideo(): void {
+    if (location.href !== this.url) this.onUrlChange();
+    this.transcript.refreshVideoPresence();
   }
 
   private async onReady(): Promise<void> {
@@ -271,6 +305,10 @@ export class CompanionController {
       void this.chat.load();
       if (getState().clip.open) void this.clip.loadTargets();
       else void this.clip.refreshArchivesSilently();
+      const { transcript } = getState();
+      if (transcript.hasVideo && (transcript.status === "empty" || transcript.status === "idle")) {
+        void this.transcript.load(true);
+      }
     }
   }
 
@@ -281,16 +319,19 @@ export class CompanionController {
       if (changed) this.revealHashTarget();
       return;
     }
+    this.pageVersion++;
     this.url = location.href;
     setState({ pageUrl: this.url, annotations: [], unlocated: [], handoffView: null });
     this.bridge.setPage(this.url, document.title);
     this.chat.setPage(this.url);
     this.clip.setPage(this.url);
+    this.transcript.setPage(this.url);
     setState({ selection: null, bubble: null, editingNoteId: null, pinnedNoteId: null });
     void this.loadPage().then(() => {
       if (getState().panelOpen) {
         void this.chat.load();
         void this.clip.refreshArchivesSilently();
+        void this.transcript.load();
       }
     });
   }
@@ -303,6 +344,7 @@ export class CompanionController {
       timer = setTimeout(() => {
         this.chat.invalidateContent();
         this.annotations.relocate();
+        this.transcript.refreshVideoPresence();
       }, MUTATION_DEBOUNCE_MS);
     });
     observer.observe(document.body, { childList: true, subtree: true, characterData: true });
@@ -380,12 +422,22 @@ export class CompanionController {
         setState({ readingPrefs: parseReadingPrefs(changes[READING_PREFS_KEY]?.newValue) });
       }
     };
+    const showDeferredError = () => {
+      if (document.hidden || !this.deferredFrameError) return;
+      const { message, version } = this.deferredFrameError;
+      this.deferredFrameError = null;
+      if (version === this.pageVersion && pageKeyOf(location.href) === pageKeyOf(this.url))
+        showToast(message);
+    };
+    document.addEventListener("visibilitychange", showDeferredError);
     document.addEventListener("mouseup", onPointerUp);
     document.addEventListener("keyup", onKeyUp);
     document.addEventListener("keydown", onShortcutKeyDown, true);
     chrome.storage?.onChanged?.addListener(onStorageChange);
 
     this.disposers.push(
+      () => document.removeEventListener("visibilitychange", showDeferredError),
+      () => clearTimeout(timer),
       () => observer.disconnect(),
       () => clearInterval(poll),
       () => removeEventListener("scroll", relayout, { capture: true }),
@@ -585,7 +637,147 @@ export class CompanionController {
   }
 
   locateAnnotation(id: string): void {
+    const item = getState().annotations.find(annotation => annotation.id === id);
+    if (item?.anchor?.videoTime) {
+      this.seekVideo(item.anchor.videoTime.start);
+      return;
+    }
     this.annotations.scrollTo(id);
+  }
+
+  seekVideo(seconds: number): void {
+    if (!Number.isFinite(seconds) || seconds < 0) return;
+    if (seekPrimaryVideo(document, seconds)) {
+      patchTranscript({ currentTime: seconds });
+    }
+  }
+
+  toggleTranscriptHighlight(cue: VideoCaptionCue, color: HighlightColor = "yellow"): void {
+    const text = cue.text.replace(/\s+/g, " ").trim();
+    const existing = getState().annotations.find(
+      item =>
+        item.anchor?.videoTime &&
+        Math.abs(item.anchor.videoTime.start - cue.start) < 0.5 &&
+        item.text === text
+    );
+    if (existing) {
+      this.annotations.remove(existing.id);
+      showToast(actionsTranslator.t("toast.annotationDeleted"));
+      return;
+    }
+    const created = this.annotations.createFromTranscript(cue, color);
+    if (created) {
+      showToast(
+        actionsTranslator.t("toast.transcriptHighlighted", { time: formatTimestamp(cue.start) })
+      );
+    }
+  }
+
+  excerptTranscriptCue(cue: VideoCaptionCue): void {
+    const ts = formatTimestamp(cue.start);
+    const link = buildTimestampUrl(this.url, cue.start);
+    const prefix = link ? `[⏱ ${ts}](${link}) ` : `\`${ts}\` `;
+    void this.appendToNote(
+      `> ${prefix}${cue.text.replace(/\n/g, " ").trim()}`,
+      actionsTranslator.t("toast.excerpted")
+    );
+  }
+
+  askTranscriptCue(cue: VideoCaptionCue): void {
+    patchChat({ quote: { text: cue.text, block: null, videoTime: cue.start } });
+    this.openPanel("chat");
+  }
+
+  async copyTranscriptMarkdown(): Promise<void> {
+    const { transcript } = getState();
+    if (!transcript.cues.length) return;
+    try {
+      await copyMarkdown(
+        formatTranscriptMarkdown(
+          document.title || location.hostname,
+          pageKeyOf(this.url),
+          transcript.cues,
+          transcript.chapters
+        )
+      );
+      showToast(actionsTranslator.t("toast.transcriptCopied"));
+    } catch {
+      showToast(actionsTranslator.t("toast.copyFailed"));
+    }
+  }
+
+  async captureVideoFrame(maxEdge?: number): Promise<CapturedVideoFrame> {
+    const version = this.pageVersion;
+    const frame = await capturePrimaryVideoFrame(
+      document,
+      () => this.bridge.call("video.captureVisibleTab", undefined),
+      maxEdge,
+      this.host
+    );
+    if (version !== this.pageVersion || pageKeyOf(location.href) !== pageKeyOf(this.url)) {
+      throw new Error(actionsTranslator.t("toast.frameCaptureCancelled"));
+    }
+    return frame;
+  }
+
+  reportFrameError(error: unknown): void {
+    const message =
+      error instanceof Error && error.message
+        ? error.message
+        : actionsTranslator.t("toast.frameCaptureFailed");
+    if (document.hidden) this.deferredFrameError = { message, version: this.pageVersion };
+    else showToast(message);
+  }
+
+  async askVideoFrame(): Promise<void> {
+    const { status } = getState();
+    if (status.state === "ready" && !hostSupportsCapability(status, "chat.images")) {
+      showToast(actionsTranslator.t("toast.imageAskUnsupported"));
+      return;
+    }
+    const requestId = ++this.imageRequestId;
+    const contextVersion = this.chat.contextVersion;
+    try {
+      const frame = await this.captureVideoFrame(1280);
+      if (requestId !== this.imageRequestId || contextVersion !== this.chat.contextVersion) return;
+      const label = actionsTranslator.t("video.frameLabel", {
+        time: formatTimestamp(frame.currentTime),
+      });
+      patchChat({
+        attachedImage: {
+          dataUrl: frame.dataUrl,
+          mimeType: frame.mimeType,
+          alt: label,
+          url: pageKeyOf(this.url),
+          bytes: frame.bytes,
+        },
+      });
+      this.openPanel("chat");
+      showToast(
+        actionsTranslator.t("toast.frameCaptured", { time: formatTimestamp(frame.currentTime) })
+      );
+    } catch (error) {
+      if (requestId !== this.imageRequestId) return;
+      this.reportFrameError(error);
+    }
+  }
+
+  async captureVideoFrameToNote(): Promise<void> {
+    const version = this.pageVersion;
+    try {
+      const frame = await this.captureVideoFrame(960);
+      const ts = formatTimestamp(frame.currentTime);
+      const link = buildTimestampUrl(this.url, frame.currentTime);
+      const alt = actionsTranslator.t("video.frameLabel", { time: ts });
+      const header = link ? `[⏱ ${ts}](${link})` : `⏱ ${ts}`;
+      await this.appendToNote(
+        `${header}\n\n![${alt}](${frame.dataUrl})`,
+        actionsTranslator.t("toast.frameToNote", { time: ts })
+      );
+      if (version === this.pageVersion) this.openPanel("note");
+    } catch (error) {
+      this.reportFrameError(error);
+    }
   }
 
   openCard(cardId: number, connectionId?: string): void {
@@ -913,12 +1105,18 @@ export class CompanionController {
     else this.openPanel();
   }
 
-  openPanel(tab?: PanelTab): void {
-    setState(state => ({ panelOpen: true, tab: tab ?? state.tab }));
+  private onPanelOpened(): void {
     this.dismissCoach();
     const { state } = getState().status;
     if (state === "unpaired" || state === "offline" || state === "revoked")
       void this.bridge.call("connect", undefined);
+    this.transcript.startPolling();
+    void this.transcript.load();
+  }
+
+  openPanel(tab?: PanelTab): void {
+    setState(state => ({ panelOpen: true, tab: tab ?? state.tab }));
+    this.onPanelOpened();
     void this.chat.load();
     void this.clip.refreshArchivesSilently();
   }
@@ -926,10 +1124,7 @@ export class CompanionController {
   openClip(): void {
     setState({ panelOpen: true, handoffView: null });
     patchClip({ open: true });
-    this.dismissCoach();
-    const { state } = getState().status;
-    if (state === "unpaired" || state === "offline" || state === "revoked")
-      void this.bridge.call("connect", undefined);
+    this.onPanelOpened();
     void this.clip.loadTargets();
   }
 
@@ -940,10 +1135,7 @@ export class CompanionController {
   openPdfHandoff(): void {
     patchClip({ open: false, picking: false });
     setState({ panelOpen: true, handoffView: "pdf" });
-    this.dismissCoach();
-    const { state } = getState().status;
-    if (state === "unpaired" || state === "offline" || state === "revoked")
-      void this.bridge.call("connect", undefined);
+    this.onPanelOpened();
   }
 
   openVideoHandoff(): void {
@@ -953,10 +1145,7 @@ export class CompanionController {
         if (url !== this.url) return;
         patchClip({ open: false, picking: false });
         setState({ panelOpen: true, handoffView: "video" });
-        this.dismissCoach();
-        const { state } = getState().status;
-        if (state === "unpaired" || state === "offline" || state === "revoked")
-          void this.bridge.call("connect", undefined);
+        this.onPanelOpened();
       })
       .catch(error => {
         console.warn("[browser-companion] 同步页面笔记失败", error);
@@ -1054,6 +1243,7 @@ export class CompanionController {
 
   closePanel(): void {
     patchClip({ picking: false });
+    this.transcript.stopPolling();
     setState({ panelOpen: false, handoffView: null });
   }
 
@@ -1112,7 +1302,14 @@ export class CompanionController {
   // ———————— 页面工具（Tau 反向请求） ————————
 
   private async runPageTool(name: string, args: unknown): Promise<string> {
-    const value = (args ?? {}) as { from?: number; to?: number; maxChars?: number };
+    const value = (args ?? {}) as {
+      from?: number;
+      to?: number;
+      maxChars?: number;
+      fromSec?: number;
+      toSec?: number;
+      query?: string;
+    };
     if (name === "read_page") {
       const from = Number(value.from) || 1;
       const to = Math.min(Number(value.to) || from + 39, from + 39);
@@ -1122,11 +1319,28 @@ export class CompanionController {
       const maxChars = Math.max(500, Math.min(Number(value.maxChars) || 6000, 32_000));
       return pageAsPrompt(this.chat.content(), maxChars);
     }
+    if (name === "read_transcript" || name === "search_transcript") this.refreshVideo();
+    if (name === "read_transcript") {
+      const cues = getState().transcript.cues;
+      if (!cues.length) return "当前视频没有可用字幕。";
+      return readTranscriptRange(cues, Number(value.fromSec) || 0, value.toSec);
+    }
+    if (name === "search_transcript") {
+      const cues = getState().transcript.cues;
+      if (!cues.length) return "当前视频没有可用字幕。";
+      return searchTranscript(cues, String(value.query ?? ""));
+    }
     if (name === "get_annotations") {
       const items = getState().annotations;
       if (!items.length) return "用户还没有在本页做标注。";
       return items
-        .map(item => `- 「${item.text}」${item.note ? `　批注：${item.note}` : ""}`)
+        .map(item => {
+          const ts =
+            item.anchor?.videoTime !== undefined
+              ? `[${formatTimestamp(item.anchor.videoTime.start)}] `
+              : "";
+          return `- ${ts}「${item.text}」${item.note ? `　批注：${item.note}` : ""}`;
+        })
         .join("\n");
     }
     throw new Error(`未知的页面工具：${name}`);

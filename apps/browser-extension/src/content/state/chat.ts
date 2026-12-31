@@ -23,11 +23,13 @@ import {
   type CompanionRunStartResult,
   type ModelOption,
 } from "@tau/shared/browser-companion";
+import { formatTimestamp } from "../../shared/media";
 import { pageKeyOf } from "../../shared/messages";
 import { hostSupportsCapability } from "../../shared/compat";
 import { storageGet, storageRemove, storageSet } from "../../shared/chrome-storage";
 import type { BackgroundBridge } from "../bridge";
 import { extractPage, pageAsPrompt, type PageContent } from "../page/extract";
+import { transcriptAsPrompt } from "../page/transcript";
 import {
   getState,
   initialChat,
@@ -66,6 +68,39 @@ export const PAGE_TOOLS: CompanionRunStartParams["browserTools"] = [
   },
 ];
 
+export const VIDEO_PAGE_TOOLS: CompanionRunStartParams["browserTools"] = [
+  {
+    type: "function",
+    function: {
+      name: "read_transcript",
+      description:
+        "按时间区间（秒）读取当前视频的完整字幕。视频较长、首轮上下文只给到前段时用来补读后文。",
+      parameters: {
+        type: "object",
+        properties: {
+          fromSec: { type: "number", description: "起始秒数（含），从 0 开始" },
+          toSec: { type: "number", description: "结束秒数（含），单次最多 600 秒" },
+        },
+        required: ["fromSec"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "search_transcript",
+      description: "在当前视频的全部字幕中按关键词检索相关片段及对应时间戳。",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "要搜索的关键词" },
+        },
+        required: ["query"],
+      },
+    },
+  },
+];
+
 const QUICK_PROMPTS: Record<QuickKind, string> = {
   explain: "解释这段话的意思和它在文中的作用，简洁一些。",
   translate: "把这段话翻译成中文（原文是中文就翻译成英文），只给译文。",
@@ -94,7 +129,12 @@ export function composeUserText(question: string, quote: QuoteContext | null): s
     .split("\n")
     .map(line => `> ${line}`)
     .join("\n");
-  const where = quote.block ? `\n>\n> （第 ${quote.block} 段）` : "";
+  const where =
+    quote.videoTime !== undefined
+      ? `\n>\n> （${formatTimestamp(quote.videoTime)}）`
+      : quote.block
+        ? `\n>\n> （第 ${quote.block} 段）`
+        : "";
   return `${quoted}${where}\n\n${question}`;
 }
 
@@ -106,7 +146,7 @@ export function splitQuote(text: string): { quote: string | null; body: string }
   let i = 0;
   for (; i < lines.length && lines[i].startsWith(">"); i += 1) {
     const line = lines[i].replace(/^> ?/, "");
-    if (!/^（第 \d+ 段）$/.test(line)) quoted.push(line);
+    if (!/^（(?:第 \d+ 段|\d{1,2}:\d{2}(?::\d{2})?)）$/.test(line)) quoted.push(line);
   }
   return { quote: quoted.join("\n").trim(), body: lines.slice(i).join("\n").trim() };
 }
@@ -129,7 +169,10 @@ export class PageChat {
   private preparingRunId: string | null = null;
   private readonly deletedSessions = new Set<string>();
 
-  constructor(private readonly bridge: BackgroundBridge) {}
+  constructor(
+    private readonly bridge: BackgroundBridge,
+    private readonly refreshVideo?: () => void
+  ) {}
 
   get contextVersion(): number {
     return this.selectionVersion;
@@ -353,18 +396,38 @@ export class PageChat {
   }
 
   private systemPrompt(
-    compareExcerpts: Array<{ title: string; url: string; text: string }> = []
+    compareExcerpts: Array<{ title: string; url: string; text: string }>,
+    transcriptOnly = false
   ): string {
-    const { chat, annotations } = getState();
+    const { chat, annotations, transcript } = getState();
     const parts: string[] = [];
-    if (chat.usePage) {
-      const content = this.content();
-      parts.push(`网页正文（共 ${content.blocks.length} 段）：\n\n${pageAsPrompt(content)}`);
-    } else parts.push("用户这次没有附上网页正文；需要时可以调用 read_page。");
-    if (chat.useAnnotations && annotations.length) {
+    const hasTranscript = transcript.cues.length > 0;
+    if (transcriptOnly || chat.usePage) {
+      if (hasTranscript) {
+        parts.push(
+          `当前是视频网页，请基于以下字幕回答，并在引用具体观点或时间点时用 [mm:ss]（或 [h:mm:ss]）标出时间戳，方便用户点击跳转。\n\n${transcriptAsPrompt(transcript.cues, transcript.chapters)}`
+        );
+      } else {
+        const content = this.content();
+        parts.push(`网页正文（共 ${content.blocks.length} 段）：\n\n${pageAsPrompt(content)}`);
+      }
+    } else {
+      parts.push(
+        hasTranscript
+          ? "用户这次没有附上视频字幕；需要时可以调用 read_transcript 或 search_transcript。"
+          : "用户这次没有附上网页正文；需要时可以调用 read_page。"
+      );
+    }
+    if (!transcriptOnly && chat.useAnnotations && annotations.length) {
       parts.push(
         `用户在本页的标注：\n${annotations
-          .map(item => `- 「${item.text}」${item.note ? `　批注：${item.note}` : ""}`)
+          .map(item => {
+            const ts =
+              item.anchor?.videoTime !== undefined
+                ? `[${formatTimestamp(item.anchor.videoTime.start)}] `
+                : "";
+            return `- ${ts}「${item.text}」${item.note ? `　批注：${item.note}` : ""}`;
+          })
           .join("\n")}`
       );
     }
@@ -383,8 +446,10 @@ export class PageChat {
   /** 发一轮：面板输入或快答 */
   async ask(
     question: string,
-    options: { quote?: QuoteContext | null; quick?: QuickKind } = {}
+    options: { quote?: QuoteContext | null; quick?: QuickKind; transcriptOnly?: boolean } = {}
   ): Promise<string | null> {
+    const summary = options.transcriptOnly ? getState().transcript.cues : null;
+    this.refreshVideo?.();
     if (!getState().chat.loaded) {
       const selection = this.selectionVersion;
       await this.load();
@@ -396,14 +461,15 @@ export class PageChat {
       return null;
     }
     const selection = this.changeSelection();
-    const quote = options.quote ?? null;
-    const attachedImage = options.quick ? null : chat.attachedImage;
+    if (summary && (!summary.length || summary !== getState().transcript.cues)) return null;
+    const quote = summary ? null : (options.quote ?? null);
+    const attachedImage = options.quick || summary ? null : chat.attachedImage;
     if (attachedImage && !hostSupportsCapability(getState().status, "chat.images")) {
       patchChat({ attachedImage: null });
       showToast(chatTranslator.t("image.unsupported"));
       return null;
     }
-    const comparePages = options.quick ? [] : chat.comparePages;
+    const comparePages = options.quick || summary ? [] : chat.comparePages;
     const text = composeUserText(options.quick ? QUICK_PROMPTS[options.quick] : question, quote);
     const messageContent: unknown = attachedImage
       ? [
@@ -435,26 +501,39 @@ export class PageChat {
       ).filter((item): item is { url: string; title: string; text: string } =>
         Boolean(item && item.text.trim())
       );
+      this.refreshVideo?.();
       if (
         selection !== this.selectionVersion ||
         this.preparingRunId !== runId ||
         getState().chat.runId !== runId
       )
         return null;
+      if (summary && summary !== getState().transcript.cues) {
+        await this.abort();
+        return null;
+      }
       this.preparingRunId = null;
-      patchChat(current => ({
-        quote: current.quote === chat.quote ? null : current.quote,
-        attachedImage:
-          !options.quick && current.attachedImage === attachedImage ? null : current.attachedImage,
-      }));
+      if (!summary)
+        patchChat(current => ({
+          quote: current.quote === chat.quote ? null : current.quote,
+          attachedImage:
+            !options.quick && current.attachedImage === attachedImage
+              ? null
+              : current.attachedImage,
+        }));
+      const hasTranscript = getState().transcript.cues.length > 0;
       const params: CompanionRunStartParams = {
         runId,
         session: { id: chat.sessionId, pageUrl: pageKeyOf(this.url) },
         sessionMode: chat.sessionSaved ? "continue" : "create",
         messages: [{ role: "user", content: messageContent }],
         pageContext: { url: this.url, title: document.title },
-        systemPrompt: this.systemPrompt(compareExcerpts),
-        browserTools: PAGE_TOOLS,
+        systemPrompt: this.systemPrompt(compareExcerpts, options.transcriptOnly),
+        browserTools: summary
+          ? VIDEO_PAGE_TOOLS
+          : hasTranscript
+            ? [...(PAGE_TOOLS ?? []), ...(VIDEO_PAGE_TOOLS ?? [])]
+            : PAGE_TOOLS,
         ...(chat.model
           ? { model: { providerId: chat.model.providerId, modelId: chat.model.modelId } }
           : {}),

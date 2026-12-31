@@ -134,7 +134,7 @@ describe("saveNote", () => {
       const preparation = Promise.withResolvers<void>();
       env.preparation = preparation.promise;
       const pending = saveNote({ url: "https://a.com", content: [paragraph("待保存")] });
-      expect(env.prepared).toBeTruthy();
+      await vi.waitFor(() => expect(env.prepared).toContainEqual(paragraph("待保存")));
       env.db = other;
       preparation.resolve();
       await expect(pending).rejects.toThrow("准备笔记期间资料库已切换");

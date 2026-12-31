@@ -5,6 +5,7 @@ import { divideLineCodec } from "@tau/editor/extensions/divide-line/markdown";
 import { headerCodec } from "@tau/editor/extensions/header/markdown";
 import { linkCodec } from "@tau/editor/extensions/link/markdown";
 import { listMarkdownCodecs } from "@tau/editor/extensions/list/markdown";
+import { mediaMarkdownCodecs } from "@tau/editor/extensions/media/markdown";
 import { textFormattingCodec } from "@tau/editor/extensions/text-formatting/markdown";
 import { underlineCodec } from "@tau/editor/extensions/underline/markdown";
 import { createMarkdownProcessor } from "@tau/markdown";
@@ -17,6 +18,7 @@ const noteMarkdown = createMarkdownProcessor({
     ...listMarkdownCodecs,
     blockquoteCodec,
     linkCodec,
+    ...mediaMarkdownCodecs,
     divideLineCodec,
     underlineCodec,
     codeBlockV2Codec,
