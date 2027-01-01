@@ -5,6 +5,8 @@
 //! - 元数据、阅读状态、标签、阅读进度与 TXT `parse_options` 变更绝不触碰 `update_time`（原书重载键）；
 //! - 跨表标签改名/删除在单事务内同时改写 `ebooks` 与 `pdfs`。
 
+pub(super) mod ink;
+pub use ink::*;
 #[cfg(native_pdf)]
 mod pdf;
 #[cfg(native_pdf)]
@@ -374,6 +376,7 @@ pub struct BookBookmarkUpsertPayload {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BookDeleteImpact {
+    pub ink_revision: String,
     pub book_count: usize,
     pub ebook_count: usize,
     pub pdf_count: usize,
@@ -2147,6 +2150,7 @@ fn lineage_filter(kind: BookKind) -> String {
 
 fn delete_impact_in(conn: &Connection, refs: &[BookRef]) -> Result<BookDeleteImpact, String> {
     let mut impact = BookDeleteImpact {
+        ink_revision: ink::deletion_revision(conn, refs)?,
         book_count: refs.len(),
         ebook_count: 0,
         pdf_count: 0,
@@ -2194,13 +2198,20 @@ fn delete_impact_in(conn: &Connection, refs: &[BookRef]) -> Result<BookDeleteImp
     Ok(impact)
 }
 
-fn delete_batch_in(conn: &mut Connection, refs: &[BookRef]) -> Result<usize, String> {
+fn delete_batch_in(
+    conn: &mut Connection,
+    refs: &[BookRef],
+    ink_revision: &str,
+) -> Result<usize, String> {
     if refs.is_empty() {
         return Ok(0);
     }
     let now = now_millis();
     let tx = super::capture::transaction(conn)
         .map_err(|e| db_err("EBOOK_DELETE_FAILED", "begin transaction", e))?;
+    if ink::deletion_revision(&tx, refs)? != ink_revision {
+        return Err("EBOOK_ORIGINAL_CHANGED".into());
+    }
     let mut deleted = 0usize;
 
     for r in refs {
@@ -2232,6 +2243,7 @@ fn delete_batch_in(conn: &mut Connection, refs: &[BookRef]) -> Result<usize, Str
                 }
             }
             BookKind::Pdf => {
+                ink::remove(&tx, r.id)?;
                 tx.execute("DELETE FROM pdf_annotations WHERE pdf_id = ?1", [r.id])
                     .map_err(|e| db_err("EBOOK_DELETE_FAILED", "delete pdf annotations", e))?;
                 tx.execute("DELETE FROM pdf_bookmarks WHERE pdf_id = ?1", [r.id])
@@ -2741,12 +2753,13 @@ pub async fn ebook_delete_impact(
 #[tauri::command]
 pub async fn ebook_delete_batch(
     app: AppHandle,
+    ink_revision: String,
     refs: Vec<BookRef>,
     context: DatabaseCommandContext,
 ) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut conn = open_scoped_database(&app, Some(&context))?;
-        delete_batch_in(&mut conn, &refs)
+        delete_batch_in(&mut conn, &refs, &ink_revision)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -3577,14 +3590,12 @@ mod tests {
             list_related_in(&db, book.kind, book.id).unwrap().chats[0].id,
             "first"
         );
-        delete_batch_in(
-            &mut db,
-            &[BookRef {
-                kind: book.kind,
-                id: book.id,
-            }],
-        )
-        .unwrap();
+        let refs = [BookRef {
+            kind: book.kind,
+            id: book.id,
+        }];
+        let impact = delete_impact_in(&db, &refs).unwrap();
+        delete_batch_in(&mut db, &refs, &impact.ink_revision).unwrap();
         assert_eq!(
             db.query_row(
                 "SELECT COUNT(*) FROM chat_session WHERE id='first'",
@@ -3611,8 +3622,12 @@ mod tests {
             kind: book.kind,
             id: book.id,
         }];
-        assert_eq!(delete_impact_in(&db, &refs).unwrap().related_count, 1);
-        assert_eq!(delete_batch_in(&mut db, &refs).unwrap(), 1);
+        let impact = delete_impact_in(&db, &refs).unwrap();
+        assert_eq!(impact.related_count, 1);
+        assert_eq!(
+            delete_batch_in(&mut db, &refs, &impact.ink_revision).unwrap(),
+            1
+        );
         assert_eq!(
             db.query_row("SELECT group_concat(id) FROM chat_session", [], |r| r
                 .get::<_, String>(0))

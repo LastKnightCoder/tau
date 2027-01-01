@@ -4,6 +4,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -18,6 +19,8 @@ private object InkNative {
 }
 
 internal open class InkTrace(val id: Int, val spec: InkLayout, val start: Long) {
+    var units = spec.units
+    var pageClip: RectF? = null
     val path = Path()
     private val tail = if (spec.refine) Path() else null
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

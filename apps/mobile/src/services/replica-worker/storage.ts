@@ -1,6 +1,6 @@
-import wasmUrl from "@sqlite.org/sqlite-wasm/sqlite3.wasm?url";
+import { createMobileReplicaRuntime } from "./sqlite";
 import type { ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
-import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
+import type { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import type { MobileCaptureScope, ReplicaInvoke } from "../replica-capture";
 import {
   createMobileChangesetSpools,
@@ -108,11 +108,48 @@ type Stage =
 const missing = () => {
   throw new DOMException("REPLICA_STORAGE_MISSING", "NotSupportedError");
 };
+// Android WebView 124 异常退出后，空 OPFS 的用量可能持续超过整个站点配额。
+// 仅在新会话里核实这个矛盾。读数不完整、变化或目录非空都交给正常的文件探针。
+async function inconsistentOpfsUsage(root: FileSystemDirectoryHandle) {
+  if (!/\bAndroid\b.*\bChrome\/124\./.test(navigator.userAgent)) return false;
+  const directory = root as FileSystemDirectoryHandle & {
+    values?(): AsyncIterableIterator<FileSystemHandle>;
+  };
+  const { storage } = navigator;
+  if (!directory.values || !storage.estimate) return false;
+  async function sample() {
+    const { quota, usage, usageDetails } = (await storage.estimate()) as StorageEstimate & {
+      usageDetails?: { fileSystem?: number };
+    };
+    const files = usageDetails?.fileSystem;
+    if (
+      quota &&
+      quota > 0 &&
+      files &&
+      files > quota &&
+      usage !== undefined &&
+      usage >= files &&
+      usage - files < quota / 2
+    )
+      return { quota, files };
+  }
+  try {
+    const before = await sample();
+    if (!before || !(await directory.values().next()).done) return false;
+    const after = await sample();
+    return after?.quota === before.quota && after.files === before.files;
+  } catch {
+    return false;
+  }
+}
+
 async function probe(stage: (value: Stage) => void) {
   stage("directory");
   const storage = navigator.storage;
   if (typeof storage?.getDirectory !== "function") return missing();
   const root = await storage.getDirectory();
+  if (await inconsistentOpfsUsage(root))
+    throw new DOMException("REPLICA_OPFS_USAGE_INCONSISTENT", "NotSupportedError");
   stage("subdirectory");
   if (typeof root.getDirectoryHandle !== "function" || typeof root.removeEntry !== "function")
     return missing();
@@ -236,8 +273,7 @@ export async function openPlanningStorage(
       stage = value;
     });
     stage = "vfs";
-    runtime = await WasmReplicaRuntime.create({
-      wasmUrl,
+    runtime = await createMobileReplicaRuntime({
       planningDirectory: replicaPlanningDirectory(scope, archiveOnly),
       diagnostics,
     });
@@ -277,8 +313,7 @@ export async function openPlanningStorage(
   try {
     const lease = await transport<StorageLease>("replica_storage", { payload: {} });
     const call = nativeFileCall(lease, diagnostics);
-    runtime = await WasmReplicaRuntime.create({
-      wasmUrl,
+    runtime = await createMobileReplicaRuntime({
       install: sqlite => installNativeVfs(sqlite, call),
       diagnostics,
     });

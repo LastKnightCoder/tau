@@ -149,6 +149,34 @@ CREATE TABLE IF NOT EXISTS pdf_bookmarks (
         pdf_id INTEGER NOT NULL,
         bookmark_payload TEXT NOT NULL
       );
+CREATE TABLE IF NOT EXISTS pdf_ink_strokes (
+        stroke_id TEXT NOT NULL PRIMARY KEY,
+        pdf_id INTEGER NOT NULL,
+        source_hash TEXT NOT NULL,
+        page_num INTEGER NOT NULL,
+        create_time INTEGER NOT NULL,
+        ink TEXT NOT NULL,
+        dx REAL NOT NULL DEFAULT 0,
+        dy REAL NOT NULL DEFAULT 0,
+        placement TEXT NOT NULL
+      );
+CREATE INDEX IF NOT EXISTS idx_pdf_ink_page ON pdf_ink_strokes(pdf_id, source_hash, page_num, create_time, stroke_id);
+CREATE TABLE IF NOT EXISTS pdf_ink_erasures (
+        erasure_id TEXT NOT NULL PRIMARY KEY,
+        stroke_id TEXT NOT NULL,
+        mask TEXT
+      );
+CREATE INDEX IF NOT EXISTS idx_pdf_ink_erasure_stroke ON pdf_ink_erasures(stroke_id, erasure_id);
+CREATE TABLE IF NOT EXISTS pdf_ink_operations (
+        operation_id TEXT NOT NULL PRIMARY KEY,
+        pdf_id INTEGER NOT NULL,
+        pdf_created_at INTEGER NOT NULL,
+        source_hash TEXT NOT NULL,
+        payload_hash TEXT NOT NULL,
+        pending TEXT,
+        result TEXT
+      );
+CREATE INDEX IF NOT EXISTS idx_pdf_ink_operation_source ON pdf_ink_operations(pdf_id, pdf_created_at, source_hash);
 CREATE TABLE IF NOT EXISTS ebooks (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         format TEXT NOT NULL DEFAULT 'epub',

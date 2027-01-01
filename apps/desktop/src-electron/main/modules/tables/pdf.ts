@@ -27,6 +27,21 @@ import pdfIndexDBManager from "../pdf-index-db";
 import ChatSessionTable from "./chat-session";
 import EntityLineageTable from "./entity-lineage";
 import PdfMetaTable from "./pdf-meta";
+import { pdfInkReaderRevision, holdPdfInkReaders } from "../pdf-ink-lifecycle";
+import type { DatabaseConnection } from "@/types/database-connection";
+import { cancelPdfCopy, savePdfCopy } from "./pdf-copy";
+import type { PdfInkSource, PdfInkOperation, PdfInkWrite } from "@tau/pdf-ink/contract";
+import { broadcastDatabaseChange } from "../database-notifications";
+import {
+  commitPdfInk,
+  pdfInkDeletionState,
+  pdfInkDraftGeneration,
+  pdfInkExportPages,
+  pendingPdfInk,
+  readPdfInkPage,
+  removePdfInk,
+  stagePdfInk,
+} from "./pdf-ink";
 import type { SqliteRow } from "../../types/table";
 import { resolveLibraryResourcePath } from "@tau/shared/resource-path";
 import os from "node:os";
@@ -45,7 +60,7 @@ import {
 } from "@tau/db-schema/replication";
 import { prepareReplicaAnnotationInput } from "../content-runtime/annotation-input";
 import type { NativeScalar } from "../database-replication/driver";
-import { replicaDatabaseProfile } from "../database-replication/managed";
+import { replicaDatabaseBatch, replicaDatabaseProfile } from "../database-replication/managed";
 
 const fileIdentity = (row: SqliteRow): PdfFileIdentity => ({
   filePath: typeof row.file_path === "string" ? row.file_path : "",
@@ -153,6 +168,46 @@ export default class PdfTable {
         }
       ),
       "get-pdf-annotations": singleQueryCommand(this.getPdfAnnotations.bind(this)),
+      "pdf:ink-generation": snapshotQueryCommand(pdfInkDraftGeneration),
+      "pdf:ink-page": snapshotQueryCommand(readPdfInkPage),
+      "pdf:ink-pending": snapshotQueryCommand(pendingPdfInk),
+      "pdf:ink-stage": stagePdfInk,
+      "pdf:delete-impact": snapshotQueryCommand(
+        (db: Database.Database, ids: number[], connection: DatabaseConnection) =>
+          ids.map(id => ({
+            id,
+            revision: pdfInkDeletionState(db, id, pdfInkReaderRevision(connection, id)),
+          }))
+      ),
+      "pdf:ink-commit": asynchronousDatabaseCommand(
+        async (db: Database.Database, write: PdfInkWrite & { reader?: string }) => {
+          const { edit, pageIndex } = JSON.parse(write.packet) as PdfInkOperation;
+          const count =
+            edit.kind === "add"
+              ? 1
+              : edit.kind === "move"
+                ? edit.moves.length
+                : edit.kind === "erase"
+                  ? edit.erasures.length
+                  : edit.targets.length;
+          const result = await replicaDatabaseBatch(db, count, () => commitPdfInk(db, write));
+          // 表级复制通知不含具体页号，本机阅读器需要在下一手势前更新这页。
+          if (result === "saved") {
+            broadcastDatabaseChange("pdf:ink-changed", basename(db.name), {
+              pdfId: write.source.pdfId,
+              pageIndex,
+              reader: write.reader,
+            });
+          }
+          return result;
+        }
+      ),
+      "pdf:save-copy": asynchronousDatabaseCommand(savePdfCopy, { readOnly: true }),
+      "pdf:cancel-copy": singleQueryCommand(cancelPdfCopy),
+      "pdf:ink-export": snapshotQueryCommand((db: Database.Database, source: PdfInkSource) => ({
+        pages: pdfInkExportPages(db, source),
+        records: this.getPdfAnnotations(db, source.pdfId),
+      })),
       "delete-pdf-annotation": this.removePdfAnnotation.bind(this),
       "add-pdf-bookmark": this.addPdfBookmark.bind(this),
       "update-pdf-bookmark": this.updatePdfBookmark.bind(this),
@@ -433,7 +488,12 @@ export default class PdfTable {
     writeFileSync(thumbnailPath, image);
   }
 
-  static async removePdf(db: Database.Database, id: number): Promise<number> {
+  static async removePdf(
+    db: Database.Database,
+    id: number,
+    expectedInk?: string,
+    connection?: DatabaseConnection
+  ): Promise<number> {
     const startedAt = Date.now();
     const context = { databaseName: basename(db.name), pdfId: id };
     let stage = "database";
@@ -451,21 +511,32 @@ export default class PdfTable {
       const fingerprint = (value: Record<string, NativeScalar> | undefined) =>
         value && canonicalJson(Object.entries(value).map(([key, value]) => [key, sqlValue(value)]));
       const before = fingerprint(original);
+      const inkState = () => pdfInkDeletionState(db, id, pdfInkReaderRevision(connection, id));
+      const inkBefore = inkState();
+      if (expectedInk !== undefined && expectedInk !== inkBefore)
+        throw new Error("PDF_INK_SOURCE_CHANGED");
       const removeAnnotations = db.prepare("DELETE FROM pdf_annotations WHERE pdf_id = ?");
       const removeBookmarks = db.prepare("DELETE FROM pdf_bookmarks WHERE pdf_id = ?");
       const removePdf = db.prepare("DELETE FROM pdfs WHERE id = ?");
-      changes = await ChatSessionTable.removeDomainWithOwner(db, "pdf-chat", String(id), () => {
-        if (fingerprint(row()) !== before)
-          throw new Error("删除准备期间 PDF 已变化，原资料保留，请重试");
-        removeAnnotations.run(id);
-        removeBookmarks.run(id);
-        const result = removePdf.run(id);
-        if (result.changes > 0) {
-          EntityLineageTable.removeFromSrc(db, { kind: "pdf", id }, "discussed_in");
-          Operation.insertOperation(db, "pdf", "delete", id, Date.now());
-        }
-        return result.changes;
-      });
+      const hold = await holdPdfInkReaders(connection, id);
+      try {
+        changes = await ChatSessionTable.removeDomainWithOwner(db, "pdf-chat", String(id), () => {
+          hold.check();
+          if (fingerprint(row()) !== before || inkState() !== inkBefore)
+            throw new Error("删除准备期间 PDF 已变化，原资料保留，请重试");
+          removePdfInk(db, id);
+          removeAnnotations.run(id);
+          removeBookmarks.run(id);
+          const result = removePdf.run(id);
+          if (result.changes > 0) {
+            EntityLineageTable.removeFromSrc(db, { kind: "pdf", id }, "discussed_in");
+            Operation.insertOperation(db, "pdf", "delete", id, Date.now());
+          }
+          return result.changes;
+        });
+      } finally {
+        hold.release(changes > 0);
+      }
       log.info("[pdf-delete] database.committed", {
         ...context,
         changes,

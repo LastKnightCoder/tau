@@ -185,6 +185,30 @@ export interface PdfMetaPatch {
 
 export type PdfFileIdentity = Pick<Pdf, "filePath" | "remoteUrl" | "isLocal">;
 
+export type PdfInkActivity = { reader: string } & (
+  | { kind: "start"; pdfId: number }
+  | { kind: "stop" }
+  | { kind: "reply"; request: string; saved: boolean }
+);
+export interface PdfInkDrain {
+  reader: string;
+  request: string;
+  action: "exit" | "save" | "delete" | "resume" | "reload";
+}
+
+export interface PdfCopyRequest {
+  requestId: string;
+  original: PdfFileIdentity & Pick<Pdf, "id" | "createTime" | "sourceId" | "contentHash">;
+  revision?: string;
+  resolvedPath: string;
+  defaultFileName: string;
+  data: Uint8Array;
+}
+
+export type PdfCopyResult =
+  | { canceled: true; filePath: null; original?: boolean }
+  | { canceled: false; filePath: string };
+
 /** PDF 列表条目：Pdf 行 + 主进程聚合的标注数与缩略图 */
 export interface PdfLibraryItem extends Pdf {
   annotationCount: number;

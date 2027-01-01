@@ -298,7 +298,16 @@ pub async fn pdf_call(
                 doc.source.borrow().check()?;
                 return Ok(tauri::ipc::Response::new(data));
             }
-            Task::Fingerprint => json!(doc.source.borrow().fingerprint()?),
+            Task::Fingerprint => {
+                let source = doc.source.borrow().for_fingerprint()?;
+                drop(map);
+                let revision = source.fingerprint()?;
+                original_book(&app, &context, &request)?;
+                if !sessions().lock().map_err(|_| "PDF_BUSY")?.contains_key(&id) {
+                    return Err("PDF_CLOSED".into());
+                }
+                return respond(json!(revision));
+            }
             Task::Close => unreachable!(),
         };
         doc.source.borrow().check()?;

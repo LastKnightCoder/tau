@@ -1,9 +1,9 @@
 {
   "protocolEpoch": 1,
-  "schemaRevision": 60,
+  "schemaRevision": 61,
   "profile": {
     "version": 1,
-    "hash": "f45b982bc90b6238754631e354d3704c4eed8d87c25b81ecafd535775fbcb15d",
+    "hash": "79bbc21975532cbe8f1df8ef35dea6599a4e11908183db3af03319fa2a048a23",
     "tables": [
       {
         "name": "articles",
@@ -6302,6 +6302,144 @@
         "columnDefaults": {}
       },
       {
+        "name": "pdf_ink_erasures",
+        "sql": "CREATE TABLE pdf_ink_erasures (\n        erasure_id TEXT NOT NULL PRIMARY KEY,\n        stroke_id TEXT NOT NULL,\n        mask TEXT\n      )",
+        "columns": [
+          {
+            "name": "erasure_id",
+            "type": "TEXT",
+            "notNull": true,
+            "primaryKey": 1,
+            "defaultValue": null
+          },
+          {
+            "name": "stroke_id",
+            "type": "TEXT",
+            "notNull": true,
+            "primaryKey": 0,
+            "defaultValue": null
+          },
+          {
+            "name": "mask",
+            "type": "TEXT",
+            "notNull": false,
+            "primaryKey": 0,
+            "defaultValue": null
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "idx_pdf_ink_erasure_stroke",
+            "sql": "CREATE INDEX idx_pdf_ink_erasure_stroke ON pdf_ink_erasures(stroke_id, erasure_id)"
+          }
+        ],
+        "triggers": [],
+        "identity": "natural",
+        "allocator": "pdf_ink_erasures",
+        "primaryKey": ["erasure_id"],
+        "keyFields": ["erasure_id"],
+        "fields": [
+          {
+            "id": "$ref:[\"stroke_id\"]",
+            "columns": ["stroke_id"],
+            "reference": { "table": "pdf_ink_strokes", "columns": ["stroke_id"], "retains": true }
+          },
+          { "id": "erasure_id", "columns": ["erasure_id"] },
+          { "id": "mask", "columns": ["mask"] }
+        ],
+        "groups": [["$ref:[\"stroke_id\"]", "mask"], ["erasure_id"]],
+        "triggerRoles": {},
+        "columnScopes": {},
+        "columnDefaults": {}
+      },
+      {
+        "name": "pdf_ink_strokes",
+        "sql": "CREATE TABLE pdf_ink_strokes (\n        stroke_id TEXT NOT NULL PRIMARY KEY,\n        pdf_id INTEGER NOT NULL,\n        source_hash TEXT NOT NULL,\n        page_num INTEGER NOT NULL,\n        create_time INTEGER NOT NULL,\n        ink TEXT NOT NULL,\n        dx REAL NOT NULL DEFAULT 0,\n        dy REAL NOT NULL DEFAULT 0,\n        placement TEXT NOT NULL\n      )",
+        "columns": [
+          {
+            "name": "stroke_id",
+            "type": "TEXT",
+            "notNull": true,
+            "primaryKey": 1,
+            "defaultValue": null
+          },
+          {
+            "name": "pdf_id",
+            "type": "INTEGER",
+            "notNull": true,
+            "primaryKey": 0,
+            "defaultValue": null
+          },
+          {
+            "name": "source_hash",
+            "type": "TEXT",
+            "notNull": true,
+            "primaryKey": 0,
+            "defaultValue": null
+          },
+          {
+            "name": "page_num",
+            "type": "INTEGER",
+            "notNull": true,
+            "primaryKey": 0,
+            "defaultValue": null
+          },
+          {
+            "name": "create_time",
+            "type": "INTEGER",
+            "notNull": true,
+            "primaryKey": 0,
+            "defaultValue": null
+          },
+          { "name": "ink", "type": "TEXT", "notNull": true, "primaryKey": 0, "defaultValue": null },
+          { "name": "dx", "type": "REAL", "notNull": true, "primaryKey": 0, "defaultValue": "0" },
+          { "name": "dy", "type": "REAL", "notNull": true, "primaryKey": 0, "defaultValue": "0" },
+          {
+            "name": "placement",
+            "type": "TEXT",
+            "notNull": true,
+            "primaryKey": 0,
+            "defaultValue": null
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "idx_pdf_ink_page",
+            "sql": "CREATE INDEX idx_pdf_ink_page ON pdf_ink_strokes(pdf_id, source_hash, page_num, create_time, stroke_id)"
+          }
+        ],
+        "triggers": [],
+        "identity": "natural",
+        "allocator": "pdf_ink_strokes",
+        "primaryKey": ["stroke_id"],
+        "keyFields": ["stroke_id"],
+        "fields": [
+          {
+            "id": "$ref:[\"pdf_id\"]",
+            "columns": ["pdf_id"],
+            "reference": { "table": "pdfs", "columns": ["id"], "retains": true }
+          },
+          { "id": "create_time", "columns": ["create_time"] },
+          { "id": "dx", "columns": ["dx"] },
+          { "id": "dy", "columns": ["dy"] },
+          { "id": "ink", "columns": ["ink"] },
+          { "id": "page_num", "columns": ["page_num"] },
+          { "id": "placement", "columns": ["placement"] },
+          { "id": "source_hash", "columns": ["source_hash"] },
+          { "id": "stroke_id", "columns": ["stroke_id"] }
+        ],
+        "groups": [
+          ["$ref:[\"pdf_id\"]", "create_time", "ink", "page_num", "source_hash"],
+          ["dx", "dy", "placement"],
+          ["stroke_id"]
+        ],
+        "triggerRoles": {},
+        "columnScopes": {},
+        "columnDefaults": {}
+      },
+      {
         "name": "pdfs",
         "sql": "CREATE TABLE pdfs (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            create_time INTEGER NOT NULL,\n            update_time INTEGER NOT NULL,\n            tags TEXT,\n            content TEXT,\n            is_local INTEGER NOT NULL,\n            category TEXT DEFAULT 'default',\n            file_name TEXT,\n            file_path TEXT,\n            remote_url TEXT,\n            page_count INTEGER,\n            last_open_time INTEGER,\n            last_page INTEGER,\n            title TEXT,\n            reading_status TEXT NOT NULL DEFAULT 'unread' CHECK(reading_status IN ('unread','reading','done','archived')),\n            author TEXT,\n            pub_year INTEGER,\n            venue TEXT,\n            summary TEXT,\n            doi TEXT,\n            content_hash TEXT\n        )",
         "columns": [
@@ -7270,6 +7408,8 @@
               { "targetTable": "library_identity", "required": false },
               { "targetTable": "pdf_annotations", "required": false },
               { "targetTable": "pdf_bookmarks", "required": false },
+              { "targetTable": "pdf_ink_erasures", "required": false },
+              { "targetTable": "pdf_ink_strokes", "required": false },
               { "targetTable": "pdfs", "required": false },
               { "targetTable": "plugin_entities", "required": false },
               { "targetTable": "plugin_links", "required": false },
@@ -12607,11 +12747,11 @@
     ]
   },
   "source": {
-    "sql": "0d9897081c0b70e48ce9d883655f2026522eb9ad",
-    "replicaSql": "9cdf27d0a27b81ec73fb36777b754e2f732eb97b",
-    "material": "508be7d401027dce4ba2b290d528d6497ec4e49872af7f4ffe9417d7015a92cc",
+    "sql": "978bcef41e528a5d6fd68a25cb5eb74cabdc2ca8",
+    "replicaSql": "7890d85359f2cd93c46d93382194ca1b5f7279e0",
+    "material": "4ad9af51e1c85117a6dc9386425c115ef2769c7a9d7001a36d46b9289e2fd478",
     "migrations": "dc535beb10ad8592ed628d1d3fe6d3f01fc35f0c7d70d35836951aa3b7f9149c",
-    "desktopMigrations": "a2a7e59ca9c7ee0e84064652618d592d58e2e77d6b6e83719ba153afb4a8a81b"
+    "desktopMigrations": "a853f3fe2370b387cea1b68daaa3b757fc6e27e2042b517f573ff49ca4591ec9"
   },
   "nullableColumns": [
     {

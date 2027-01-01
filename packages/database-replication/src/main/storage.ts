@@ -1,3 +1,4 @@
+import { pdfInkValidator, validateIncomingPdfInk } from "./pdf-ink";
 import { localDate } from "./task-time";
 import { taskRecurrenceProjection } from "./task-recurrence-projection";
 import { entityRetentionProjection } from "./retained-references";
@@ -60,6 +61,7 @@ export function mainReplicaStoreOptions(
   | "localRoots"
   | "admitMaintenancePublication"
   | "planMaintenanceRecovery"
+  | "validateIncoming"
   | "prepareApply"
   | "deferApply"
   | "readAdmission"
@@ -90,6 +92,8 @@ export function mainReplicaStoreOptions(
   });
   return {
     metadataStorage: 2,
+    validateIncoming:
+      policies.pdf_ink_strokes || policies.pdf_ink_erasures ? validateIncomingPdfInk : undefined,
     replayDisjoint: replayWhiteboardEdits,
     replayByRow(event) {
       return event.mutations.every(m => {
@@ -182,6 +186,8 @@ export function mainReplicaStoreOptions(
                 ? entityRetentionProjection(database, profile, scope)
                 : undefined;
             const shared = entities ? { isLocal: () => false, ...scope, entities } : scope;
+            const validateInk = pdfInkValidator(database, profile);
+            if (validateInk) scope?.onAudit?.(validateInk);
             const projections = factories.map(create => create(database, profile, shared));
             const recurrence = projections[types.indexOf("task-recurrence")];
             return {
@@ -201,9 +207,11 @@ export function mainReplicaStoreOptions(
                 ),
               tables: [...new Set(projections.flatMap(projection => projection.tables))],
               validateQueued(changes) {
+                validateInk?.(changes);
                 for (const projection of projections) projection.validateQueued?.(changes);
               },
               apply(changes, source, logicalTables) {
+                validateInk?.(changes);
                 entities?.begin();
                 const changed = new Set(
                   projections.flatMap(projection =>

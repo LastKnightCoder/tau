@@ -1,5 +1,5 @@
 import type { MobileCaptureStorage } from "./replica-worker/storage";
-import wasmUrl from "@sqlite.org/sqlite-wasm/sqlite3.wasm?url";
+import { createMobileReplicaRuntime } from "./replica-worker/sqlite";
 import { Buffer } from "@tau/database-replication/bytes";
 import {
   CapturedSourcePlanner,
@@ -9,7 +9,6 @@ import {
   type CapturedSourceReceipt,
 } from "@tau/database-replication/captured-source";
 import { inlineCaptureRecovery } from "@tau/database-replication/main/inline-capture";
-import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { invoke } from "@tauri-apps/api/core";
 import { trackLibraryRequest } from "./ipc-requests";
 import { createMobileDeltaSpool, transferMobileReplicaChanges } from "./replica-changeset-transfer";
@@ -62,7 +61,7 @@ export async function createMobileCapturePlanner(
     check();
     return result;
   };
-  const runtime = storage?.runtime ?? (await WasmReplicaRuntime.create({ wasmUrl }));
+  const runtime = storage?.runtime ?? (await createMobileReplicaRuntime());
   check();
   const yieldToHost = () => yieldReplicaWorker(upgrade?.waitForForeground);
   const storeOptions = {

@@ -19,7 +19,9 @@ export const ebooksT = mobileI18n.get(ebooksMessages).t;
 /** 只向读者呈现本地化的消息，保留原始错误供调用方判断。 */
 export function bookErrorMessage(error: unknown, fallback: string) {
   const message = error instanceof Error ? error.message : String(error);
-  if (message.includes("EBOOK_ORIGINAL_CHANGED")) return ebooksT("reader.changed");
+  if (message.includes("PDF_INK_PENDING")) return ebooksT("delete.inkPending");
+  if (message.includes("EBOOK_ORIGINAL_CHANGED") || message.includes("PDF_INK_SOURCE_CHANGED"))
+    return ebooksT("reader.changed");
   if (message.includes("EBOOK_META_CONFLICT")) return ebooksT("meta.conflict");
   if (/EBOOK_\w*CONFLICT|EBOOK_RELATED_CHANGED/.test(message)) return ebooksT("reader.conflict");
   for (const key of [

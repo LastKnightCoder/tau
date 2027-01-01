@@ -523,7 +523,7 @@ export function usePdfActions() {
       await invalidate();
     },
 
-    async remove(entry: PdfEntry) {
+    async remove(entry: PdfEntry, expectedInk?: string) {
       const startedAt = Date.now();
       const context = {
         databaseName: mainDbName,
@@ -544,7 +544,7 @@ export function usePdfActions() {
           elapsedMs: Date.now() - startedAt,
         });
         stage = "delete-record";
-        const changes = await commands.removePdf(entry.id);
+        const changes = await commands.removePdf(entry.id, expectedInk);
         console.info("[pdf-delete] record.deleted", {
           ...context,
           changes,

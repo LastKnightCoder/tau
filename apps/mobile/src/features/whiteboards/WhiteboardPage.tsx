@@ -91,6 +91,7 @@ import { useMobileI18n } from "../../services/i18n-react";
 import { MobileEditorBottomToolbar } from "../cards/editorToolbar/MobileEditorBottomToolbar";
 import { createBoardText, prepareBoardText, useBoardTextToolbar } from "./BoardText";
 import { createBoardPen } from "./nativePen";
+import { refreshPenAfterTransition } from "../../services/pen-surface";
 import { BoardActions, BoardFind, type Panel, type Display } from "./BoardActions";
 import { ReferenceFace } from "./BoardReferences";
 import { BoardPdfFace, BoardPdfTurns } from "./BoardPdf";
@@ -559,6 +560,7 @@ function BoardView({ session, builtins, ink, catalog, kit }: Loaded) {
   });
 
   usePageLifecycle({
+    onEntered: refreshPenAfterTransition,
     onPause: () => {
       setPaused(true);
       pen.enable(false);

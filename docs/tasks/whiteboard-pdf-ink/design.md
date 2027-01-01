@@ -8,6 +8,8 @@
 
 ## 现状和容易误判之处
 
+下表保留早期入口与预算作对照。现行方案与验证分别见[白板手写工作区](engine.md#白板手写工作区)和 [PDF 手写接入与验收](pdf.md)。
+
 | 已核实的入口                                                                                                                                        | 现状                                                                                                            | 实施时要防的回归                                                                                                |
 | --------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | [创建手势](/packages/whiteboard/src/extensions/creators/handwrite.ts) · [指针批处理](/packages/whiteboard/src/interactions/states/CreatingState.ts) | 支持合并样本和压力。按屏幕距离 1.5 px 过滤，少于两点不创建，达到 2,000 点后停止接纳                             | 点按写不出小数点，长笔末端可能消失。批内只显示最后一次预览，仍可能多次计算轮廓                                  |
@@ -15,7 +17,7 @@
 | [画布写入](/packages/whiteboard/src/collaboration/commands.ts) · [模型预算](/packages/collaboration/src/model-limits.ts)                            | 文档模式每 256 点冲刷，抬笔补余点。每笔一个主体，至少一个分段元素                                               | 5,000 个元素、8 MiB 是整份文档预算。空板只写短笔的元素数上界为 2,500 笔，长笔、其他元素和字节预算会让可用量更低 |
 | [PDF 转换](/apps/desktop/src/features/pdfs/reader/engineAdapter.ts) · [导出](/apps/desktop/src/features/pdfs/reader/pdfExport.ts)                   | 已安装的 EmbedPDF 3.5.0 插件声明 ink 与 ink-highlight。Tau 引擎标记转换只覆盖四种文字标记，另有区域、页边和笔记 | 启用工具本身不能保证入库、索引、重开或导出。原生导入与 Tau 绘制同时生效会重影                                   |
 | [白板内阅读器](/apps/desktop/src/features/pdfs/reader/WhiteboardPdfReader.tsx) · [卡面取页](/apps/desktop/src/features/pdfs/pdfPage.ts)             | 展开复用阅读器，收起是随上次阅读页变化的位图。同书多张卡一起换页                                                | 画在当前缩略图上的圈会对到下一页。阅读进度不能充当落笔页                                                        |
-| [移动宿主](/docs/architecture/mobile.md) · [移动特性目录](/apps/mobile/src/features/)                                                               | 有 Tauri 原生插件、平板分档和页面手势。此基线没有完整 PDF 或白板业务页                                          | 原型需要真实 WebView 的层级、裁切、键盘与返回手势。现有桌面测试不覆盖平板                                       |
+| [移动宿主](/docs/architecture/mobile.md) · [移动 PDF](/apps/mobile/src/features/ebooks/reader/PdfFlowReader.tsx)                                    | 已有 PDF 阅读器和移动白板。PDF 接入前，原生笔通道按一块白板分配输入                                             | 连续阅读需锁定起笔页和可见裁切区，避免多个页面抢占同一原生通道                                                  |
 
 ## 谁接这一笔
 

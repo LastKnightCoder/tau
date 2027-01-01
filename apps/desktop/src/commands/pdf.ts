@@ -1,7 +1,11 @@
 import { invoke } from "@/electron";
+import type { PdfInkPage, PdfInkResult, PdfInkSource, PdfInkWrite } from "@tau/pdf-ink/contract";
 import {
   Pdf,
   PdfAnnotation,
+  PdfCopyRequest,
+  PdfInkActivity,
+  PdfCopyResult,
   CreatePdfAnnotation,
   PdfBookmark,
   CreatePdfBookmark,
@@ -41,8 +45,11 @@ export const getPdfById = async (id: number): Promise<Pdf> => {
   return await invoke("get-pdf-by-id", id);
 };
 
-export const removePdf = async (id: number): Promise<number> => {
-  return await invoke("delete-pdf", id);
+export const pdfDeleteImpact = (ids: number[]): Promise<{ id: number; revision: string }[]> =>
+  invoke("pdf:delete-impact", ids);
+
+export const removePdf = async (id: number, expectedInk?: string): Promise<number> => {
+  return await invoke("delete-pdf", id, expectedInk);
 };
 
 /** 列表页数据：Pdf 行 + 标注数 + 缩略图 */
@@ -119,6 +126,39 @@ export const updatePdfAnnotation = async (annotation: PdfAnnotation): Promise<Pd
 export const getPdfAnnotations = async (pdfId: number): Promise<PdfAnnotation[]> => {
   return await invoke("get-pdf-annotations", pdfId);
 };
+
+export const readPdfInkPage = (
+  source: PdfInkSource,
+  pageIndex: number,
+  expected?: string
+): Promise<PdfInkPage> => invoke("pdf:ink-page", source, pageIndex, expected);
+
+export const pdfInkActivity = (input: PdfInkActivity): Promise<void> =>
+  invoke("pdf:ink-activity", input);
+
+export const pdfInkDraftGeneration = (): Promise<string> => invoke("pdf:ink-generation");
+
+export const pendingPdfInk = (source: PdfInkSource): Promise<string[]> =>
+  invoke("pdf:ink-pending", source);
+
+export const stagePdfInk = (write: PdfInkWrite): Promise<void> => invoke("pdf:ink-stage", write);
+
+export const commitPdfInk = (write: PdfInkWrite & { reader?: string }): Promise<PdfInkResult> =>
+  invoke("pdf:ink-commit", write);
+
+export interface PdfInkExport {
+  records: PdfAnnotation[];
+  pages: { pageIndex: number; digest: string; visible: boolean }[];
+}
+
+export const getPdfInkExport = (source: PdfInkSource): Promise<PdfInkExport> =>
+  invoke("pdf:ink-export", source);
+
+export const savePdfCopy = (input: PdfCopyRequest): Promise<PdfCopyResult> =>
+  invoke("pdf:save-copy", input);
+
+export const cancelPdfCopy = (requestId: string): Promise<void> =>
+  invoke("pdf:cancel-copy", requestId);
 
 export const removePdfAnnotation = async (id: number): Promise<number> => {
   return await invoke("delete-pdf-annotation", id);

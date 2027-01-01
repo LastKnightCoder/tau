@@ -5,6 +5,8 @@ class InkTrace {
   let id: Int
   let spec: InkLayout
   let start: TimeInterval
+  var units: CGFloat
+  var pageClip: CGRect?
   private var path = CGMutablePath()
   private var tail: CGMutablePath?
   private(set) var strokeArea = CGRect.null
@@ -15,6 +17,7 @@ class InkTrace {
     self.id = id
     self.spec = layout
     self.start = start
+    self.units = layout.units
   }
 
   func filter(_ geometry: inout [Float]) -> Bool {
@@ -116,7 +119,7 @@ class InkTrace {
   }
 
   func markerBounds(from offset: Int, width: CGFloat) -> CGRect {
-    let scale = width / spec.units
+    let scale = width / units
     var area = CGRect.null
     for i in stride(from: max(0, offset - 4), to: cooked.count, by: 4) {
       let x = CGFloat(cooked[i])

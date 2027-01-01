@@ -7,6 +7,7 @@
 
 import { useEffect, useMemo, useRef } from "react";
 import { ChevronDown, ChevronUp, Columns2, LocateFixed, Minus, Plus, Rows2, X } from "lucide-react";
+import type { PageContextValue } from "@embedpdf/react/runtime";
 import { AnnotationLayer } from "@embedpdf/react/annotation";
 import { RenderLayer } from "@embedpdf/react/render";
 import { Scrollbar, Stage, useStage, useStageState } from "@embedpdf/react/stage";
@@ -18,6 +19,7 @@ import { SPLIT_STAGE_TOKEN, overlayProps } from "../readerContext";
 import type { SplitDirection } from "../readerPrefs";
 
 export interface SplitViewPaneProps {
+  renderInk?: (page: PageContextValue) => React.ReactNode;
   initialPageIndex: number;
   primaryPage: number;
   totalPages: number;
@@ -31,6 +33,7 @@ export interface SplitViewPaneProps {
 const ICON = { size: 14, strokeWidth: 1.8 } as const;
 
 export function SplitViewPane({
+  renderInk,
   initialPageIndex,
   primaryPage,
   totalPages,
@@ -79,7 +82,10 @@ export function SplitViewPane({
     direction === "vertical" ? pdfText("split.switchHorizontal") : pdfText("split.switchVertical");
 
   return (
-    <div className="bg-surface-hover flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+    <div
+      data-pdf-reader-secondary=""
+      className="bg-surface-hover flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+    >
       <div
         {...overlayProps}
         className="bg-surface border-line-2 flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b px-2.5 [&>*]:shrink-0"
@@ -183,6 +189,7 @@ export function SplitViewPane({
                 <RenderLayer />
               </div>
               <AnnotationLayer />
+              {renderInk?.(pageCtx)}
               {areaList.length > 0 && (
                 <div className="pointer-events-none absolute inset-0 z-[2]">
                   {areaList.map(record => {

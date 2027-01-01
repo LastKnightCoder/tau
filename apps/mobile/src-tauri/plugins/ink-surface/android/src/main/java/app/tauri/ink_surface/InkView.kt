@@ -18,6 +18,7 @@ import kotlin.math.roundToInt
 class InkLayout {
     var epoch = 0
     var occlusion: FloatArray? = null
+    var regions: FloatArray? = null
     var x = 0f
     var y = 0f
     var width = 0f
@@ -67,7 +68,7 @@ class InkView(context: Context) : View(context) {
         val nextY = web.y + web.height * layout.y
         // 缩放回执可能晚于落笔。画布区域不变时，当前笔继续使用落笔时的采样单位。
         if (!layout.enabled || this.parent !== parent || width != nextWidth || height != nextHeight ||
-            x != nextX || y != nextY) cancel()
+            x != nextX || y != nextY) interrupt()
         if (this.parent !== parent) {
             (this.parent as? ViewGroup)?.removeView(this)
             parent.addView(this)
@@ -112,7 +113,8 @@ class InkView(context: Context) : View(context) {
 
     private fun drawStroke(canvas: Canvas, trace: InkTrace) {
         canvas.save()
-        val ratio = width / trace.spec.units
+        trace.pageClip?.let { canvas.clipRect(it) }
+        val ratio = width / trace.units
         canvas.scale(ratio, ratio)
         trace.fill(canvas)
         canvas.restore()
@@ -120,7 +122,11 @@ class InkView(context: Context) : View(context) {
 
     override fun onWindowFocusChanged(focus: Boolean) {
         super.onWindowFocusChanged(focus)
-        if (!focus) cancel()
+        if (!focus) interrupt()
+    }
+
+    private fun interrupt() {
+        if (current?.pageClip != null) finish() else cancel()
     }
 
     private fun cancel() {
@@ -156,7 +162,7 @@ class InkView(context: Context) : View(context) {
     private fun sample(event: MotionEvent, index: Int) {
         val trace = current ?: return
         if (width == 0 || index < 0) return
-        val ratio = trace.spec.units / width
+        val ratio = trace.units / width
         val rows = FloatArray((event.historySize + 1) * 4)
         var used = 0
         fun collect(localX: Float, localY: Float, pressure: Float, tick: Long) {
@@ -206,11 +212,30 @@ class InkView(context: Context) : View(context) {
                     sampleOwner(event)
                 } else {
                     if (!event.isPen(index) || !acceptsPenAt(event.getX(index), event.getY(index))) return false
+                    val trace = InkTrace(sequence + 1, layout, event.eventTime * 1_000_000L)
+                    var region = -1
+                    layout.regions?.let { pages ->
+                        if (pages.size % 5 != 0) return false
+                        for (i in pages.indices step 5) {
+                            val page = RectF(
+                                pages[i] * width, pages[i + 1] * height,
+                                (pages[i] + pages[i + 2]) * width, (pages[i + 1] + pages[i + 3]) * height
+                            )
+                            if (page.contains(event.getX(index), event.getY(index)) && pages[i + 4] > 0) {
+                                region = i / 5
+                                trace.pageClip = page
+                                trace.units = pages[i + 4]
+                                break
+                            }
+                        }
+                        if (region < 0) return false
+                    }
                     requestUnbufferedDispatch(event)
                     parent.requestDisallowInterceptTouchEvent(true)
                     owner = event.getPointerId(index)
-                    current = InkTrace(++sequence, layout, event.eventTime * 1_000_000L)
-                    channel?.sendObject(mapOf("kind" to "begin", "epoch" to layout.epoch, "id" to sequence))
+                    sequence++
+                    current = trace
+                    channel?.sendObject(mapOf("kind" to "begin", "epoch" to layout.epoch, "id" to sequence, "region" to region))
                     sample(event, index)
                 }
             }

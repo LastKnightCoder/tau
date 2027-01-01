@@ -3,12 +3,13 @@ import { copyReaderText, copyReaderImage } from "./bookClipboard";
 import { bookErrorMessage, ebooksT } from "./i18n";
 import { DocumentIntent } from "./documentIntent";
 import { useLockFn, useMemoizedFn } from "ahooks";
-import { usePageLifecycle } from "../../router";
+import { useBackHandler, usePageGuard, usePageLifecycle } from "../../router";
 import { prepareTxtResplit } from "@tau/epub-engine/resplit";
 import {
   captureContentWriteContext,
   assertContentWriteContext,
 } from "../../services/content-write-context";
+import { refreshPenAfterTransition } from "../../services/pen-surface";
 import { useLinkedChatState } from "../../hooks/useLinkedChatState";
 import { bookChatSource, type ReadingPosition } from "./bookChatSource";
 import type { PdfToolbarPosition } from "./reader/PdfTouchSelection";
@@ -32,6 +33,7 @@ import {
   Columns2,
   Copy,
   Crop,
+  PenTool,
   Download,
   FileText,
   Highlighter,
@@ -246,6 +248,15 @@ export function EbookDetailPage({
   const pdfPageCount = renderedPageCount || book?.pageCount || 1;
   const [pdfZoomPct, setPdfZoomPct] = useState(100);
   const [pdfSnipActive, setPdfSnipActive] = useState(false);
+  const [inkActive, setInkActive] = useState(false);
+  const [inkToolbar, setInkToolbar] = useState<HTMLDivElement | null>(null);
+  const exitInk = useMemoizedFn(() => setInkActive(false));
+  usePageGuard(() => pdfRef.current?.flushInk() ?? true);
+  useBackHandler(() => {
+    if (!inkActive) return false;
+    exitInk();
+    return true;
+  });
   const [pdfToolbarPosition, setPdfToolbarPosition] = useState<PdfToolbarPosition>("top");
   const [pdfSpread, setPdfSpread] = useState(false);
   const [pendingPdfSnip, setPendingPdfSnip] = useState<{
@@ -322,6 +333,7 @@ export function EbookDetailPage({
     }
     let cancelled = false;
     setReady(false);
+    setInkActive(false);
     setHudVisible(true);
     setBytesLoading(true);
     setDownloadError(null);
@@ -502,7 +514,9 @@ export function EbookDetailPage({
     progressTimerRef.current = window.setTimeout(() => void flushProgress(), 900);
   };
   usePageLifecycle({
+    onEntered: refreshPenAfterTransition,
     onPause: () => {
+      setInkActive(false);
       intent.cancel();
       quickRequest.cancel();
       setQuickAi(prev =>
@@ -1048,6 +1062,7 @@ export function EbookDetailPage({
   };
 
   const activeToolbarVisible =
+    !inkActive &&
     ready &&
     Boolean(selectedAnn || pendingEpubSel || pendingPdfSel) &&
     (kind !== "pdf" || (!pdfSnipActive && pdfToolbarPosition !== "hidden"));
@@ -1144,7 +1159,11 @@ export function EbookDetailPage({
     >
       {showHud && (
         <PageHeader>
-          <PageHeaderButton icon={<ChevronLeft />} onClick={onBack} aria-label={t("back")} />
+          <PageHeaderButton
+            icon={<ChevronLeft />}
+            onClick={inkActive ? exitInk : onBack}
+            aria-label={t("back")}
+          />
 
           {isWide && !bytesPending && (
             <PageHeaderButton
@@ -1501,6 +1520,19 @@ export function EbookDetailPage({
                   <PdfFlowReader
                     key={fileKey}
                     ref={pdfRef}
+                    inkActive={inkActive && phase === "active"}
+                    inkBlocked={
+                      moreOpen ||
+                      typoOpen ||
+                      metaOpen ||
+                      exportOpen ||
+                      linkDocOpen ||
+                      !!editingNoteAnn ||
+                      quickAi.open ||
+                      (!isWide && (leftOpen || rightOpen))
+                    }
+                    inkToolbar={inkToolbar}
+                    onExitInk={exitInk}
                     book={book}
                     source={source}
                     annotations={annotations}
@@ -1963,132 +1995,159 @@ export function EbookDetailPage({
             </button>
           </div>
 
-          <div
-            className={cn(
-              "flex items-center",
-              isPhone ? "justify-between gap-1" : "justify-center gap-4"
-            )}
-          >
-            <button
-              type="button"
-              onClick={() => setLeftOpen(v => !v)}
+          {inkActive ? (
+            <div ref={setInkToolbar} className="w-full min-w-0" />
+          ) : (
+            <div
               className={cn(
-                "flex flex-col items-center gap-0.5 rounded-[10px] py-1 text-[11px] font-semibold whitespace-nowrap transition-colors",
-                isPhone ? "min-w-0 flex-1 px-1" : "min-w-[60px] px-2",
-                leftOpen ? "bg-accent-soft text-accent-text" : "text-ink-2 hover:bg-hover"
+                "flex items-center",
+                isPhone ? "justify-between gap-1" : "justify-center gap-4"
               )}
             >
-              <List size={18} />
-              <span>{t("reader.toc")}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setLeftOpen(v => !v)}
+                className={cn(
+                  "flex flex-col items-center gap-0.5 rounded-[10px] py-1 text-[11px] font-semibold whitespace-nowrap transition-colors",
+                  isPhone ? "min-w-0 flex-1 px-1" : "min-w-[60px] px-2",
+                  leftOpen ? "bg-accent-soft text-accent-text" : "text-ink-2 hover:bg-hover"
+                )}
+              >
+                <List size={18} />
+                <span>{t("reader.toc")}</span>
+              </button>
 
-            {kind === "pdf" ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => pdfRef.current?.cycleZoom()}
-                  className={cn(
-                    "text-ink-2 hover:bg-hover flex flex-col items-center gap-0.5 rounded-[10px] py-1 text-[11px] font-semibold whitespace-nowrap",
-                    isPhone ? "min-w-0 flex-1 px-1" : "min-w-[60px] px-2"
-                  )}
-                >
-                  <ZoomIn size={18} />
-                  <span>{pdfZoomPct}%</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPdfSnipActive(pdfRef.current?.toggleSnapshotMode() ?? false)}
-                  className={cn(
-                    "flex flex-col items-center gap-0.5 rounded-[10px] py-1 text-[11px] font-semibold whitespace-nowrap",
-                    isPhone ? "min-w-0 flex-1 px-1" : "min-w-[60px] px-2",
-                    pdfSnipActive ? "bg-accent-soft text-accent-text" : "text-ink-2 hover:bg-hover"
-                  )}
-                >
-                  <Crop size={18} />
-                  <span>{t("reader.boxSelect")}</span>
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setTypoOpen(true)}
-                  className={cn(
-                    "text-ink-2 hover:bg-hover flex flex-col items-center gap-0.5 rounded-[10px] py-1 text-[11px] font-semibold whitespace-nowrap",
-                    isPhone ? "min-w-0 flex-1 px-1" : "min-w-[60px] px-2"
-                  )}
-                >
-                  <Type size={18} />
-                  <span>{t("reader.typography")}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => prefs.toggleContinuousHighlight()}
-                  className={cn(
-                    "flex flex-col items-center gap-0.5 rounded-[10px] py-1 text-[11px] font-semibold whitespace-nowrap",
-                    isPhone ? "min-w-0 flex-1 px-1" : "min-w-[60px] px-2",
-                    prefs.continuousHighlight
-                      ? "bg-accent-soft text-accent-text"
-                      : "text-ink-2 hover:bg-hover"
-                  )}
-                >
-                  <Highlighter size={18} />
-                  <span>{t("reader.continuous")}</span>
-                </button>
-              </>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                if (rightOpen && prefs.rightTab === "note") {
-                  setRightOpen(false);
-                } else {
-                  prefs.setRightTab("note");
-                  setRightOpen(true);
-                }
-              }}
-              className={cn(
-                "relative flex flex-col items-center gap-0.5 rounded-[10px] py-1 text-[11px] font-semibold whitespace-nowrap",
-                isPhone ? "min-w-0 flex-1 px-1" : "min-w-[60px] px-2",
-                rightOpen && prefs.rightTab === "note"
-                  ? "bg-accent-soft text-accent-text"
-                  : "text-ink-2 hover:bg-hover"
+              {kind === "pdf" ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => pdfRef.current?.cycleZoom()}
+                    className={cn(
+                      "text-ink-2 hover:bg-hover flex flex-col items-center gap-0.5 rounded-[10px] py-1 text-[11px] font-semibold whitespace-nowrap",
+                      isPhone ? "min-w-0 flex-1 px-1" : "min-w-[60px] px-2"
+                    )}
+                  >
+                    <ZoomIn size={18} />
+                    <span>{pdfZoomPct}%</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPdfSnipActive(pdfRef.current?.toggleSnapshotMode() ?? false)}
+                    className={cn(
+                      "flex flex-col items-center gap-0.5 rounded-[10px] py-1 text-[11px] font-semibold whitespace-nowrap",
+                      isPhone ? "min-w-0 flex-1 px-1" : "min-w-[60px] px-2",
+                      pdfSnipActive
+                        ? "bg-accent-soft text-accent-text"
+                        : "text-ink-2 hover:bg-hover"
+                    )}
+                  >
+                    <Crop size={18} />
+                    <span>{t("reader.boxSelect")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t("reader.handwriting")}
+                    disabled={!ready}
+                    onClick={() => {
+                      if (pdfSnipActive) pdfRef.current?.toggleSnapshotMode();
+                      pdfRef.current?.clearSelection();
+                      setPdfSnipActive(false);
+                      setPendingPdfSnip(null);
+                      setPendingPdfSel(null);
+                      setSelectedAnnId(null);
+                      setInkActive(true);
+                    }}
+                    className={cn(
+                      "text-ink-2 hover:bg-hover flex flex-col items-center gap-0.5 rounded-[10px] py-1 text-[11px] font-semibold whitespace-nowrap disabled:opacity-50",
+                      isPhone ? "min-w-0 flex-1 px-1" : "min-w-[60px] px-2"
+                    )}
+                  >
+                    <PenTool size={18} />
+                    <span>{t("reader.handwriting")}</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setTypoOpen(true)}
+                    className={cn(
+                      "text-ink-2 hover:bg-hover flex flex-col items-center gap-0.5 rounded-[10px] py-1 text-[11px] font-semibold whitespace-nowrap",
+                      isPhone ? "min-w-0 flex-1 px-1" : "min-w-[60px] px-2"
+                    )}
+                  >
+                    <Type size={18} />
+                    <span>{t("reader.typography")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => prefs.toggleContinuousHighlight()}
+                    className={cn(
+                      "flex flex-col items-center gap-0.5 rounded-[10px] py-1 text-[11px] font-semibold whitespace-nowrap",
+                      isPhone ? "min-w-0 flex-1 px-1" : "min-w-[60px] px-2",
+                      prefs.continuousHighlight
+                        ? "bg-accent-soft text-accent-text"
+                        : "text-ink-2 hover:bg-hover"
+                    )}
+                  >
+                    <Highlighter size={18} />
+                    <span>{t("reader.continuous")}</span>
+                  </button>
+                </>
               )}
-            >
-              <FileText size={18} />
-              <span>{t("reader.notes")}</span>
-              {relatedDocs.length > 0 && (
-                <span className="bg-accent text-ink-inverse absolute top-0.5 right-[calc(50%-18px)] grid h-[15px] min-w-[15px] place-items-center rounded-full px-1 text-[9.5px] font-bold">
-                  {relatedDocs.length}
-                </span>
-              )}
-            </button>
 
-            {MOBILE_AI_ENABLED && (
               <button
                 type="button"
                 onClick={() => {
-                  if (rightOpen && prefs.rightTab === "ai") {
+                  if (rightOpen && prefs.rightTab === "note") {
                     setRightOpen(false);
                   } else {
-                    prefs.setRightTab("ai");
+                    prefs.setRightTab("note");
                     setRightOpen(true);
                   }
                 }}
                 className={cn(
-                  "flex flex-col items-center gap-0.5 rounded-[10px] py-1 text-[11px] font-semibold whitespace-nowrap",
+                  "relative flex flex-col items-center gap-0.5 rounded-[10px] py-1 text-[11px] font-semibold whitespace-nowrap",
                   isPhone ? "min-w-0 flex-1 px-1" : "min-w-[60px] px-2",
-                  rightOpen && prefs.rightTab === "ai"
+                  rightOpen && prefs.rightTab === "note"
                     ? "bg-accent-soft text-accent-text"
                     : "text-ink-2 hover:bg-hover"
                 )}
               >
-                <Sparkles size={18} />
-                <span>{t("reader.ai")}</span>
+                <FileText size={18} />
+                <span>{t("reader.notes")}</span>
+                {relatedDocs.length > 0 && (
+                  <span className="bg-accent text-ink-inverse absolute top-0.5 right-[calc(50%-18px)] grid h-[15px] min-w-[15px] place-items-center rounded-full px-1 text-[9.5px] font-bold">
+                    {relatedDocs.length}
+                  </span>
+                )}
               </button>
-            )}
-          </div>
+
+              {MOBILE_AI_ENABLED && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (rightOpen && prefs.rightTab === "ai") {
+                      setRightOpen(false);
+                    } else {
+                      prefs.setRightTab("ai");
+                      setRightOpen(true);
+                    }
+                  }}
+                  className={cn(
+                    "flex flex-col items-center gap-0.5 rounded-[10px] py-1 text-[11px] font-semibold whitespace-nowrap",
+                    isPhone ? "min-w-0 flex-1 px-1" : "min-w-[60px] px-2",
+                    rightOpen && prefs.rightTab === "ai"
+                      ? "bg-accent-soft text-accent-text"
+                      : "text-ink-2 hover:bg-hover"
+                  )}
+                >
+                  <Sparkles size={18} />
+                  <span>{t("reader.ai")}</span>
+                </button>
+              )}
+            </div>
+          )}
         </footer>
       )}
 

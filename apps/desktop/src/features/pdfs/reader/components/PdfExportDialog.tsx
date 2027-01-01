@@ -11,12 +11,23 @@ import { BookOpen, Check, Copy, Download, FileText, Info } from "lucide-react";
 import { useRender } from "@embedpdf/react/render";
 import { usePageList } from "@embedpdf/react/runtime";
 import { Button, Dialog, DialogBody, FilterPill, cn, toast } from "@tau/ui";
+import type { PdfInkView } from "@tau/pdf-ink";
+import { checkPdfInkDrafts } from "@tau/pdf-ink/drafts";
+import {
+  pdfInkDraftGeneration,
+  getPdfInkExport,
+  readPdfInkPage,
+  savePdfCopy,
+  cancelPdfCopy,
+} from "@/commands/pdf";
+import { useDatabaseCommands } from "@/hooks/useDatabaseCommands";
 import { saveFileWithDialog, showInFolder } from "@/commands";
 import { getWindowDatabaseConnection } from "@/services/command-context";
-import type { EHighlightColor, PdfAnnotation } from "@/types";
+import type { EHighlightColor, Pdf, PdfAnnotation } from "@/types";
 import { pdfFileTitle, pdfText, pdfValue, usePdfI18n } from "../../i18n";
 import { COLOR_SPECS, PICKABLE_COLORS, type AnnotationFilter } from "../annotationModel";
 import { getPdfEngine } from "../engine";
+import { pdfSourceFingerprint } from "../nativeAnnotationSource";
 import type { OutlineRow } from "../outline";
 import {
   DEFAULT_NOTES_OPTIONS,
@@ -35,7 +46,16 @@ import {
   type NotesExportOptions,
   type NotesGroupBy,
   type PdfExportInclude,
+  type PdfInkExportPlan,
 } from "../pdfExport";
+
+const exportCommands = {
+  pdfInkDraftGeneration,
+  getPdfInkExport,
+  readPdfInkPage,
+  savePdfCopy,
+  cancelPdfCopy,
+};
 
 export type PdfExportTab = "pdf" | "notes";
 
@@ -47,6 +67,9 @@ export interface PdfExportDialogProps {
   databaseName: string;
   fileName: string;
   fileBytes: Uint8Array | null;
+  pdf: Pdf;
+  ink: PdfInkView;
+  resolvedPath: string | null;
   getPassword?: () => string | undefined;
   records: readonly PdfAnnotation[];
   outline: readonly OutlineRow[];
@@ -73,12 +96,16 @@ export function PdfExportDialog({
   databaseName,
   fileName,
   fileBytes,
+  pdf,
+  ink,
+  resolvedPath,
   getPassword,
   records,
   outline,
 }: PdfExportDialogProps) {
   const { t } = usePdfI18n();
 
+  const { commands, connectionId } = useDatabaseCommands(exportCommands, databaseName);
   const render = useRender();
   const pages = usePageList();
   const queryClient = useQueryClient();
@@ -87,6 +114,7 @@ export function PdfExportDialog({
   const [onlyWithNotes, setOnlyWithNotes] = useState(false);
   const [colors, setColors] = useState<Set<EHighlightColor>>(() => new Set());
   const [pdfInclude, setPdfInclude] = useState<PdfExportInclude>(DEFAULT_PDF_INCLUDE);
+  const [includeInk, setIncludeInk] = useState(true);
   const [notesOptions, setNotesOptions] = useState<NotesExportOptions>(DEFAULT_NOTES_OPTIONS);
   const [busyAction, setBusyAction] = useState<"pdf" | "md" | "article" | null>(null);
   const lifetime = useRef<AbortController | null>(null);
@@ -96,7 +124,7 @@ export function PdfExportDialog({
     lifetime.current = controller;
     setBusyAction(null);
     return () => controller.abort();
-  }, []);
+  }, [databaseName, connectionId, fileBytes, pdf.id, pdf.createTime, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -105,6 +133,7 @@ export function PdfExportDialog({
     setOnlyWithNotes(next.onlyWithNotes);
     setColors(next.colors);
     setPdfInclude(DEFAULT_PDF_INCLUDE);
+    setIncludeInk(true);
   }, [open, initialTab, initialFilter]);
 
   const title = pdfFileTitle(fileName);
@@ -156,29 +185,69 @@ export function PdfExportDialog({
 
   const handleExportPdf = async () => {
     const signal = lifetime.current?.signal;
-    if (!fileBytes || busyAction || !signal || signal.aborted) return;
+    if (!fileBytes || !resolvedPath || busyAction || !signal || signal.aborted) return;
     setBusyAction("pdf");
     try {
+      let exportRecords = filtered;
+      let plan: PdfInkExportPlan | undefined;
+      if (includeInk) {
+        const { session, engine } = ink;
+        if (!session || !engine || !ink.ready || !(await session.flush())) {
+          if (!signal.aborted) toast.error(pdfText("ink.exportUnavailable"));
+          return;
+        }
+        signal.throwIfAborted();
+        const { source } = session;
+        await checkPdfInkDrafts(databaseName, await commands.pdfInkDraftGeneration(), [
+          source.pdfId,
+        ]);
+        const snapshot = await commands.getPdfInkExport(source);
+        exportRecords = filterExportRecords(snapshot.records, { onlyWithNotes, colors });
+        plan = {
+          revision: source.revision,
+          engine,
+          pages: snapshot.pages,
+          read: (index, digest) => commands.readPdfInkPage(source, index, digest),
+        };
+      }
       const bytes = await buildAnnotatedPdfBytes({
         engine: getPdfEngine(),
         fileBytes,
         password: getPassword?.(),
-        records: filtered,
+        records: exportRecords,
         include: pdfInclude,
+        ink: plan,
+        signal,
       });
       signal.throwIfAborted();
-      const result = await saveFileWithDialog({
-        defaultFileName: suggestedExportFileName(fileName, "-annotated", "pdf"),
-        filters: [{ name: "PDF", extensions: ["pdf"] }],
-        data: bytes,
-      });
+      const { id, createTime, filePath, isLocal, remoteUrl, sourceId, contentHash } = pdf;
+      const revision = ink.session?.source.revision ?? (await pdfSourceFingerprint(fileBytes));
       signal.throwIfAborted();
-      if (result.canceled || !result.filePath) return;
+      const requestId = crypto.randomUUID();
+      const cancel = () => void commands.cancelPdfCopy(requestId).catch(() => undefined);
+      signal.addEventListener("abort", cancel, { once: true });
+      const result = await commands
+        .savePdfCopy({
+          requestId,
+          original: { id, createTime, filePath, isLocal, remoteUrl, sourceId, contentHash },
+          revision,
+          resolvedPath,
+          defaultFileName: suggestedExportFileName(fileName, "-annotated", "pdf"),
+          data: bytes,
+        })
+        .finally(() => signal.removeEventListener("abort", cancel));
+      signal.throwIfAborted();
+      if (result.canceled) {
+        if (result.original) toast.error(pdfText("ink.originalPath"));
+        return;
+      }
       const savedPath = result.filePath;
       onOpenChange(false);
+      const saved = selectPdfExportRecords(exportRecords, pdfInclude);
+      const savedCount = saved.markups.length + saved.areas.length + saved.margins.length;
       toast.success(
-        pdfSelectedCount > 0
-          ? pdfText("export.pdfSavedWithCount", { count: pdfValue(pdfSelectedCount) })
+        savedCount > 0
+          ? pdfText("export.pdfSavedWithCount", { count: pdfValue(savedCount) })
           : pdfText("export.pdfSavedClean"),
         {
           action: {
@@ -189,6 +258,10 @@ export function PdfExportDialog({
       );
     } catch (error) {
       if (signal.aborted) return;
+      if (/PDF_INK_/.test(String(error))) {
+        toast.error(pdfText("ink.exportUnavailable"));
+        return;
+      }
       console.error("[pdf-export] 导出 PDF 失败", error);
       toast.error(pdfText("export.pdfFailed"));
     } finally {
@@ -309,9 +382,11 @@ export function PdfExportDialog({
   const busy = busyAction !== null;
   const impact =
     tab === "pdf"
-      ? pdfSelectedCount > 0
-        ? pdfText("export.pdfCountHint", { count: pdfValue(pdfSelectedCount) })
-        : pdfText("export.pdfCleanHint")
+      ? includeInk
+        ? pdfText("ink.impact", { count: pdfValue(pdfSelectedCount) })
+        : pdfSelectedCount > 0
+          ? pdfText("export.pdfCountHint", { count: pdfValue(pdfSelectedCount) })
+          : pdfText("export.pdfCleanHint")
       : pdfText("export.notesCountHint", { count: pdfValue(filtered.length) });
 
   const footer =
@@ -323,7 +398,7 @@ export function PdfExportDialog({
         <Button
           variant="primary"
           size="sm"
-          disabled={!fileBytes || busy}
+          disabled={!fileBytes || !resolvedPath || busy || (includeInk && !ink.ready)}
           onClick={() => void handleExportPdf()}
         >
           <Download size={14} strokeWidth={1.85} />
@@ -502,7 +577,7 @@ export function PdfExportDialog({
                   <span>
                     {pdfSelectedCount > 0
                       ? pdfText("export.pdfCompatHint")
-                      : pdfText("export.pdfEmptyCopyHint")}
+                      : pdfText(includeInk ? "ink.exportHint" : "export.pdfEmptyCopyHint")}
                   </span>
                 </div>
               </div>
@@ -529,6 +604,14 @@ export function PdfExportDialog({
                     onChange={checked => setPdfInclude(prev => ({ ...prev, margin: checked }))}
                     label={pdfText("export.includeMargin")}
                     hint={pdfText("export.includeMarginHint")}
+                  />
+                  <IncludeRow
+                    checked={includeInk}
+                    onChange={setIncludeInk}
+                    label={pdfText("ink.export")}
+                    hint={pdfText(
+                      includeInk && !ink.ready ? "ink.exportUnavailable" : "ink.exportFilter"
+                    )}
                   />
                 </div>
               </div>

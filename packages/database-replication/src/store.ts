@@ -465,6 +465,8 @@ export interface ReplicaStoreOptions {
   readonly stageReplayEvent?: (event: ReplicaEvent) => (() => ReplicaEvent) | undefined;
   readonly stageReplayFields?: (input: ReplicaEvent | LogicalRow) => void;
   readonly batchReceive?: boolean;
+  /** 只核对本帧展开后的业务格式。失败保留拒收原件，不阻断其他来源。 */
+  readonly validateIncoming?: (event: ReplicaEvent) => void;
   readonly upgradeSession?: UpgradeSession;
   readonly pageSession?: PageSession;
   readonly fileCapture?: {
@@ -793,6 +795,7 @@ export class ReplicaStore {
   }
   readonly #planMaintenanceRecovery: ReplicaStoreOptions["planMaintenanceRecovery"];
   readonly #maintenanceAdmission: ReplicaStoreOptions["admitMaintenancePublication"];
+  readonly #validateIncoming: ReplicaStoreOptions["validateIncoming"];
   readonly #prepareApply: ReplicaStoreOptions["prepareApply"];
   readonly #deferApply: ReplicaStoreOptions["deferApply"];
   #preparingApply = false;
@@ -965,6 +968,7 @@ export class ReplicaStore {
     this.#onReconcileNeeded = options.onReconcileNeeded;
     this.#planMaintenanceRecovery = options.planMaintenanceRecovery;
     this.#maintenanceAdmission = options.admitMaintenancePublication;
+    this.#validateIncoming = options.validateIncoming;
     this.#prepareApply = options.prepareApply;
     this.#deferApply = options.deferApply;
     this.#rootPolicies = structuredClone(policies);
@@ -4477,6 +4481,7 @@ export class ReplicaStore {
       event = this.#history.convert(original, this.limits);
       if (event.source !== this.configuration.source || event.epoch !== this.configuration.epoch)
         throw new Error("复制包属于其他资料库或分支");
+      this.#validateIncoming?.(event);
     } catch (error) {
       if (error instanceof Error && error.message === "REPLICA_FIELD_PENDING") throw error;
       status = error instanceof UnsupportedReplicaProtocol ? "incompatible" : "invalid";
