@@ -1,0 +1,40 @@
+{
+  "name": "@tau/pdf-ink",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./contract": "./src/contract.ts",
+    "./drafts": "./src/drafts.ts",
+    "./export": "./src/export.ts",
+    "./styles.css": "./src/styles.css"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tau/db-schema": "workspace:*",
+    "@tau/ink": "workspace:*",
+    "@tau/i18n": "workspace:*",
+    "lucide-react": "^0.468.0"
+  },
+  "peerDependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.2.1",
+    "@types/react": "19.2.0",
+    "@types/react-dom": "19.2.0",
+    "jsdom": "^24.1.3",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "typescript": "7.0.2",
+    "vite": "8.3.5",
+    "vitest": "^3.2.4"
+  }
+}

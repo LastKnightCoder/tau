@@ -186,6 +186,13 @@ export default defineConfig(async ({ mode }) => {
         "lucide-react",
       ],
       alias: {
+        // Android 的 Worker 请求不经过 WebView 本地资源拦截器，SQLite 随 Worker 一起装载。
+        ...(process.env.TAURI_ENV_PLATFORM === "android"
+          ? {
+              "@sqlite.org/sqlite-wasm/sqlite3.wasm?url":
+                "@sqlite.org/sqlite-wasm/sqlite3.wasm?url&inline",
+            }
+          : {}),
         ...(bundledIndex ? { "@/config/bundledPlugins": bundledIndex } : {}),
         ...(replicaApplication
           ? {

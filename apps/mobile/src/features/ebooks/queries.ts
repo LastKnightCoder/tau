@@ -28,7 +28,6 @@ import {
   type BookCreateRelatedDocPayload,
   type BookKind,
   type BookListResponse,
-  type BookRef,
   type BookUpdateMetaPayload,
 } from "../../services/ebooks";
 import { activeDatabase, databaseReplacementState } from "../../services/database-runtime";
@@ -212,8 +211,8 @@ export function useEbookMutations() {
       onSuccess: () => invalidateList(),
     }),
     deleteBatchMutation: useBookMutation({
-      mutationFn: (refs: BookRef[]) => deleteBooksBatch(refs),
-      onSuccess: (_, refs) => {
+      mutationFn: deleteBooksBatch,
+      onSuccess: (_, { refs }) => {
         const removed = new Set(refs.map(ref => ref.kind + ":" + ref.id));
         const list = queryClient.getQueryData<BookListResponse>(ebooksQueryKeys.list());
         for (const book of list?.items ?? []) if (removed.has(book.key)) evictBookCache(book);

@@ -351,14 +351,21 @@ export function EbooksPage({ onBack, onOpenBook }: EbooksPageProps) {
 
   const handleConfirmDelete = async () => {
     const refs = pendingDeleteRefs;
-    if (!refs.length || refs.some(ref => !visibleKeys.has(ref.kind + ":" + ref.id))) return;
+    if (
+      !deleteImpact ||
+      !refs.length ||
+      refs.some(ref => !visibleKeys.has(ref.kind + ":" + ref.id))
+    )
+      return;
     try {
-      await deleteBatchMutation.mutateAsync(refs);
+      await deleteBatchMutation.mutateAsync({ refs, impact: deleteImpact });
       toast.success(ebooksT("batch.deleted", { count: refs.length }));
       setDeleteImpact(null);
       setPendingDeleteRefs([]);
       exitSelection();
     } catch (err) {
+      setDeleteImpact(null);
+      setPendingDeleteRefs([]);
       toast.error(bookErrorMessage(err, ebooksT("delete.failed")));
     }
   };
@@ -1169,7 +1176,7 @@ export function EbooksPage({ onBack, onOpenBook }: EbooksPageProps) {
       <MobileConfirmDialog
         open={deleteImpact !== null && pendingDeleteRefs.length > 0}
         title={t("batch.deleteTitle", { count: deleteImpact?.bookCount ?? 0 })}
-        description={t("batch.deleteDesc", {
+        description={t(deleteImpact?.pdfCount ? "batch.deletePdfDesc" : "batch.deleteDesc", {
           annotations: deleteImpact?.annotationCount ?? 0,
           bookmarks: deleteImpact?.bookmarkCount ?? 0,
         })}

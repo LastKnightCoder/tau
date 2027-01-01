@@ -13,7 +13,7 @@ import {
 import { replicaProfileWitness } from "@tau/database-replication/schema-history";
 import { buildReplicaArchive } from "@tau/database-replication/archive-baseline";
 import { throttleReplicaProgress } from "@tau/database-replication/progress";
-import wasmUrl from "@sqlite.org/sqlite-wasm/sqlite3.wasm?url";
+import { createMobileReplicaRuntime } from "./sqlite";
 import type { ReplicaBootstrapObservation } from "@tau/database-replication/bootstrap";
 import { archiveJoins, prepareReplicaBootstrap } from "@tau/database-replication/bootstrap";
 import { Buffer } from "@tau/database-replication/bytes";
@@ -37,7 +37,6 @@ import {
 } from "@tau/database-replication/rollup-join";
 import { replicaRollupObjectRoot } from "@tau/database-replication/rollup-transfer";
 import { ReplicaStore, type ReplicaStoreOptions } from "@tau/database-replication/store";
-import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { canonicalJson, type LogicalRow } from "@tau/db-schema/replication";
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import type { ReplicaInvoke } from "../replica-capture";
@@ -477,7 +476,7 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
               return observation as ReplicaBootstrapObservation;
             },
             async createDriver(image) {
-              const runtime = await WasmReplicaRuntime.create({ wasmUrl });
+              const runtime = await createMobileReplicaRuntime();
               return runtime.open(image);
             },
             commit: input =>

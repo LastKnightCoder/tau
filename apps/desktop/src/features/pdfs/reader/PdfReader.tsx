@@ -160,10 +160,18 @@ export function PdfReaderView(props: PdfReaderViewProps) {
     subscribeDatabaseConnections,
     () => getDatabaseConnection(database)?.connectionId
   );
+  const pdf = useMemo(
+    () =>
+      props.pdf.sourceId || !props.file.sourceId
+        ? props.pdf
+        : { ...props.pdf, sourceId: props.file.sourceId },
+    [props.pdf, props.file.sourceId]
+  );
   return (
     <PdfReaderSession
-      key={`${database}:${connectionId}:${props.pdf.id}-${props.pdf.updateTime}`}
+      key={`${database}:${connectionId}:${props.pdf.id}-${props.pdf.updateTime}:${props.file.version ?? 0}`}
       {...props}
+      pdf={pdf}
     />
   );
 }
@@ -236,6 +244,8 @@ function PdfReaderSession({ pdf, file, index, ...layout }: PdfReaderViewProps) {
         <ReaderLayout
           pdf={pdf}
           resolvedPath={file.resolvedPath}
+          fallback={file.fallback}
+          reloadFile={file.reload}
           fileBytes={file.bytes}
           mainDbName={database}
           index={index}

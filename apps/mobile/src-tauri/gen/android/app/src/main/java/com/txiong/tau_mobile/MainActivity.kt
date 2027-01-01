@@ -19,6 +19,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.webkit.ServiceWorkerClientCompat
+import androidx.webkit.ServiceWorkerControllerCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.File
@@ -39,7 +41,10 @@ private const val INCOMING_MAX_BYTES = 5L * 1024 * 1024
 private const val SHARE_MAX_FILE_BYTES = 50L * 1024 * 1024
 private const val SHARE_MAX_STREAMS = 14
 
-private class AssetRangeWebViewClient(private val delegate: RustWebViewClient) : WebViewClient() {
+private class AssetRangeWebViewClient(
+  private val delegate: RustWebViewClient,
+  private val documentReady: (WebView) -> Unit
+) : WebViewClient() {
   override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
     val response = delegate.shouldInterceptRequest(view, request) ?: return null
     if (request.url.host != "asset.localhost" || response.statusCode != 206) return response
@@ -72,13 +77,47 @@ private class AssetRangeWebViewClient(private val delegate: RustWebViewClient) :
   override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) =
     delegate.onPageStarted(view, url, favicon)
 
-  override fun onPageFinished(view: WebView, url: String) = delegate.onPageFinished(view, url)
+  override fun onPageFinished(view: WebView, url: String) {
+    delegate.onPageFinished(view, url)
+    documentReady(view)
+  }
 
   override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) =
     delegate.onReceivedError(view, request, error)
 }
 
+// Android WebView 对独立 Worker 的子请求不调用页面的 WebViewClient。
+// 只把本窗口的两个复制端口交还 Wry，租约、范围和字节上限仍由原生协议校验。
+private class ReplicaWorkerClient(webView: WebView, client: RustWebViewClient) : ServiceWorkerClientCompat() {
+  private val view = WeakReference(webView)
+  private val delegate = WeakReference(client)
+
+  override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
+    val url = request.url
+    val method = when (url.host) {
+      "taupages.localhost" -> "GET"
+      "tauplan.localhost" -> "POST"
+      else -> return null
+    }
+    fun reject() = WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), null)
+    val origin = request.requestHeaders.entries.firstOrNull { it.key.equals("Origin", true) }?.value
+    if (url.path != "/io" || url.encodedAuthority != url.host || url.query != null ||
+        (url.scheme != "http" && url.scheme != "https") ||
+        (request.method != method && request.method != "OPTIONS") ||
+        (origin != "http://tauri.localhost" && origin != "https://tauri.localhost" &&
+         !(BuildConfig.DEBUG && origin == "http://localhost:2420"))) return reject()
+    val web = view.get() ?: return reject()
+    return delegate.get()?.shouldInterceptRequest(web, request) ?: reject()
+  }
+
+  fun close() {
+    view.clear()
+    delegate.clear()
+  }
+}
+
 class MainActivity : TauriActivity() {
+  private var replicaWorker: ReplicaWorkerClient? = null
   private var appWebView: WebView? = null
   private data class VideoWindowState(val policy: Int, val barsBehavior: Int)
   private var beforeVideoFullscreen: VideoWindowState? = null
@@ -116,13 +155,36 @@ class MainActivity : TauriActivity() {
     webView.post {
       if (WebViewFeature.isFeatureSupported(WebViewFeature.GET_WEB_VIEW_CLIENT)) {
         val client = WebViewCompat.getWebViewClient(webView)
-        if (client is RustWebViewClient) webView.webViewClient = AssetRangeWebViewClient(client)
+        if (client is RustWebViewClient) {
+          webView.webViewClient = AssetRangeWebViewClient(client, ::replayInsets)
+          if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) &&
+              WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)) {
+            replicaWorker?.close()
+            replicaWorker = ReplicaWorkerClient(webView, client)
+            ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(replicaWorker)
+          }
+        }
       }
+      replayInsets(webView)
     }
     // 页面内滚动由前端容器承担，禁止 IME 再平移整个 WebView，避免固定层与触点错位。
     webView.setOnScrollChangeListener { view, scrollX, scrollY, _, _ ->
       if (scrollX != 0 || scrollY != 0) view.scrollTo(0, 0)
     }
+  }
+
+  private fun replayInsets(webView: WebView) {
+    if (webView !== appWebView) return
+    // 系统栏可能早于文档就绪，同样的值也必须写入新页面。
+    lastSafeInsets = ""
+    lastKeyboardBounds = null
+    ViewCompat.requestApplyInsets(window.decorView)
+  }
+
+  override fun onDestroy() {
+    replicaWorker?.close()
+    replicaWorker = null
+    super.onDestroy()
   }
 
   override fun onResume() {
@@ -210,6 +272,7 @@ class MainActivity : TauriActivity() {
 
   // 系统栏占位写入 --native-safe-*，供不支持 env(safe-area-inset-*) 的 WebView 兜底；--kb-* 由前端 Provider 统一写入
   private fun publishSafeInsets(top: Int, bottom: Int) {
+    val webView = appWebView ?: return
     val key = "$top:$bottom"
     if (key == lastSafeInsets) {
       return
@@ -225,9 +288,8 @@ class MainActivity : TauriActivity() {
         } catch (_) {}
       })();
     """.trimIndent()
-    val webView = appWebView
-    webView?.post {
-      webView.evaluateJavascript(js, null)
+    webView.post {
+      if (webView === appWebView) webView.evaluateJavascript(js, null)
     }
   }
 

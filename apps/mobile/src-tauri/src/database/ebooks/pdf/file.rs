@@ -7,8 +7,10 @@ use crate::{
 use std::{
     collections::VecDeque,
     fs::File,
-    io::{Read, Seek, SeekFrom},
-    os::raw::{c_ulong, c_void},
+    os::{
+        raw::{c_ulong, c_void},
+        unix::fs::FileExt,
+    },
 };
 
 pub(super) struct Source {
@@ -32,12 +34,7 @@ impl Source {
         })
     }
     pub(super) fn access(source: &std::cell::RefCell<Self>) -> Result<FPDF_FILEACCESS, String> {
-        let len = source
-            .borrow()
-            .file
-            .metadata()
-            .map_err(|e| e.to_string())?
-            .len();
+        let len = source.borrow().size()?;
         if len == 0 || len > u32::MAX as u64 {
             return Err("PDF_INVALID_SIZE".into());
         }
@@ -47,10 +44,39 @@ impl Source {
             m_Param: std::ptr::from_ref(source).cast_mut().cast(),
         })
     }
-    pub(super) fn fingerprint(&self) -> Result<String, String> {
-        let mut file = self.file.try_clone().map_err(|e| e.to_string())?;
-        file.rewind().map_err(|e| e.to_string())?;
-        hash_stream(&mut file)
+    fn size(&self) -> Result<u64, String> {
+        if let Some((_, manifest)) = &self.managed {
+            return Ok(manifest.size);
+        }
+        self.file
+            .metadata()
+            .map(|m| m.len())
+            .map_err(|e| e.to_string())
+    }
+
+    // 副本与 PDFium 共用打开的文件，按偏移读取，互不改变文件游标。
+    pub(super) fn for_fingerprint(&self) -> Result<Self, String> {
+        Ok(Self {
+            file: self.file.try_clone().map_err(|e| e.to_string())?,
+            managed: self.managed.clone(),
+            cache: VecDeque::new(),
+            failed: false,
+        })
+    }
+
+    pub(super) fn fingerprint(mut self) -> Result<String, String> {
+        let mut hash = Sha256::new();
+        let mut bytes = vec![0; 256 * 1024];
+        let size = self.size()?;
+        let mut offset = 0;
+        while offset < size {
+            let len = bytes.len().min((size - offset) as usize);
+            self.read(offset, &mut bytes[..len])
+                .ok_or("RESOURCE_CORRUPT")?;
+            hash.update(&bytes[..len]);
+            offset += len as u64;
+        }
+        Ok(format!("{:x}", hash.finalize()))
     }
     pub(super) fn check(&self) -> Result<(), String> {
         if self.failed {
@@ -61,8 +87,7 @@ impl Source {
     }
     fn read(&mut self, mut offset: u64, mut out: &mut [u8]) -> Option<()> {
         let Some((root, manifest)) = &self.managed else {
-            self.file.seek(SeekFrom::Start(offset)).ok()?;
-            return self.file.read_exact(out).ok();
+            return self.file.read_exact_at(out, offset).ok();
         };
         let block = protocol().chunk_bytes as u64;
         while !out.is_empty() {
@@ -73,8 +98,12 @@ impl Source {
             } else {
                 let chunk = manifest.chunks.get(index)?;
                 let mut bytes = vec![0; chunk.size as usize];
-                self.file.seek(SeekFrom::Start(index as u64 * block)).ok()?;
-                if self.file.read_exact(&mut bytes).is_err() || hash(&bytes) != chunk.sha256 {
+                if self
+                    .file
+                    .read_exact_at(&mut bytes, index as u64 * block)
+                    .is_err()
+                    || hash(&bytes) != chunk.sha256
+                {
                     // 原件落盘后可能损坏。沿用资源层校验过的分片，绝不返回坏字节。
                     bytes = replica_resource_files::read_chunk(root, chunk, &|| Ok(())).ok()??;
                 }

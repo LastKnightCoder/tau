@@ -667,6 +667,46 @@ SELECT e.id, e.title, e.start_date, c.title AS calendar_title FROM calendar_even
 | `pdf_id`           | `INTEGER NOT NULL`                  |
 | `bookmark_payload` | `TEXT NOT NULL`                     |
 
+### `pdf_ink_strokes`
+
+| 字段          | SQLite 定义                 |
+| ------------- | --------------------------- |
+| `stroke_id`   | `TEXT NOT NULL PRIMARY KEY` |
+| `pdf_id`      | `INTEGER NOT NULL`          |
+| `source_hash` | `TEXT NOT NULL`             |
+| `page_num`    | `INTEGER NOT NULL`          |
+| `create_time` | `INTEGER NOT NULL`          |
+| `ink`         | `TEXT NOT NULL`             |
+| `dx`          | `REAL NOT NULL DEFAULT 0`   |
+| `dy`          | `REAL NOT NULL DEFAULT 0`   |
+| `placement`   | `TEXT NOT NULL`             |
+
+个人手写按书、原件摘要和零基页号保存，独立于普通标注。`placement` 标识本次位移。不要向 AI 上下文附加原始笔迹。
+
+### `pdf_ink_erasures`
+
+| 字段         | SQLite 定义                 |
+| ------------ | --------------------------- |
+| `erasure_id` | `TEXT NOT NULL PRIMARY KEY` |
+| `stroke_id`  | `TEXT NOT NULL`             |
+| `mask`       | `TEXT`                      |
+
+每次擦除独立关联原笔。`mask` 为空值表示整笔隐藏，有值时记录随笔移动的切口。
+
+### `pdf_ink_operations`
+
+| 字段             | SQLite 定义                 |
+| ---------------- | --------------------------- |
+| `operation_id`   | `TEXT NOT NULL PRIMARY KEY` |
+| `pdf_id`         | `INTEGER NOT NULL`          |
+| `pdf_created_at` | `INTEGER NOT NULL`          |
+| `source_hash`    | `TEXT NOT NULL`             |
+| `payload_hash`   | `TEXT NOT NULL`             |
+| `pending`        | `TEXT`                      |
+| `result`         | `TEXT`                      |
+
+手写事务在本机的待存输入和回执，不参与同步。不要读取或返回 `pending` 内容。
+
 ### `ebooks`
 
 | 字段                 | SQLite 定义                                                                                      |

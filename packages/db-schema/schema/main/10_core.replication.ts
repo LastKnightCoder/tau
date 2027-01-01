@@ -446,6 +446,33 @@ export default {
   ebook_bookmarks: { policy: ebookBookmarkReplicationPolicy },
   pdf_annotations: { policy: pdfAnnotationReplicationPolicy },
   pdf_bookmarks: { policy: pdfBookmarkReplicationPolicy },
+  pdf_ink_strokes: {
+    policy: {
+      identity: "natural",
+      references: [
+        { columns: ["pdf_id"], targetTable: "pdfs", targetColumns: ["id"], retains: true },
+      ],
+      atomicGroups: [
+        ["pdf_id", "source_hash", "page_num", "create_time", "ink"],
+        ["dx", "dy", "placement"],
+      ],
+    },
+  },
+  pdf_ink_erasures: {
+    policy: {
+      identity: "natural",
+      references: [
+        {
+          columns: ["stroke_id"],
+          targetTable: "pdf_ink_strokes",
+          targetColumns: ["stroke_id"],
+          retains: true,
+        },
+      ],
+      atomicGroups: [["stroke_id", "mask"]],
+    },
+  },
+  pdf_ink_operations: { policy: { scope: "local" } },
   daily_notes: {
     policy: dailyNoteReplicationPolicy,
   },

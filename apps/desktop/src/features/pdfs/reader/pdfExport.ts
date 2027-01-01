@@ -10,6 +10,9 @@ import {
 } from "@embedpdf/engine/portable";
 import { SNAPSHOT_MAX_PIXELS, type RenderCapability } from "@embedpdf/react/render";
 import type { PageInfo } from "@embedpdf/react/runtime";
+import type { PdfInkPage } from "@tau/pdf-ink/contract";
+import { renderPdfInkPage } from "@tau/pdf-ink/export";
+import type { PdfInkExport } from "@/commands/pdf";
 import { EHighlightColor, type IArticle, type PdfAnnotation } from "@/types";
 import { createArticle } from "@/commands/article";
 import { readLibraryFileContext } from "@/commands/library-storage";
@@ -383,6 +386,13 @@ function captureExportLabels(
   };
 }
 
+export interface PdfInkExportPlan {
+  engine: Parameters<typeof renderPdfInkPage>[0];
+  revision: string;
+  pages: PdfInkExport["pages"];
+  read(pageIndex: number, digest: string): Promise<PdfInkPage>;
+}
+
 /**
  * 在离屏文档副本上写入选中的标注并导出完整 PDF 字节流：
  * - 文本高亮/下划线：保留几何与颜色，将 Tau 批注纯文本写入 PDF `/Contents` 弹窗注释；
@@ -396,8 +406,12 @@ export async function buildAnnotatedPdfBytes({
   include,
   author = "Tau",
   password,
+  ink,
+  signal,
 }: {
   engine: LocalEngine;
+  ink?: PdfInkExportPlan;
+  signal?: AbortSignal;
   fileBytes: Uint8Array;
   records: readonly PdfAnnotation[];
   include: PdfExportInclude;
@@ -405,11 +419,15 @@ export async function buildAnnotatedPdfBytes({
   password?: string;
 }): Promise<Uint8Array> {
   const { markups, areas, margins } = selectPdfExportRecords(records, include);
-  if (markups.length === 0 && areas.length === 0 && margins.length === 0) {
+  const inkPages = ink?.pages.filter(page => page.visible) ?? [];
+  signal?.throwIfAborted();
+  if (markups.length === 0 && areas.length === 0 && margins.length === 0 && !inkPages.length) {
     return fileBytes.slice();
   }
 
   const fingerprint = await pdfSourceFingerprint(fileBytes);
+  if (ink && ink.revision !== fingerprint) throw new Error("PDF_INK_SOURCE_CHANGED");
+  signal?.throwIfAborted();
   const doc = await engine.open({ kind: "bytes", bytes: fileBytes.slice() }, { password });
   try {
     const pages = (await doc.pages.list()).pages;
@@ -545,6 +563,29 @@ export async function buildAnnotatedPdfBytes({
       }
     }
 
+    if (ink) {
+      for (const { pageIndex, digest } of inkPages) {
+        signal?.throwIfAborted();
+        const page = pageByIndex.get(pageIndex);
+        if (!page) throw new Error("PDF_INK_PAGE_INVALID");
+        const data = await ink.read(pageIndex, digest);
+        if (data.pageIndex !== pageIndex) throw new Error("PDF_INK_PAGE_INVALID");
+        for await (const { box, png } of renderPdfInkPage(ink.engine, data, page.size, signal)) {
+          await doc.page(page.ref).annotations.create(
+            {
+              subtype: "stamp",
+              nm: "tau-ink-" + crypto.randomUUID(),
+              box,
+              fit: "fill",
+              print: true,
+              author,
+            },
+            { resources: { appearance: png } }
+          );
+        }
+      }
+    }
+    signal?.throwIfAborted();
     return await doc.download({ mode: "rewrite" });
   } finally {
     await doc.close();

@@ -51,6 +51,16 @@ import {
   useStageState,
 } from "@embedpdf/react/stage";
 import { cn, isEditableTarget, toast } from "@tau/ui";
+import {
+  PdfInkLayer,
+  PdfInkNotice,
+  PdfInkToolbar,
+  PdfInkInput,
+  type PdfInkView,
+} from "@tau/pdf-ink";
+import "@tau/pdf-ink/styles.css";
+import { desktopI18n } from "@/app/i18n/runtime";
+import { useDesktopPdfInk } from "./useDesktopPdfInk";
 import { getPdfOutline, openExternal, searchPdfContent, showInFolder } from "@/commands";
 import { EntityPicker } from "@/components/EntityPicker";
 import { useFindOwner } from "@/components/GlobalFindBar/findOwner";
@@ -180,6 +190,8 @@ export interface PdfTextSearchJump {
 export interface ReaderLayoutProps {
   pdf: Pdf;
   resolvedPath: string | null;
+  fallback?: boolean;
+  reloadFile?(): void;
   fileBytes?: Uint8Array | null;
   getPassword?: () => string | undefined;
   mainDbName: string;
@@ -239,6 +251,8 @@ const HiddenNativeOverlay = () => null;
 export function ReaderLayout({
   pdf,
   resolvedPath,
+  fallback = false,
+  reloadFile,
   fileBytes = null,
   getPassword,
   mainDbName,
@@ -307,7 +321,8 @@ export function ReaderLayout({
   const annotations = useReaderAnnotations(pdf.id);
   const { commands: files } = useDatabaseCommands(captureCommands, mainDbName);
   const bookmarkStore = useReaderBookmarks(pdf.id);
-  const sourceFingerprint = usePdfSourceFingerprint(fileBytes);
+  const [fingerprintAttempt, reloadFingerprint] = useState(0);
+  const sourceFingerprint = usePdfSourceFingerprint(fileBytes, fingerprintAttempt);
   const pdfTitle = pdfDisplayTitle(pdf);
   const { related } = usePdfRelatedItems(pdf.id);
   const relatedActions = usePdfRelatedActions(pdf.id, pdfTitle);
@@ -344,6 +359,7 @@ export function ReaderLayout({
   const renderCap = useRender();
   const [snapshot, setSnapshot] = useState<ReaderSnapshot | null>(null);
   const [handTool, setHandTool] = useState(false);
+  const [inkActive, setInkActive] = useState(false);
   const [areaTool, setAreaTool] = useState(false);
   const [continuousHighlight, setContinuousHighlight] = useState(false);
   const [importingNative, setImportingNative] = useState(false);
@@ -396,6 +412,15 @@ export function ReaderLayout({
   const currentPageRef = useRef(currentPage);
   currentPageRef.current = currentPage;
   const layoutReady = stageState.pageCount > 0;
+  const ink = useDesktopPdfInk(
+    pdf,
+    mainDbName,
+    sourceFingerprint,
+    stageState.pageCount,
+    inkActive,
+    reloadFile ?? (() => reloadFingerprint(n => n + 1)),
+    fallback
+  );
   useEffect(() => {
     if (stageState.pageCount > 0) onPageCountChange?.(stageState.pageCount);
   }, [stageState.pageCount, onPageCountChange]);
@@ -692,6 +717,7 @@ export function ReaderLayout({
     readerInteraction.clearSnapshot();
     setOverlay(null);
   });
+  useOverlayDismiss(() => setInkActive(false), inkActive);
   useOverlayDismiss(() => selection.clear(), hasSelection);
   useOverlayDismiss(() => setContinuousHighlight(false), continuousHighlight);
   useOverlayDismiss(() => readerInteraction.exitSnapshotTool(), areaTool);
@@ -1779,7 +1805,20 @@ export function ReaderLayout({
   /* ───────── 抓手与键位 ───────── */
 
   const panning = activeToolId === "pan";
+  const toggleInk = useMemoizedFn(() => {
+    if (!inkActive) {
+      dismissOverlay();
+      annotationCap.selection.clear();
+      setContinuousHighlight(false);
+      setPinned(null);
+      readerInteraction.releaseHeld();
+      readerInteraction.exitSnapshotTool();
+      if (handTool) readerInteraction.toggleHand();
+    }
+    setInkActive(!inkActive);
+  });
   const toggleHandTool = useMemoizedFn(() => {
+    setInkActive(false);
     const enabled = readerInteraction.toggleHand();
     if (enabled) {
       selection.clear();
@@ -1788,6 +1827,7 @@ export function ReaderLayout({
   });
 
   const toggleAreaTool = useMemoizedFn(() => {
+    setInkActive(false);
     const enabled = readerInteraction.toggleSnapshotTool();
     if (enabled) {
       selection.clear();
@@ -1796,6 +1836,7 @@ export function ReaderLayout({
   });
 
   const toggleContinuousHighlight = useMemoizedFn(() => {
+    setInkActive(false);
     const next = !continuousHighlight;
     if (next) {
       selection.clear();
@@ -1902,6 +1943,28 @@ export function ReaderLayout({
       )
         return;
       const mod = e.metaKey || e.ctrlKey;
+      if (
+        mod &&
+        !e.altKey &&
+        ["z", "y"].includes(e.key.toLowerCase()) &&
+        e.target instanceof Element &&
+        e.target.closest("[data-pdf-reader-secondary]")
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (inkActive) {
+        const key = e.key.toLowerCase();
+        if (mod && !e.altKey && (key === "z" || key === "y")) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.shiftKey || key === "y") void ink.session?.redo();
+          else void ink.session?.undo();
+          return;
+        }
+        if (e.key === " " || e.key === "Alt") return;
+      }
       if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "y") {
         e.preventDefault();
         e.stopPropagation();
@@ -2003,6 +2066,8 @@ export function ReaderLayout({
     interaction,
     selection,
     stage,
+    inkActive,
+    ink.session,
     toggleBookmark,
     toggleHandTool,
     toggleContinuousHighlight,
@@ -2122,6 +2187,8 @@ export function ReaderLayout({
                 }}
                 overlay={
                   <>
+                    <PdfInkInput ink={ink} stage={stage} />
+                    <PdfInkNotice ink={ink} runtime={desktopI18n} />
                     <Scrollbar axis="y" className="right-1" />
                     <Scrollbar axis="x" className="bottom-1" />
                     {!continuousHighlight && !quickBubble && (
@@ -2230,6 +2297,8 @@ export function ReaderLayout({
                 {page => (
                   <PageContent
                     page={page}
+                    ink={ink}
+                    pageSize={pages[page.pageIndex]?.size}
                     night={prefs.nightPage}
                     nativeRenderers={nativeRenderers}
                     onPaperSampled={handlePaperSampled}
@@ -2327,6 +2396,18 @@ export function ReaderLayout({
                   />
                 </div>
                 <SplitViewPane
+                  renderInk={page =>
+                    pages[page.pageIndex] && (
+                      <PdfInkLayer
+                        ink={ink}
+                        night={prefs.nightPage}
+                        index={page.pageIndex}
+                        size={pages[page.pageIndex].size}
+                        transform={page.transform}
+                        readOnly
+                      />
+                    )
+                  }
                   initialPageIndex={stageState.currentPageIndex}
                   primaryPage={currentPage}
                   totalPages={totalPages}
@@ -2358,6 +2439,11 @@ export function ReaderLayout({
               onZoomOut={() => stage.zoomOut()}
               onCycleZoom={cycleZoom}
               onFind={find.open}
+              inkActive={inkActive}
+              onToggleInk={toggleInk}
+              inkToolbar={
+                inkActive && <PdfInkToolbar ink={ink} runtime={desktopI18n} onDone={toggleInk} />
+              }
               handTool={handTool}
               onToggleHand={toggleHandTool}
               areaTool={areaTool}
@@ -2443,6 +2529,9 @@ export function ReaderLayout({
       </div>
       <PdfExportDialog
         databaseName={mainDbName}
+        pdf={pdf}
+        ink={ink}
+        resolvedPath={resolvedPath}
         open={exportDialog.open}
         onOpenChange={open => setExportDialog(prev => ({ ...prev, open }))}
         initialTab={exportDialog.initialTab}
@@ -2507,6 +2596,8 @@ export function ReaderLayout({
  * 标注与叠加层等页面首张位图就绪后再淡入，同时采样纸色同步给页边。
  */
 function PageContent({
+  ink,
+  pageSize,
   page,
   night,
   onPaperSampled,
@@ -2517,6 +2608,8 @@ function PageContent({
   onLinkActivate,
 }: {
   page: PageContextValue;
+  pageSize?: { width: number; height: number };
+  ink: PdfInkView;
   night: boolean;
   nativeRenderers: AnnotationRenderer[];
   onPaperSampled: (pageIndex: number, rgb: Rgb | null) => void;
@@ -2580,6 +2673,15 @@ function PageContent({
           width={page.transform.contentWidth}
         />
       </div>
+      {pageSize && (
+        <PdfInkLayer
+          ink={ink}
+          night={night}
+          index={page.pageIndex}
+          size={pageSize}
+          transform={page.transform}
+        />
+      )}
       <SnapshotLayer />
     </div>
   );

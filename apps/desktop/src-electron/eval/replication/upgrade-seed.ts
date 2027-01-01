@@ -19,15 +19,17 @@ export async function seedOldUpgrade(
     | "before-deletion-key"
     | "local-only"
     | "before-markdown-images"
+    | "before-pdf-ink"
     | "before-tables" = "before-markdown-images"
 ) {
+  const schemaRevision = shape === "before-pdf-ink" ? 60 : 56;
   const driver = new ReplicaDriver({}, file);
   const db = driver.db;
   db.exec(main);
   if (shape === "before-deletion-key")
     db.exec("ALTER TABLE pomodoro_presets DROP COLUMN deletion_key");
   db.exec(
-    "INSERT INTO library_identity VALUES(1,'upgrade-source','base',NULL,1);INSERT INTO schema_meta VALUES('main_schema_version','56',1)"
+    `INSERT INTO library_identity VALUES(1,'upgrade-source','base',NULL,1);INSERT INTO schema_meta VALUES('main_schema_version','${schemaRevision}',1)`
   );
   db.exec(initCounts);
   db.transaction(() => bootstrapCalendarRecords(db, true))();
@@ -39,6 +41,13 @@ export async function seedOldUpgrade(
   if (shape === "local-only") {
     db.exec("DROP TABLE migration_meta");
     delete policies.migration_meta;
+  } else if (shape === "before-pdf-ink") {
+    db.exec(
+      "DROP TABLE pdf_ink_operations; DROP TABLE pdf_ink_erasures; DROP TABLE pdf_ink_strokes"
+    );
+    delete policies.pdf_ink_operations;
+    delete policies.pdf_ink_erasures;
+    delete policies.pdf_ink_strokes;
   } else if (shape === "before-tables") {
     db.exec("DROP TABLE workspace_preferences; DROP TABLE todo_recurrence_projection_state");
     delete policies.workspace_preferences;
@@ -67,6 +76,12 @@ export async function seedOldUpgrade(
   for (let i = 0; i < events; i++)
     store.write(db =>
       db.prepare("UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id=?").run(String(i % rows))
+    );
+  if (shape === "before-pdf-ink")
+    store.write(db =>
+      db.exec(
+        "INSERT INTO pdfs(id,create_time,update_time,is_local,remote_url,title) VALUES(1,1,1,0,'https://example.org/book.pdf','previous edition')"
+      )
     );
   if (pending) {
     await db.backup(file + ".sender");
@@ -99,7 +114,7 @@ export async function seedOldUpgrade(
     actor: configuration.actor,
     generation: "upgrade-generation",
     profileHash,
-    schemaRevision: 56,
+    schemaRevision,
     providerId: "test",
     initialization: "create",
     phase: "active",

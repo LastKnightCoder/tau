@@ -1387,6 +1387,9 @@ fn native_capture_ports() {
             "business" => {
                 let zone = super::super::calendar_time::CalendarTimeZone(chrono_tz::UTC);
                 let result = match input["kind"].as_str().ok_or("business kind missing")? {
+                    "pdfInk" => {
+                        super::super::ebooks::ink::tests::request(&mut db, &input["request"])
+                    }
                     "quickCard" => super::super::create_quick_card_in(
                         &mut db,
                         serde_json::from_value(input["request"].clone())

@@ -30,7 +30,9 @@ import { usePage, usePageParams } from "@/page/PageProvider";
 import { BatchDeleteDialog } from "@/features/shared/list/BatchControls";
 import { useListI18n } from "@/features/shared/list/i18n";
 import { useBatchSelection } from "@/features/shared/list/useBatchSelection";
-import { useDatabaseConnectionId } from "@/hooks/useDatabaseCommands";
+import { useDatabaseCommands, useDatabaseConnectionId } from "@/hooks/useDatabaseCommands";
+import { checkPdfInkDrafts } from "@tau/pdf-ink/drafts";
+import { pdfDeleteImpact, pdfInkDraftGeneration } from "@/commands/pdf";
 import useSettingStore from "@/stores/useSettingStore";
 import { hasRemoteUploadTarget } from "@/services/resource-upload";
 import type { PdfReadingStatus } from "@/types";
@@ -90,6 +92,13 @@ import { FolderImportDialog } from "../components/FolderImportDialog";
 
 const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
 
+function deleteFailure(error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes("PDF_INK_PENDING")) return pdfText("ink.pending");
+  if (message.includes("PDF_INK_SOURCE_CHANGED")) return pdfText("ink.deleteChanged");
+  return error instanceof Error ? error.message : pdfText("feedback.deleteFailed");
+}
+
 export function PdfsView() {
   usePdfI18n();
   useEbookI18n();
@@ -104,6 +113,11 @@ export function PdfsView() {
   const { entries: ebookEntries, loading: ebookLoading } = useEbookLibrary();
   const { tree } = usePdfTagTree();
   const pdfActions = usePdfActions();
+  const { commands: deletion } = useDatabaseCommands(
+    { pdfDeleteImpact, pdfInkDraftGeneration },
+    activeDb
+  );
+  const deleteChecks = useRef(new WeakMap<PdfEntry[], Map<number, string>>());
   const ebookActions = useEbookActions();
   const { layout, sort, uploadOnImport, setLayout, setSort, setUploadOnImport } = usePdfPrefs();
   const canUpload = useSettingStore(state => hasRemoteUploadTarget(state.setting.imageBed));
@@ -125,6 +139,7 @@ export function PdfsView() {
     txtReadRequest.current += 1;
     setPendingTxtImport(null);
     setFolderImport(null);
+    setPendingDelete(null);
     return () => {
       txtReadRequest.current += 1;
     };
@@ -851,6 +866,20 @@ export function PdfsView() {
           const hasLocal = targets.some(e => e.isLocal);
           const hasRemote = targets.some(e => !e.isLocal);
           const dangerPoints: string[] = [];
+          const pdfIds = targets.filter(entry => !isEbookEntry(entry)).map(entry => entry.id);
+          if (pdfIds.length) {
+            try {
+              await checkPdfInkDrafts(activeDb, await deletion.pdfInkDraftGeneration(), pdfIds);
+              const checks = await deletion.pdfDeleteImpact(pdfIds);
+              deleteChecks.current.set(
+                targets,
+                new Map(checks.map(check => [check.id, check.revision]))
+              );
+            } catch (error) {
+              throw new Error(deleteFailure(error));
+            }
+            dangerPoints.push(pdfText("ink.delete"));
+          }
           if (targets.length > 1) {
             dangerPoints.push(ebookText("library.deleteBatchImpact", { count: targets.length }));
           }
@@ -893,7 +922,15 @@ export function PdfsView() {
           for (const entry of targets) {
             try {
               if (isEbookEntry(entry)) await ebookActions.remove(entry);
-              else await pdfActions.remove(entry);
+              else {
+                const revision =
+                  pendingDelete && deleteChecks.current.get(pendingDelete)?.get(entry.id);
+                if (!revision) throw new Error("PDF_INK_SOURCE_CHANGED");
+                await checkPdfInkDrafts(activeDb, await deletion.pdfInkDraftGeneration(), [
+                  entry.id,
+                ]);
+                await pdfActions.remove(entry, revision);
+              }
               succeededCount += 1;
             } catch (error) {
               console.error(
@@ -904,7 +941,7 @@ export function PdfsView() {
               failed.push({
                 id: entrySelectionKey(entry),
                 title: entry.title,
-                reason: error instanceof Error ? error.message : pdfText("feedback.deleteFailed"),
+                reason: deleteFailure(error),
               });
             }
             done += 1;

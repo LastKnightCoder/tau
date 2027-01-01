@@ -130,6 +130,7 @@
     "@tau/ink": "workspace:*",
     "@tau/markdown": "workspace:*",
     "@tau/platform": "workspace:*",
+    "@tau/pdf-ink": "workspace:*",
     "@tau/plugins": "workspace:*",
     "@tau/rpc": "workspace:*",
     "@tau/shared": "workspace:*",

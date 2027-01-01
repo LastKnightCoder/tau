@@ -5,6 +5,8 @@ import WebKit
 struct InkLayout: Decodable {
   let epoch: Int
   let occlusion: [CGFloat]?
+  let regions: [CGFloat]?
+  let viewportWidth, viewportHeight: CGFloat
   let x, y, width, height, units: CGFloat
   let mode, curve: UInt32
   let size, response, beta: Float
@@ -18,14 +20,15 @@ private extension InkTrace {
   func displayRect(width: CGFloat) -> CGRect {
     let box = strokeArea
     guard !box.isNull else { return .null }
-    let scale = width / spec.units
+    let scale = width / units
     return box.applying(CGAffineTransform(scaleX: scale, y: scale))
       .insetBy(dx: -2, dy: -2).integral
   }
 
   func draw(_ ctx: CGContext, width: CGFloat) {
     ctx.saveGState()
-    let ratio = width / spec.units
+    if let pageClip { ctx.clip(to: pageClip) }
+    let ratio = width / units
     ctx.scaleBy(x: ratio, y: ratio)
     fill(ctx)
     ctx.restoreGState()
@@ -78,7 +81,8 @@ final class InkView: UIView {
   func configure(_ layout: InkLayout, in web: WKWebView) {
     guard layout.epoch > lastEpoch else { return }
     lastEpoch = layout.epoch
-    guard let parent = web.superview, layout.units > 0, layout.width > 0, layout.height > 0 else {
+    guard let parent = web.superview, layout.units > 0, layout.width > 0, layout.height > 0,
+          layout.viewportWidth > 0, layout.viewportHeight > 0 else {
       cancelFingers()
       cancel()
       isUserInteractionEnabled = false
@@ -86,14 +90,17 @@ final class InkView: UIView {
       return
     }
     if superview !== parent { parent.insertSubview(self, aboveSubview: web) }
-    let bounds = web.bounds
+    // WKWebView 的外框可能大于网页视口。用归一化时的视口还原触点与纸面的对应位置。
+    let scale = web.scrollView.zoomScale
+    let width = layout.viewportWidth * scale
+    let height = layout.viewportHeight * scale
     let area = CGRect(
-      x: layout.x * bounds.width, y: layout.y * bounds.height,
-      width: layout.width * bounds.width, height: layout.height * bounds.height)
+      x: layout.x * width, y: layout.y * height,
+      width: layout.width * width, height: layout.height * height)
     let next = web.convert(area, to: parent)
     if !layout.enabled || frame != next {
       cancelFingers()
-      cancel()
+      interrupt()
     }
     frame = next
     spec = layout
@@ -164,7 +171,11 @@ final class InkView: UIView {
 
   @objc private func background() {
     cancelFingers()
-    cancel()
+    interrupt()
+  }
+
+  private func interrupt() {
+    if current?.pageClip != nil { finish() } else { cancel() }
   }
 
   private func cancel() {
@@ -215,7 +226,7 @@ final class InkView: UIView {
 
   private func sample(_ touch: UITouch, event: UIEvent?) {
     guard let trace = current, bounds.width > 0 else { return }
-    let ratio = trace.spec.units / bounds.width
+    let ratio = trace.units / bounds.width
     let batch = event?.coalescedTouches(for: touch) ?? []
     var rows: [Float] = []
     func collect(_ sample: UITouch) {
@@ -244,7 +255,7 @@ final class InkView: UIView {
     _ = append(rows)
   }
 
-  // 手指由白板统一仲裁。按触点分配负编号，避开浏览器指针。
+  // 手指回传给当前书写界面。按触点分配负编号，避开浏览器指针。
   private func forward(_ touch: UITouch, phase: String) {
     guard let spec, let id = fingers[touch], bounds.width > 0, bounds.height > 0 else { return }
     let p = touch.location(in: self)
@@ -263,12 +274,29 @@ final class InkView: UIView {
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
     guard owner == nil, let spec, spec.enabled, let channel else { return }
     if let touch = touches.first(where: { $0.type == .pencil }) {
+      let trace = InkTrace(id: sequence + 1, layout: spec, start: touch.timestamp)
+      var region = -1
+      if let pages = spec.regions {
+        let start = touch.preciseLocation(in: self)
+        guard pages.count.isMultiple(of: 5) else { return }
+        for i in stride(from: 0, to: pages.count, by: 5) {
+          let page = CGRect(x: pages[i] * bounds.width, y: pages[i + 1] * bounds.height,
+                            width: pages[i + 2] * bounds.width, height: pages[i + 3] * bounds.height)
+          if page.contains(start) && pages[i + 4] > 0 {
+            region = i / 5
+            trace.pageClip = page
+            trace.units = pages[i + 4]
+            break
+          }
+        }
+        guard region >= 0 else { return }
+      }
       cancelFingers()
       sequence += 1
       owner = touch
-      current = InkTrace(id: sequence, layout: spec, start: touch.timestamp)
+      current = trace
       metrics.count(.began)
-      channel.send(["kind": "begin", "epoch": spec.epoch, "id": sequence] as JsonObject)
+      channel.send(["kind": "begin", "epoch": spec.epoch, "id": sequence, "region": region] as JsonObject)
       sample(touch, event: event)
       return
     }

@@ -59,6 +59,7 @@
     "@embedpdf/plugin-selection": "^3.5.0",
     "@embedpdf/react": "^3.5.0",
     "@zip.js/zip.js": "^2.8.11",
+    "@tau/pdf-ink": "workspace:*",
     "@tau/plugins": "workspace:*",
     "@tau/shared": "workspace:*",
     "@tau/themes": "workspace:*",

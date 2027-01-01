@@ -26,12 +26,16 @@ export function singleQueryCommand<A extends unknown[], R>(handler: (...args: A)
 }
 
 const asynchronousHandlers = new WeakSet<object>();
+const asyncReadOnlyHandlers = new WeakSet<object>();
 
 /** 异步编排自行在最终写入处开启同步事务，不能跨 IPC 或网络等待持有事务。 */
 export function asynchronousDatabaseCommand<A extends unknown[], R>(
-  handler: (...args: A) => Promise<R>
+  handler: (...args: A) => Promise<R>,
+  options?: { readOnly: boolean }
 ): (...args: A) => Promise<R> {
   asynchronousHandlers.add(handler);
+  // 只读取主库的外部操作需立即登记取消句柄，不等待写前合并。
+  if (options?.readOnly) asyncReadOnlyHandlers.add(handler);
   return handler;
 }
 
@@ -61,7 +65,11 @@ export function runDatabaseCommand<T>(
 }
 
 export function prepareDatabaseCommand(database: Database.Database, handler: object) {
-  if (!singleQueryHandlers.has(handler) && !snapshotHandlers.has(handler))
+  if (
+    !singleQueryHandlers.has(handler) &&
+    !snapshotHandlers.has(handler) &&
+    !asyncReadOnlyHandlers.has(handler)
+  )
     return prepareReplicaWrite(database);
 }
 

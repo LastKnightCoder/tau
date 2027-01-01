@@ -1,4 +1,10 @@
 import { ReaderRequest } from "./request";
+import { createPortal } from "react-dom";
+import { PdfInkLayer, PdfInkInput, PdfInkToolbar, PdfInkNotice } from "@tau/pdf-ink";
+import "@tau/pdf-ink/styles.css";
+import { mobileI18n } from "../../../services/i18n";
+import { pdfPen } from "./pdfPen";
+import { useMobilePdfInk } from "./useMobilePdfInk";
 import { pageSelectionRange } from "@tau/shared/pdf-selection";
 import { nativeSourceKey, nativeOverlayKeys, reconcilePdfRows } from "./pdfAnnotationAdapter";
 import { useMemoizedFn } from "ahooks";
@@ -93,6 +99,7 @@ export interface PdfCreatedAnnotation {
 }
 
 export interface PdfFlowReaderHandle {
+  flushInk: () => Promise<boolean>;
   goToPage: (pageIndex: number, opts?: { flash?: boolean }) => void;
   prevPage: () => void;
   nextPage: () => void;
@@ -112,6 +119,10 @@ export interface PdfFlowReaderHandle {
 }
 
 interface PdfFlowReaderProps {
+  inkActive?: boolean;
+  inkBlocked?: boolean;
+  inkToolbar?: HTMLElement | null;
+  onExitInk?: () => void;
   book: UnifiedBookEntry;
   source: BookSource;
   annotations: BookAnnotationRecord[];
@@ -278,6 +289,10 @@ interface InnerStageProps extends PdfFlowReaderProps {
 }
 
 function PdfInnerStage({
+  inkActive = false,
+  inkBlocked = false,
+  inkToolbar,
+  onExitInk,
   book,
   source,
   annotations,
@@ -396,30 +411,39 @@ function PdfInnerStage({
       }),
     [annotations, book.contentHash]
   );
-  const [fingerprint, setFingerprint] = useState<string>();
+  const { ink, revision } = useMobilePdfInk(book, source, pages.length, inkActive);
+  const sourceHash = book.contentHash || revision;
   useEffect(() => {
-    if (!needsFingerprint) return;
-    let active = true;
-    const fingerprint =
-      source instanceof Uint8Array
-        ? crypto.subtle
-            .digest("SHA-256", Uint8Array.from(source))
-            .then(digest =>
-              Array.from(new Uint8Array(digest), v => v.toString(16).padStart(2, "0")).join("")
-            )
-        : nativePdf(source).call<string>({ kind: "fingerprint" });
-    void fingerprint
-      .then(hash => {
-        if (active) setFingerprint(hash);
-      })
-      .catch(() => {
-        if (active) toast.error(ebooksT("annotation.restoreFailed"));
-      });
-    return () => {
-      active = false;
+    if (!inkActive || inkBlocked) return;
+    const handleInkKey = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        (event.target instanceof Element &&
+          event.target.closest("input,textarea,select,[contenteditable=true]"))
+      )
+        return;
+      const key = event.key.toLowerCase();
+      const history = (event.ctrlKey || event.metaKey) && (key === "z" || key === "y");
+      if (!history && key !== "escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (key === "escape") onExitInk?.();
+      else if (event.shiftKey || key === "y") void ink.session?.redo();
+      else void ink.session?.undo();
     };
-  }, [needsFingerprint, source]);
-  const sourceHash = book.contentHash || fingerprint;
+    window.addEventListener("keydown", handleInkKey, true);
+    return () => window.removeEventListener("keydown", handleInkKey, true);
+  }, [inkActive, inkBlocked, ink.session, onExitInk]);
+  useEffect(() => {
+    if (!inkActive) return;
+    selection.clear();
+    annotationCap.selection.clear();
+    interaction.activateTool("pointer");
+    setSnipping(false);
+    reportSelection(null);
+  }, [inkActive, selection, annotationCap, interaction, reportSelection]);
   useLayoutEffect(() => {
     if (source instanceof Uint8Array) return;
     const changed = nativePdf(source).setOverlays(nativePdfOverlays(annotations, sourceHash));
@@ -654,6 +678,7 @@ function PdfInnerStage({
   }, [interaction, reportSnip, finishSnip, stage, pageIndexByObjNum, renderCap, snipRequest]);
 
   readerHandleRef.current = {
+    flushInk: () => ink.session?.leave() ?? Promise.resolve(true),
     goToPage: (idx, opts) => {
       if (pages.length === 0) return;
       const safe = Math.max(0, Math.min(pages.length - 1, idx));
@@ -802,7 +827,7 @@ function PdfInnerStage({
       onClick={e => {
         const target = e.target as HTMLElement;
         if (target.closest("button, input, textarea, a, [role='toolbar']")) return;
-        if (hasSelection || snipping || selectedEngineAnnKey) return;
+        if (inkActive || hasSelection || snipping || selectedEngineAnnKey) return;
         onTapCenter();
       }}
     >
@@ -817,13 +842,27 @@ function PdfInnerStage({
       )}
       <Stage
         className="min-h-0 min-w-0 flex-1"
-        overlay={!snipping && <PdfTouchSelection onToolbarPosition={onToolbarPosition} />}
+        overlay={
+          <>
+            {!snipping && !inkActive && <PdfTouchSelection onToolbarPosition={onToolbarPosition} />}
+            {!inkBlocked && (
+              <PdfInkInput
+                ink={ink}
+                stage={stage}
+                native={pdfPen()}
+                night={pageTheme === "night"}
+              />
+            )}
+            <PdfInkNotice ink={ink} runtime={mobileI18n} />
+          </>
+        }
       >
         {pageCtx => {
           const isBookmarked = bookmarkedPages.has(pageCtx.pageIndex);
           const isFlashing = flashPageIndex === pageCtx.pageIndex;
           return (
             <div
+              data-page-number={pageCtx.pageIndex + 1}
               className={cn(
                 "border-line-1 shadow-card relative isolate h-full w-full overflow-hidden rounded-[6px] border transition-shadow",
                 isFlashing && "ring-accent/60 ring-2"
@@ -884,6 +923,15 @@ function PdfInnerStage({
                     </button>
                   );
                 })}
+              {pages[pageCtx.pageIndex] && (
+                <PdfInkLayer
+                  ink={ink}
+                  night={pageTheme === "night"}
+                  index={pageCtx.pageIndex}
+                  size={pages[pageCtx.pageIndex].size}
+                  transform={pageCtx.transform}
+                />
+              )}
               <SnapshotLayer />
 
               {isBookmarked && (
@@ -904,6 +952,13 @@ function PdfInnerStage({
           );
         }}
       </Stage>
+      {inkActive &&
+        inkToolbar &&
+        onExitInk &&
+        createPortal(
+          <PdfInkToolbar ink={ink} runtime={mobileI18n} onDone={onExitInk} mobile />,
+          inkToolbar
+        )}
 
       {snipping && (
         <div
@@ -933,6 +988,7 @@ export const PdfFlowReader = forwardRef<PdfFlowReaderHandle, PdfFlowReaderProps>
     useImperativeHandle(
       ref,
       () => ({
+        flushInk: () => innerHandleRef.current?.flushInk() ?? Promise.resolve(true),
         goToPage: (idx, opts) => innerHandleRef.current?.goToPage(idx, opts),
         prevPage: () => innerHandleRef.current?.prevPage(),
         nextPage: () => innerHandleRef.current?.nextPage(),

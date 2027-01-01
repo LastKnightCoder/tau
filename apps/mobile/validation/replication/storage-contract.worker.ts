@@ -32,6 +32,19 @@ async function run({ scope, lease, fault, resume }: Input) {
       throw new DOMException("cleanup denied", "SecurityError");
     };
   }
+  if (fault === "webview-124" || fault === "webview-124-transient") {
+    // Android 15 上 OPFS 根目录为空，WebView 124 却一直报告用量超过站点总配额。
+    Object.defineProperty(navigator, "userAgent", { value: "Android 15 Chrome/124.0.6367.219" });
+    let first = true;
+    Object.defineProperty(navigator.storage, "estimate", {
+      value: async () => {
+        const fileSystem = first || fault === "webview-124" ? 4294918143 : 0;
+        first = false;
+        return { quota: 3736869273, usage: fileSystem, usageDetails: { fileSystem } };
+      },
+    });
+    FileSystemDirectoryHandle.prototype.getDirectoryHandle = fail("QuotaExceededError");
+  }
   const failure = names[fault];
   if (failure) FileSystemDirectoryHandle.prototype.getFileHandle = fail(failure);
   if (fault === "missing" || fault === "native-full")

@@ -1,0 +1,185 @@
+.pdf-ink-layer,
+.pdf-ink-layer > :is(canvas, svg),
+.pdf-ink-input {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.pdf-ink-layer {
+  z-index: 12;
+}
+.pdf-ink-input {
+  z-index: 16;
+  pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: none;
+  cursor: crosshair;
+}
+.pdf-ink-input[aria-busy="true"] {
+  cursor: wait;
+}
+.pdf-ink-input:is([data-tool="erase"], [data-tool="whole"]):not([aria-busy="true"]) {
+  cursor: none;
+}
+.pdf-ink-outline {
+  fill: var(--tau-accent-soft);
+  stroke: var(--tau-accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 3;
+}
+.pdf-ink-eraser {
+  fill: color-mix(in srgb, var(--tau-bg-surface) 60%, transparent);
+  stroke: var(--tau-ink-2);
+  stroke-width: 1.2;
+}
+.pdf-ink-toolbar {
+  --button: 34px;
+  display: flex;
+  position: relative;
+  align-items: center;
+  max-width: 100%;
+  gap: 4px;
+  color: var(--tau-ink-2);
+  pointer-events: auto;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pdf-ink-toolbar:not(.mobile),
+.pdf-ink-options,
+.pdf-ink-notice {
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  border-radius: 24px;
+  padding: 4px;
+  box-shadow: var(--tau-shadow-float);
+}
+.pdf-ink-toolbar.mobile {
+  --button: 40px;
+  width: fit-content;
+  margin-inline: auto;
+}
+.pdf-ink-row,
+.pdf-ink-options > div {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+.pdf-ink-row::-webkit-scrollbar,
+.pdf-ink-options > div::-webkit-scrollbar {
+  display: none;
+}
+.pdf-ink-toolbar button {
+  display: grid;
+  position: relative;
+  place-items: center;
+  width: var(--button);
+  height: var(--button);
+  flex: none;
+  border-radius: 50%;
+  color: inherit;
+  cursor: pointer;
+}
+.pdf-ink-toolbar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.pdf-ink-toolbar button:focus-visible {
+  outline: 2px solid var(--tau-accent);
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .pdf-ink-toolbar button:hover:enabled {
+    background: var(--tau-bg-hover);
+  }
+}
+.pdf-ink-toolbar button[aria-pressed="true"] {
+  color: var(--tau-accent-text);
+  background: var(--tau-bg-selected);
+}
+.pdf-ink-toolbar button.pdf-ink-done {
+  background: var(--tau-accent);
+  color: var(--tau-ink-inverse);
+}
+.pdf-ink-toolbar button.pdf-ink-done:hover:enabled {
+  background: var(--tau-accent-hover);
+}
+.pdf-ink-divider {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin-inline: 4px;
+  background: var(--tau-line-1);
+}
+.pdf-ink-tip {
+  position: absolute;
+  right: 12%;
+  bottom: 9%;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--tau-bg-surface);
+  border-radius: 50%;
+}
+.pdf-ink-options {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: 100%;
+  border-radius: 18px;
+  z-index: 1;
+}
+.pdf-ink-options > div {
+  justify-content: safe center;
+}
+.pdf-ink-swatch,
+.pdf-ink-width {
+  display: block;
+  width: 18px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: currentColor;
+}
+.pdf-ink-options [aria-pressed="true"] .pdf-ink-swatch {
+  outline: 2px solid var(--tau-accent);
+  outline-offset: 2px;
+}
+.pdf-ink-notice {
+  z-index: 40;
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 24px);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  padding-inline: 14px 8px;
+  color: var(--tau-ink-1);
+  pointer-events: auto;
+}
+.pdf-ink-notice:not([data-pdf-ink-ui]) {
+  pointer-events: none;
+  padding: 8px 14px;
+}
+.pdf-ink-notice button {
+  flex: none;
+  padding: 6px 8px;
+  color: var(--tau-accent-text);
+  font-weight: 600;
+  cursor: pointer;
+}

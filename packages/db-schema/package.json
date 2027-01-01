@@ -17,6 +17,7 @@
     "./recovery": "./recovery.ts",
     "./pomodoro": "./pomodoro.ts",
     "./flashcard-content": "./flashcard-content.ts",
+    "./pdf-ink": "./pdf-ink.ts",
     "./main-replication": "./main-replication.ts",
     "./sync-protocol": "./sync-protocol.ts",
     "./package.json": "./package.json",

@@ -20,6 +20,7 @@ import {
   FolderKanban,
   FolderOpen,
   Hand,
+  PenTool,
   Highlighter,
   Layers,
   Link2,
@@ -55,6 +56,9 @@ interface HudProps {
   onFind: () => void;
   /** 抓手工具常开（关着 = 选择文字） */
   handTool: boolean;
+  inkActive: boolean;
+  onToggleInk: () => void;
+  inkToolbar?: ReactNode;
   onToggleHand: () => void;
   /** 显性区域框选开关（兼容 Alt 临时框选） */
   areaTool: boolean;
@@ -231,6 +235,7 @@ export function Hud(props: HudProps) {
           : "absolute bottom-4 left-1/2 max-w-[calc(100%-1rem)] -translate-x-1/2"
       )}
     >
+      {props.inkToolbar}
       {props.continuousHighlight && (
         <div
           {...overlayProps}
@@ -421,6 +426,16 @@ export function Hud(props: HudProps) {
           >
             <Hand {...ICON} />
           </HudButton>
+          <HudButton
+            title={pdfText("ink.enter")}
+            onClick={props.onToggleInk}
+            pressed={props.inkActive}
+            className={
+              props.inkActive ? "bg-selected text-accent-text enabled:hover:bg-selected" : undefined
+            }
+          >
+            <PenTool {...ICON} />
+          </HudButton>
           <HudButton title={pdfText("find.shortcut")} onClick={props.onFind}>
             <Search {...ICON} />
           </HudButton>
@@ -527,7 +542,7 @@ export function Hud(props: HudProps) {
                         aria-hidden
                         className="bg-accent text-ink-inverse pointer-events-none absolute top-1 right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-0.5 text-[9.5px] leading-none font-semibold tabular-nums"
                       >
-                        {props.related!.documents.length}
+                        {props.related?.documents.length}
                       </span>
                     )}
                   </IconButton>
@@ -590,7 +605,7 @@ export function Hud(props: HudProps) {
                         aria-hidden
                         className="bg-accent text-ink-inverse pointer-events-none absolute top-1 right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-0.5 text-[9.5px] leading-none font-semibold tabular-nums"
                       >
-                        {props.related!.whiteboards.length}
+                        {props.related?.whiteboards.length}
                       </span>
                     )}
                   </IconButton>

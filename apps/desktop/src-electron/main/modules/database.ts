@@ -1,5 +1,7 @@
 import { onReplicaTablesChanged, replicaAccessOnly } from "./replica-derived-events";
 import type { DatabaseConnection } from "@/types/database-connection";
+import type { PdfInkActivity } from "@/types";
+import { pdfInkActivity, retirePdfInkReaders } from "./pdf-ink-lifecycle";
 import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
 import type {
   MainReplicaControlRequest,
@@ -631,7 +633,8 @@ class DatabaseModule implements Module {
         eventName
       )
     ) {
-      broadcastDatabaseChange("pdf:changed", dbName);
+      const sourceChanged = /^(update-pdf|delete-pdf|pdf:(recover|patch-meta))$/.test(eventName);
+      broadcastDatabaseChange("pdf:changed", dbName, sourceChanged ? { sourceChanged } : undefined);
     }
     if (
       /^(create-empty-video-note|update-video-note|delete-video-note|update-video-note-.*|import-video-note-captions|video-note-item:(create|update|delete)|create-audio-note|delete-audio-note|update-audio-note-.*|import-audio-note-captions|audio-note-item:(create|update|delete)|video-source:relink-local|create-project|update-project|delete-project|add-root-project-item|add-child-project-item|add-ref-root-project-item|add-ref-child-project-item|remove-root-project-item|remove-child-project-item|delete-project-item|delete-project-items-not-in-any-project|project:mutate-document|project:remove-batch|project:add-online-media|move-project-tree-item|update-project-item|project-item:update-metadata|audio-note:find-or-create|media-note:(patch-meta|batch-update|record-open|rename-tag|delete-tag|delete-batch|delete-selected|link-to-project|relink-local|relink-remote|create-item|import-folder-items|save-cover|save-transcript-if-empty))$/.test(
@@ -1380,7 +1383,11 @@ class DatabaseModule implements Module {
       await this.replicaHost.close(name);
       if (db.open) db.close();
       this.databases.delete(name);
-      if (replace) this.connectionIds.delete(this.formatDatabaseName(name));
+      if (replace) {
+        const key = this.formatDatabaseName(name);
+        retirePdfInkReaders(this.connectionIds.get(key));
+        this.connectionIds.delete(key);
+      }
       this.indexEnsurePromises.delete(name);
       await mainContentIndexDBManager.closeDatabase(name);
       for (const [id, dbName] of this.windowToDatabase)
@@ -1409,6 +1416,34 @@ class DatabaseModule implements Module {
       this.validationDatabase = validation.database;
       this.replicaHost.register(validation.database, validation.registration);
     }
+    // 上传期间同代连接可短暂关闭，退出回执只核对窗口和原会话，不依赖 SQLite 句柄。
+    ipcMain.handle(
+      "pdf:ink-activity",
+      (
+        event,
+        message: PdfInkActivity,
+        scope?: { toolDatabaseName?: string; toolDatabaseConnection?: string }
+      ) => {
+        const window = BrowserWindow.fromWebContents(event.sender);
+        const connectionId = scope?.toolDatabaseConnection;
+        const databaseName = scope?.toolDatabaseName;
+        if (
+          !window ||
+          window.isDestroyed() ||
+          event.senderFrame !== event.sender.mainFrame ||
+          !databaseName ||
+          !connectionId
+        )
+          throw new Error("PDF_INK_SOURCE_CHANGED");
+        if (message.kind === "start") {
+          const registered = this.registeredDatabaseName(databaseName);
+          if (this.windowToDatabase.get(window.id) !== registered)
+            throw new Error("PDF_INK_SOURCE_CHANGED");
+          this.assertCommandConnection(registered, connectionId);
+        }
+        pdfInkActivity(window, message, { databaseName, connectionId });
+      }
+    );
     ipcMain.handle("database-replica:status", (_event, name: string) =>
       this.replicaHost.status(name)
     );
@@ -1730,6 +1765,18 @@ class DatabaseModule implements Module {
             )
               throw new Error("DATABASE_CONNECTION_CHANGED: 资料库窗口已重新加载");
           };
+          const context = {
+            ...createWindowCommandContext(win),
+            windowId: win.id,
+            databaseName: dbName,
+            connectionId: commandConnectionId,
+            assertWindowDatabase: () => {
+              checkCommand();
+              if (this.windowToDatabase.get(win.id) !== dbName)
+                throw new Error("DATABASE_CONNECTION_CHANGED: 原窗口已切换资料库");
+              return resourceContextForLocation(libraryExecution.paths().location);
+            },
+          };
           const pending = prepareDatabaseCommand(db, handler);
           if (pending) {
             await pending;
@@ -1747,20 +1794,14 @@ class DatabaseModule implements Module {
               libraryExecution.run(dbName, libraryRegistry.location(dbName).locationId, () =>
                 runDatabaseCommand(db, handler, checkCommand, () => {
                   if (!readConnection)
-                    return executeDatabaseCommand(
-                      db,
-                      handler,
-                      db,
-                      ...args,
-                      createWindowCommandContext(win)
-                    );
+                    return executeDatabaseCommand(db, handler, db, ...args, context);
                   return executeDatabaseCommandWithReads(
                     db,
                     readConnection,
                     handler,
                     db,
                     ...args,
-                    createWindowCommandContext(win)
+                    context
                   );
                 })
               )

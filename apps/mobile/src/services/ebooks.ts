@@ -1,3 +1,4 @@
+import { checkPdfInkDrafts, withPdfInkDeletion } from "@tau/pdf-ink/drafts";
 import { mobileContentMetrics } from "../app/plugins/content";
 import { invoke } from "@tauri-apps/api/core";
 import type { Descendant } from "slate";
@@ -254,6 +255,8 @@ export interface BookBookmarkUpsertPayload {
 }
 
 export interface BookDeleteImpact {
+  context: ContentWriteContext;
+  inkRevision: string;
   bookCount: number;
   ebookCount: number;
   pdfCount: number;
@@ -470,18 +473,36 @@ export async function deleteBookBookmark(payload: BookRecordVersion): Promise<bo
   );
 }
 
-export async function getBookDeleteImpact(refs: BookRef[]): Promise<BookDeleteImpact> {
-  const context = await scopedContext();
-  return runLibraryRequest("ebook_delete_impact", () =>
-    invoke<BookDeleteImpact>("ebook_delete_impact", { refs, context })
-  );
+function selectedPdfIds(refs: BookRef[]) {
+  return refs.filter(ref => ref.kind === "pdf").map(ref => ref.id);
 }
 
-export async function deleteBooksBatch(refs: BookRef[]): Promise<number> {
+export async function getBookDeleteImpact(refs: BookRef[]): Promise<BookDeleteImpact> {
   const context = await scopedContext();
-  return runLibraryRequest("ebook_delete_batch", () =>
-    invoke<number>("ebook_delete_batch", { refs, context })
+  await checkPdfInkDrafts(context.database, context.generation, selectedPdfIds(refs));
+  assertContentWriteContext(context);
+  const impact = await runLibraryRequest("ebook_delete_impact", () =>
+    invoke<Omit<BookDeleteImpact, "context">>("ebook_delete_impact", { refs, context })
   );
+  assertContentWriteContext(context);
+  return { ...impact, context };
+}
+
+export async function deleteBooksBatch({
+  refs,
+  impact,
+}: {
+  refs: BookRef[];
+  impact: BookDeleteImpact;
+}): Promise<number> {
+  const { context, inkRevision } = impact;
+  assertContentWriteContext(context);
+  return withPdfInkDeletion(context.database, context.generation, selectedPdfIds(refs), () => {
+    assertContentWriteContext(context);
+    return runLibraryRequest("ebook_delete_batch", () =>
+      invoke<number>("ebook_delete_batch", { refs, context, inkRevision })
+    );
+  });
 }
 
 export async function listBookRelated(kind: BookKind, id: number): Promise<BookRelatedResponse> {

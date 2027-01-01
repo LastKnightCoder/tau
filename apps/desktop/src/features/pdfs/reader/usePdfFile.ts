@@ -4,7 +4,7 @@
  */
 
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { recoverPdf } from "@/commands/pdf";
+import { getPdfById, recoverPdf } from "@/commands/pdf";
 import { pdfText } from "../i18n";
 import { readBinaryFile } from "@/commands";
 import { useDatabaseCommands } from "@/hooks/useDatabaseCommands";
@@ -16,6 +16,10 @@ import { resolvePdfPath, useDatabaseReady } from "../queries";
 export interface PdfFileSource {
   bytes: Uint8Array | null;
   resolvedPath: string | null;
+  fallback?: boolean;
+  sourceId?: string | null;
+  version?: number;
+  reload?(): void;
   error: Error | null;
   recovery?:
     | { kind: "syncPaused"; retry(): void }
@@ -23,7 +27,7 @@ export interface PdfFileSource {
 }
 
 class PdfMismatchError extends Error {}
-const FILE_COMMANDS = { captureLibraryFiles, readBinaryFile, recoverPdf };
+const FILE_COMMANDS = { captureLibraryFiles, readBinaryFile, recoverPdf, getPdfById };
 
 export function usePdfFile(pdf: Pdf, fallbackPath?: string): PdfFileSource {
   const { database } = useDatabaseReady();
@@ -50,10 +54,15 @@ export function usePdfFile(pdf: Pdf, fallbackPath?: string): PdfFileSource {
     queryFn: async ({ signal }) => {
       const { context } = await commands.captureLibraryFiles();
       const files = bindDatabaseCommands({ readBinaryFile }, { ...context, signal });
-      const read = async (source: Pdf) => {
+      // 旧库第一次建立身份不会修改书目，重读原件时一并核对这个可空字段。
+      const current =
+        !pdf.sourceId && pdf.id > 0 ? await commands.getPdfById(pdf.id).catch(() => null) : null;
+      const sourceId =
+        pdf.sourceId ?? (current?.createTime === pdf.createTime ? current?.sourceId : null);
+      const read = async (source: Pdf, fallback = false) => {
         const resolvedPath = await resolvePdfPath(source, context);
         const raw = await files.readBinaryFile(resolvedPath);
-        return { bytes: raw.slice(), resolvedPath };
+        return { bytes: raw.slice(), resolvedPath, fallback, sourceId };
       };
       if (pdf.originalUnavailable) {
         signal.throwIfAborted();
@@ -69,12 +78,15 @@ export function usePdfFile(pdf: Pdf, fallbackPath?: string): PdfFileSource {
           throw error;
         console.warn("[pdfs] 原件位置不可用，尝试资料中的副本", error);
         const remote = /^https?:\/\//i.test(fallbackPath);
-        return read({
-          ...pdf,
-          isLocal: !remote,
-          filePath: remote ? "" : fallbackPath,
-          remoteUrl: remote ? fallbackPath : "",
-        });
+        return read(
+          {
+            ...pdf,
+            isLocal: !remote,
+            filePath: remote ? "" : fallbackPath,
+            remoteUrl: remote ? fallbackPath : "",
+          },
+          true
+        );
       }
     },
     staleTime: Infinity,
@@ -97,6 +109,12 @@ export function usePdfFile(pdf: Pdf, fallbackPath?: string): PdfFileSource {
   return {
     bytes: query.data?.bytes ?? null,
     resolvedPath: query.data?.resolvedPath ?? null,
+    fallback: query.data?.fallback,
+    sourceId: query.data?.sourceId,
+    version: query.dataUpdatedAt,
+    reload: () => {
+      void query.refetch();
+    },
     error,
     recovery:
       pdf.originalUnavailable && error

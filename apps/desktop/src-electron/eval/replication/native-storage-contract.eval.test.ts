@@ -105,6 +105,10 @@ it.runIf(process.env.TAU_NATIVE_STORAGE_CONTRACT === "1")(
           await peer.close();
         }
       };
+      // 在任何常规 OPFS 会话创建缓存目录之前验证空根目录的冷启动。
+      expect(await run("webview-124-transient")).toMatchObject({ opens: 0, error: "quota" });
+      expect(await run("webview-124")).toMatchObject({ opens: 1, downloads: [0, 1] });
+      expect(await run("webview-124", true)).toMatchObject({ opens: 1, downloads: [2] });
       for (const [fault, reason] of Object.entries({
         quota: "quota",
         cleanup: "quota",
