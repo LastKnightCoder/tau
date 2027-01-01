@@ -1192,6 +1192,29 @@ it("桌面整理只在空闲轮次运行，核验期间推送和手动同步仍�
   expect(observed).toEqual([["arrived"]]);
 });
 
+it("目录拉取前的设备核验超时可追溯到失败轮次，重试成功后仍能区分耗时", async () => {
+  const f = await setup();
+  // 移动端反馈中，归档接口等待十秒后失败，整段时间都落在未计时区间。
+  f.provider.prepareArchiveActor = async () => {
+    await vi.advanceTimersByTimeAsync(10_000);
+    throw new Error("offline");
+  };
+  await expect(f.sync.syncNow()).rejects.toThrow("offline");
+  const { recent } = f.sync.diagnostics.snapshot();
+  expect(recent).toContainEqual(
+    expect.objectContaining({ action: "unconfirmed", step: "archive-actor", durationMs: 10_000 })
+  );
+  expect(recent.some(event => event.step === "round-unmeasured")).toBe(false);
+
+  f.provider.prepareArchiveActor = async () => {
+    await vi.advanceTimersByTimeAsync(800);
+  };
+  await f.sync.syncNow();
+  expect(f.sync.diagnostics.snapshot().recent).toContainEqual(
+    expect.objectContaining({ step: "archive-actor", durationMs: 800, state: "complete" })
+  );
+});
+
 it("移动工作线程被上一笔捕获占用时，轮次准备的等待可单独追溯", async () => {
   const f = await setup();
   const entered = Promise.withResolvers<void>();

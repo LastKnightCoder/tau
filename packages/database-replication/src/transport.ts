@@ -2691,6 +2691,7 @@ export class AutomaticReplicaSync {
     await task;
   }
   private async prepareRoundIndex(): Promise<CheckedRound | undefined> {
+    const verifyActor = () => this.observe("archive-actor", () => this.prepareArchiveActor());
     const receipt = this.#receipt;
     const target = this.provider.targetIdentity;
     const trigger = this.#activeTrigger;
@@ -2710,7 +2711,7 @@ export class AutomaticReplicaSync {
       this.#idleCollection?.binding !== receipt.binding ||
       this.#idleCollection.cursor !== receipt.cursor
     ) {
-      await this.prepareArchiveActor();
+      await verifyActor();
       return;
     }
 
@@ -2732,14 +2733,16 @@ export class AutomaticReplicaSync {
         this.provider.targetIdentity === target &&
         this.provider.isCurrent?.() !== false;
       const result = await this.verifyArchiveActor(async () => {
-        const { header } = await this.endpoint.checkpointSource();
+        const { header } = await this.observe("checkpoint", () => this.endpoint.checkpointSource());
         if (!current()) return;
-        return combined.call(this.provider, {
-          actor: this.endpoint.configuration.actor,
-          scope: this.archiveScope(header),
-          indexScope: this.indexScope(),
-          receipt: { binding: receipt.binding, cursor: receipt.cursor },
-        });
+        return this.observe("archive-check-round", () =>
+          combined.call(this.provider, {
+            actor: this.endpoint.configuration.actor,
+            scope: this.archiveScope(header),
+            indexScope: this.indexScope(),
+            receipt: { binding: receipt.binding, cursor: receipt.cursor },
+          })
+        );
       });
       if (target !== this.provider.targetIdentity || this.provider.isCurrent?.() === false)
         throw new ReplicaProviderSessionChanged("核验期间目标已改变");
@@ -2757,11 +2760,11 @@ export class AutomaticReplicaSync {
 
     // 带旧归档见证的目录必须保留普通读取时的逐项删除核验。
     if (receipt.archive) {
-      await this.prepareArchiveActor();
+      await verifyActor();
       return;
     }
     // 已登记的连接只预读目录。核验失败时不接纳目录，也不让预读错误遮盖退役结果。
-    const verified = this.prepareArchiveActor();
+    const verified = verifyActor();
     void this.prefetchIndex(trigger, receipt, target).catch(() => undefined);
     try {
       await verified;
@@ -3274,13 +3277,13 @@ export class AutomaticReplicaSync {
     // 旧起点重开时，先读正式边界。即使本机尚未安装，也不再补传已封存的检查点和原件。
     let remoteArchive: ReplicaArchiveState | undefined;
     if (this.provider.archive || (!this.#checkpointUploaded && this.endpoint.archiveStart)) {
-      const installed = await this.endpoint.archiveStart?.();
+      const installed = await this.observe("archive-local", () => this.endpoint.archiveStart?.());
       if (installed || this.provider.archive) {
-        const header = (await this.endpoint.checkpointSource()).header;
+        const { header } = await this.observe("checkpoint", () => this.endpoint.checkpointSource());
         const scope = this.archiveScope(header);
         remoteArchive = checked?.current()
           ? readReplicaArchiveState(checked.head, scope)
-          : await readReplicaArchive(this.provider, scope);
+          : await this.observe("archive-read", () => readReplicaArchive(this.provider, scope));
         if (
           installed &&
           (!remoteArchive?.committed ||
@@ -3566,7 +3569,7 @@ export class AutomaticReplicaSync {
                 if (remoteArchive && replicaFieldRoots(frame).length) {
                   if (typeof event.actor !== "string" || typeof event.sequence !== "string")
                     throw new Error("REPLICA_ARCHIVE_INVALID");
-                  await this.provider.archive?.({
+                  const request: ReplicaArchiveCommand = {
                     command: "stage",
                     scope: replicaArchiveScope(remoteArchive),
                     frame: hash,
@@ -3575,6 +3578,9 @@ export class AutomaticReplicaSync {
                     target: remoteArchive.target,
                     parent: remoteArchive.parent,
                     revision: remoteArchive.revision,
+                  };
+                  await this.observe("archive-stage", () => this.provider.archive?.(request), {
+                    packageHash: hash,
                   });
                 }
               }
