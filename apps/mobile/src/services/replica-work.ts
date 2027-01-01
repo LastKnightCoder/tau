@@ -79,17 +79,29 @@ export function bindMobileReplicaWork(host: MobileReplicaHost) {
   let unsubscribe: (() => void) | undefined;
   let active: { id: string; controller: AbortController } | undefined;
   let configured:
-    | { enabled: boolean; pending: boolean; drain?: string; turn?: number; realtime?: boolean }
+    | {
+        enabled: boolean;
+        opening?: boolean;
+        pending: boolean;
+        drain?: string;
+        turn?: number;
+        realtime?: boolean;
+      }
     | undefined;
   let configuring = Promise.resolve();
   const report = (error: unknown) => host.diagnostics.changed("lifecycle", "state", {}, error);
   const configure = () => {
-    const enabled = !closed && !frozen && host.systemWorkEnabled;
+    const opening = ios ? undefined : !closed && !frozen && host.canProtectOpening;
+    const enabled = !closed && !frozen && !opening && host.systemWorkEnabled;
     const pending = enabled && host.systemUploadPending;
     const needsTime = ios && !closed && host.needsBackgroundTime;
     if (needsTime && !configured?.drain) iosDrain = crypto.randomUUID();
     const turn = serviceTurn;
-    const drain = needsTime ? iosDrain : !ios && enabled ? host.backgroundDrain : undefined;
+    const drain = needsTime
+      ? iosDrain
+      : !ios && (enabled || opening)
+        ? host.backgroundDrain
+        : undefined;
     const realtime = ios
       ? needsTime && enabled && host.status.activeTrigger !== "manual"
       : undefined;
@@ -99,13 +111,14 @@ export function bindMobileReplicaWork(host: MobileReplicaHost) {
     }
     if (
       configured?.enabled === enabled &&
+      configured.opening === opening &&
       configured.pending === pending &&
       configured.realtime === realtime &&
       configured.turn === turn &&
       configured.drain === drain
     )
       return;
-    const next = { enabled, pending, drain, turn, realtime };
+    const next = { enabled, opening, pending, drain, turn, realtime };
     configured = next;
     configuring = configuring
       .then(async () => {
@@ -128,7 +141,9 @@ export function bindMobileReplicaWork(host: MobileReplicaHost) {
   // 页面冻结后仍能收到原生事件，但规划线程已无法回传结果。
   const onFreeze = () => {
     frozen = true;
-    host.setBackgroundRealtime(false);
+    // 原生授权可能还在路上，冻结时也要撤销等待确认的开库时段。
+    if (host.canProtectOpening) void host.expireBackgroundTime().catch(report);
+    else host.setBackgroundRealtime(false);
     configure();
   };
   const onResume = () => {

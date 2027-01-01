@@ -157,6 +157,68 @@ class ReplicaWorkTest {
   }
 
   @Test
+  fun `自动开库可保留本机核验，不能领取系统任务或取得实时网络，完成后归还服务`() {
+    val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    val context = activity.get().applicationContext
+    WorkManagerTestInitHelper.initializeTestWorkManager(
+      context, Configuration.Builder().setExecutor(SynchronousExecutor()).build()
+    )
+    val plugin = ReplicaWorkPlugin(activity.get())
+    val network = mutableListOf<String>()
+    plugin.network = { event, _, _ -> network.add(event) }
+    plugin.load(WebView(activity.get()))
+    val main = shadowOf(Looper.getMainLooper())
+    val app = shadowOf(activity.get().application)
+    fun configure(opening: Boolean, drain: String? = null, turn: Long = 1L) {
+      val args = JSONObject().put("owner", "cold").put("enabled", !opening).put("opening", opening)
+        .put("pending", true).put("drain", drain).put("turn", turn).toString()
+      plugin.configure(Invoke(0, "configure", 1, 2, { _, _ -> }, args, ObjectMapper()))
+      main.idle()
+    }
+    fun begin(): String {
+      activity.pause().stop()
+      main.idle()
+      val service = generateSequence { app.nextStartedService }.firstOrNull {
+        it.component?.className == ReplicaSyncService::class.java.name
+      }
+      val period = requireNotNull(service?.getStringExtra("period"))
+      assertTrue(plugin.startServicePeriod(period))
+      return period
+    }
+    fun stopped() = generateSequence { app.nextStoppedService }.any {
+      it.component?.className == ReplicaSyncService::class.java.name
+    }
+    fun scheduled() = WorkManager.getInstance(context).getWorkInfosByTag(ReplicaWorker::class.java.name)
+      .get().any { !it.state.isFinished }
+    try {
+      configure(true)
+      begin()
+      configure(true, "wrong-turn", turn = 2)
+      main.idleFor(65, TimeUnit.SECONDS)
+      assertTrue(stopped())
+      activity.restart().start().resume()
+      stopped()
+      val period = begin()
+      configure(true, "cold-hidden", turn = 2)
+      val request = ReplicaRequest(period, true) { event, _, _ -> network.add(event) }
+      plugin.begin(request)
+      assertEquals(0L, request.claim())
+      main.idleFor(65, TimeUnit.SECONDS)
+      assertFalse(stopped())
+      assertFalse(scheduled())
+      assertFalse(network.contains("realtime"))
+      configure(false, turn = 2)
+      assertTrue(stopped())
+      assertFalse(plugin.startServicePeriod(period))
+      assertTrue(scheduled())
+      assertFalse(network.contains("release"))
+    } finally {
+      activity.destroy()
+      WorkManagerTestInitHelper.closeWorkDatabase()
+    }
+  }
+
+  @Test
   fun `切库后旧宿主不能撤销新任务，回到前台和关闭同步都释放调度`() {
     val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
     val context = activity.get().applicationContext

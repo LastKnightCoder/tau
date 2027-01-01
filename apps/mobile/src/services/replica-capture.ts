@@ -158,7 +158,8 @@ export async function createMobileCapturePlanner(
                   runtime,
                   check,
                   transport,
-                  overlay
+                  overlay,
+                  backlog
                 ),
         }
       : {}),

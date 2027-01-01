@@ -42,6 +42,7 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
   private var stopped = false
   private var turn = 0L
   private var owner: String? = null
+  private var opening = false
   private var pending = false
   internal var period: String? = null
     private set
@@ -100,9 +101,12 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
     val key = args.getString("owner")
     main.post {
       if (current.get() !== this) return@post invoke.resolve()
-      if (args.optBoolean("enabled")) {
-        if (owner != key) cancel()
+      val localOnly = args.optBoolean("opening")
+      if (localOnly || args.optBoolean("enabled")) {
+        // 开库只保留 WebView 执行时间，转入正常调度时不能沿用它的服务授权。
+        if (owner != key || opening != localOnly) cancel()
         owner = key
+        opening = localOnly
         pending = args.optBoolean("pending")
         schedule()
         // Activity 可能在同一次页面隐藏期间多次停止，不能用上一轮的回执授权或撤销。
@@ -114,7 +118,7 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
             ReplicaSyncService.stop(activity)
           } else if (drain == null && next != null && owns(tag) && SystemClock.elapsedRealtime() < drainUntil) {
             drain = next
-            network("realtime", tag, 0L)
+            if (!opening) network("realtime", tag, 0L)
             publishRealtime(true)
           }
         }
@@ -130,13 +134,14 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
     // 本轮的推送也会更新 pending，不能再给同一轮排第二次检查。
     if (!stopped || owner == null || current.get() !== this || period != null) return
     val tag = UUID.randomUUID().toString()
+    period = tag
+    trigger("realtime", JSObject().put("owner", owner).put("turn", turn).put("reset", true))
+    if (opening) return
     val data = Data.Builder().putString("period", tag)
     val constraints = Constraints.Builder()
       .setRequiredNetworkType(NetworkType.UNMETERED)
       .setRequiresBatteryNotLow(true)
       .build()
-    period = tag
-    trigger("realtime", JSObject().put("owner", owner).put("turn", turn).put("reset", true))
     // 服务未能启动时，仍在短时收尾期间尝试首次检查。
     val check = PeriodicWorkRequest.Builder(ReplicaWorker::class.java, 15, TimeUnit.MINUTES)
       .setInitialDelay(if (pending) 900L else FIRST_CHECK_SECONDS, TimeUnit.SECONDS)
@@ -158,8 +163,10 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
     ReplicaSyncService.stop(activity)
     period = null
     active?.let { stop(it) }
-    work.cancelUniqueWork(UPLOAD)
-    work.cancelUniqueWork(PERIODIC)
+    if (!opening) {
+      work.cancelUniqueWork(UPLOAD)
+      work.cancelUniqueWork(PERIODIC)
+    }
   }
 
   internal fun owns(tag: String) =
@@ -193,7 +200,7 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
     servicePeriod = null
     drainUntil = 0L
     if (drain != null) {
-      network("release", tag, 0L)
+      if (!opening) network("release", tag, 0L)
       if (stopped) publishRealtime(false)
       drain = null
     }
@@ -209,7 +216,7 @@ class ReplicaWorkPlugin(private val activity: Activity) : Plugin(activity), Defa
       request.complete("timeout")
       return
     }
-    if (!stopped || key == null || request.period != period) {
+    if (opening || !stopped || key == null || request.period != period) {
       request.complete("orphan")
       return
     }

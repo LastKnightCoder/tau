@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { Channel } from "@tauri-apps/api/core";
 import { mockIPC } from "@tauri-apps/api/mocks";
+import { createAppForegroundBridge } from "@tau/plugins/environment-host";
+import { bindMobileLifecycle } from "../mobile-lifecycle";
 import { bindMobileReplicaWork } from "../replica-work";
 import { afterEach, expect, it, vi } from "vitest";
 import { MobileReplicaHost } from "../replica-host";
@@ -17,6 +19,171 @@ vi.mock("../replica-worker/endpoint", () => ({
 import { defaultReplicaSyncConfiguration } from "@tau/database-replication/schedule";
 
 afterEach(() => vi.useRealTimers());
+
+// 原机逆放 1,599 批期间切到后台，一分钟后工作线程被取消，回前台只能从零逆放。
+it.each([
+  "回前台再完成",
+  "后台完成",
+  "开库失败",
+  "关闭自动同步",
+  "服务撤销",
+  "授权迟到",
+  "页面冻结",
+  "授权前冻结再恢复",
+  "授权前停用再开启",
+])("Android 自动开库只在当期服务保护下跨过收尾期限，%s", async scenario => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const store = await peer();
+  const view = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  vi.stubGlobal("document", view);
+  vi.stubGlobal(
+    "window",
+    Object.assign(new EventTarget(), { document: view, setTimeout, clearTimeout, crypto })
+  );
+  vi.stubGlobal("navigator", { userAgent: "Android", onLine: true });
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  const bridge = createAppForegroundBridge(window);
+  const unbind = bindMobileLifecycle(bridge);
+  let service: Channel<unknown> | undefined;
+  let config: Record<string, unknown> = {};
+  mockIPC((command, args) => {
+    if (!args) return;
+    if ("handler" in args && args.event === "realtime" && args.handler instanceof Channel)
+      service = args.handler;
+    if (command.endsWith("|configure") && "owner" in args) config = args;
+  });
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  let signal!: AbortSignal;
+  const worker = () => ({
+    endpoint: store,
+    closed: false,
+    close: async () => undefined,
+    flushPageReceipt: async () => undefined,
+  });
+  planning.open
+    .mockImplementationOnce(async (_scope, _options, _check, _transport, current: AbortSignal) => {
+      signal = current;
+      await waiting;
+      if (scenario === "开库失败") throw new Error("REPLICA_PAGES_IO");
+      return worker();
+    })
+    .mockRejectedValue(new Error("同一轮不应再次开库"));
+  const remote = new Map<string, Uint8Array>();
+  let connected = false;
+  const host = new MobileReplicaHost(
+    {
+      scope: {
+        database: "library",
+        configuration: {
+          sourceId: store.configuration.source,
+          epoch: store.configuration.epoch,
+          actor: store.configuration.actor,
+          generation: "current",
+          profileHash: store.profile.hash,
+          tables: ["folders"],
+        },
+      },
+      schemaRevision: 1,
+      options: { policies: { folders: {} } },
+      supportsBackground: () => true,
+      provider: async () => {
+        connected = true;
+        return {
+          get: async name => remote.get(name),
+          putImmutable: async (name, bytes) => {
+            remote.set(name, bytes.slice());
+          },
+          list: async prefix => ({
+            names: [...remote.keys()].filter(name => name.startsWith(prefix)),
+          }),
+        };
+      },
+    },
+    () => undefined
+  );
+  const stop = bindMobileReplicaWork(host);
+  const opening = host.resume();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(config).toMatchObject({ opening: true, enabled: false });
+    if (!service) throw new Error("未登记 Android 后台服务");
+    const request = { owner: config.owner, turn: 1 };
+    view.visibilityState = "hidden";
+    view.dispatchEvent(new Event("visibilitychange"));
+    await host.suspend();
+    service.onmessage({ ...request, request: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(config).toMatchObject({ ...request, drain: expect.any(String), opening: true });
+    const grant = { ...request, drain: config.drain, active: true };
+    await expect(host.runSystemWork(true, 90_000, signal, "early")).resolves.toBe("stale");
+    const disable = () =>
+      host.applySyncConfiguration({ ...defaultReplicaSyncConfiguration, autoSyncEnabled: false });
+    if (scenario === "授权前冻结再恢复" || scenario === "授权前停用再开启") {
+      const disabled = scenario === "授权前停用再开启" ? disable() : undefined;
+      if (!disabled) view.dispatchEvent(new Event("freeze"));
+      await vi.advanceTimersByTimeAsync(0);
+      if (disabled) await host.applySyncConfiguration(defaultReplicaSyncConfiguration);
+      else view.dispatchEvent(new Event("resume"));
+      service.onmessage({ ...request, request: true });
+      service.onmessage(grant);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signal.aborted).toBe(true);
+      expect(config).toMatchObject({ opening: false, enabled: false });
+      expect(config.drain).toBeUndefined();
+      release();
+      await Promise.all([opening, disabled]);
+      expect(connected).toBe(false);
+      return;
+    }
+    if (scenario === "授权迟到") vi.setSystemTime(Date.now() + 61_000);
+    service.onmessage(grant);
+    await vi.advanceTimersByTimeAsync(65_000);
+    if (scenario !== "授权迟到") expect(signal.aborted).toBe(false);
+    if (scenario === "服务撤销") service.onmessage({ ...grant, active: false });
+    if (scenario === "页面冻结") view.dispatchEvent(new Event("freeze"));
+    if (scenario !== "回前台再完成" && scenario !== "后台完成") {
+      const disabling = scenario === "关闭自动同步" ? disable() : undefined;
+      if (scenario !== "开库失败") expect(signal.aborted).toBe(true);
+      release();
+      await Promise.all([opening, disabling]);
+      service.onmessage(grant);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(config).toMatchObject({ opening: false, enabled: false });
+      expect(config.drain).toBeUndefined();
+      expect(connected).toBe(false);
+      return;
+    }
+    store.write(db => db.exec("INSERT INTO folders(title) VALUES('local')"));
+    const suffix = "/events/" + bytesHash(store.frames().at(-1)!) + ".bin";
+    if (scenario === "后台完成") {
+      release();
+      await opening;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(config.opening).toBe(false);
+      expect(config.drain).toBeUndefined();
+      expect(signal.aborted).toBe(true);
+      planning.open.mockResolvedValue(worker());
+    }
+    expect(connected).toBe(false);
+    view.visibilityState = "visible";
+    view.dispatchEvent(new Event("visibilitychange"));
+    const resumed = host.resume();
+    release();
+    await Promise.all([opening, resumed]);
+    await vi.waitFor(() => expect([...remote.keys()].some(key => key.endsWith(suffix))).toBe(true));
+  } finally {
+    release();
+    await stop();
+    await host.close();
+    unbind();
+    bridge.dispose();
+    store.close();
+    vi.unstubAllGlobals();
+  }
+});
 
 it.each(["核验中", "已就绪", "核验超时"])("%s隐藏后按期限复用或释放规划", async phase => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });

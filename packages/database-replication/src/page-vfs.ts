@@ -3,6 +3,7 @@ import type { Sqlite3Result, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 export interface ReplicaPageSource {
   readonly pageSize: number;
   readonly compactCache?: boolean;
+  readonly captureBacklog?: boolean;
   readonly pages: number;
   read(first: number, count: number): Uint8Array;
   /** 提示只能选择同一来源内的页号，首块仍经过 SQLite 文件头核验。 */
@@ -37,6 +38,7 @@ class Arena {
   // VFS 回调只能向 SQLite 返回整数，保留首个读页故障供规划器区分过期和真实 I/O 错误。
   failure?: Error;
   private readonly blockPages: number;
+  private readonly recentPageLimit: number;
   private lastBlock = -1;
   private descending = false;
   constructor(
@@ -45,6 +47,9 @@ class Arena {
   ) {
     // 稀疏读取只取小块，顺序访问仍合并为一次跨端调用。
     this.blockPages = Math.max(1, (16 * 1024) / source.pageSize);
+    // 长队列逐笔逆放可能反复扫描同一批原页，只扩大该租约的按页缓存。
+    const budgetMiB = source.captureBacklog ? 20 : source.compactCache ? 2 : 12;
+    this.recentPageLimit = (budgetMiB * 1024 * 1024) / source.pageSize;
   }
   allocate(): Slot {
     return { offset: (this.free.pop() ?? this.next++) * this.source.pageSize, owners: 1 };
@@ -76,7 +81,11 @@ class Arena {
   }
   original(index: number) {
     const page = this.loadOriginal(index);
-    this.source.accessed?.(index + 1, page);
+    try {
+      this.source.accessed?.(index + 1, page);
+    } catch (error) {
+      this.fail(error);
+    }
     return page;
   }
   private readonly cached = (page: number) => {
@@ -122,9 +131,8 @@ class Arena {
   }
   private remember(index: number, bytes: Uint8Array) {
     // SQLite 在本次读取中拷走数据，回收的原页可直接作为下一次读页的目标。
-    const budget = (this.source.compactCache ? 2 : 12) * 1024 * 1024;
     let page: Uint8Array | undefined;
-    if ((this.recentPages.size + 1) * bytes.length > budget) {
+    if (this.recentPages.size >= this.recentPageLimit) {
       const oldest = this.recentPages.entries().next();
       if (!oldest.done) {
         this.recentPages.delete(oldest.value[0]);

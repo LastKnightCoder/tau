@@ -163,15 +163,28 @@ export class MobileReplicaHost {
   private get supportsBackground() {
     return this.registration.supportsBackground?.() === true;
   }
-  get systemWorkEnabled(): boolean {
+  private get allowsAutomaticBackground(): boolean {
     return (
       this.supportsBackground &&
-      this.systemReady &&
       this.configuration.autoSyncEnabled &&
       !this.closed &&
       !this.pairingRequired &&
       !this.deviceUnregistered &&
       !this.optimizing
+    );
+  }
+  get systemWorkEnabled(): boolean {
+    return this.systemReady && this.allowsAutomaticBackground;
+  }
+  get canProtectOpening(): boolean {
+    return (
+      !!this.opening &&
+      /Android/i.test(globalThis.navigator?.userAgent ?? "") &&
+      !this.session &&
+      !this.controller?.signal.aborted &&
+      !this.background?.system &&
+      !this.recovering &&
+      this.allowsAutomaticBackground
     );
   }
   get systemUploadPending(): boolean {
@@ -205,6 +218,8 @@ export class MobileReplicaHost {
     if (this.background && !this.background.system) await this.pause();
   }
   get backgroundDrain(): string | undefined {
+    if (this.canProtectOpening && this.background && Date.now() < this.background.until)
+      return this.background.drain;
     return this.systemWorkEnabled && this.canPrepareInBackground
       ? this.background?.drain
       : undefined;
@@ -480,13 +495,18 @@ export class MobileReplicaHost {
     return saved;
   }
   async applySyncConfiguration(value: ReplicaSyncConfiguration): Promise<void> {
+    const protectOpening = this.canProtectOpening;
     this.configuration = readReplicaSyncConfiguration(value);
     this.configurationRevision++;
     if (this.configuration.autoSyncEnabled) this.cancelLocalPreparation();
     if (!this.configuration.autoSyncEnabled) {
       clearTimeout(this.recoveryTimer);
       this.recoveryTimer = undefined;
-      if (this.background?.system || this.background?.until === Infinity) return this.pause();
+      if (
+        this.background &&
+        (protectOpening || this.background.system || this.background.until === Infinity)
+      )
+        return this.pause();
     }
     if (!this.session) this.publish(this.state);
     this.session?.resources?.configure(this.configuration.resourceDownloadMode);
@@ -1150,6 +1170,11 @@ export class MobileReplicaHost {
         throw error;
       } finally {
         this.opening = undefined;
+        if (opening?.suspended || (opening && !this.session)) {
+          // 开库保护只覆盖本地工作。完成后归还服务，仍按首次隐藏的期限释放暂停的会话。
+          if (this.background?.until === Infinity) this.startBackgroundPeriod();
+          this.publish(this.state);
+        }
       }
     });
   }

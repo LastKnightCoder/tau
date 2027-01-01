@@ -420,7 +420,8 @@ export async function openMobileReplicaFileSnapshot(
   runtime: WasmReplicaRuntime,
   check: () => void,
   transport: ReplicaInvoke,
-  overlay: OpenReplicaOverlay
+  overlay: OpenReplicaOverlay,
+  backlog = false
 ): Promise<{ stamp: string; driver: ReplicaDriver }> {
   check();
   const frozen = structuredClone(scope);
@@ -498,10 +499,16 @@ export async function openMobileReplicaFileSnapshot(
       return new Uint8Array(xhr.response);
     };
     const initial = read(1, length / pageSize);
+    const captureBacklog = purpose === "capture" && backlog;
+    // 连续命中原页缓存时也要维持同一份原生快照。
+    const keepAlive = () => {
+      if (performance.now() - lastRead >= 30000) read(1, 0);
+    };
     let staged: ReadPages | undefined;
     const driver = runtime.openPages(
       {
         compactCache: purpose === "capture",
+        captureBacklog,
         pageSize,
         pages,
         read(first, count) {
@@ -509,7 +516,12 @@ export async function openMobileReplicaFileSnapshot(
             return initial.slice((first - 1) * pageSize, (first + count - 1) * pageSize);
           return (staged ?? read)(first, count);
         },
-        accessed: hints?.accessed,
+        accessed: captureBacklog
+          ? (number, bytes) => {
+              keepAlive();
+              hints?.accessed(number, bytes);
+            }
+          : hints?.accessed,
         readAhead(number, cached) {
           if (staged) return;
           const numbers = hints?.take(number, cached);
@@ -533,16 +545,12 @@ export async function openMobileReplicaFileSnapshot(
     if (purpose === "receive")
       pageStaging.set(driver.pages?.lease ?? driver, stage => {
         const cached = stagedPageReader(pageSize, pages, read, stage);
-        // 命中临时文件时也须复核原生租约，不能让活跃回放被当作空闲快照清理。
-        const check = () => {
-          if (performance.now() - lastRead >= 30000) read(1, 0);
-        };
         staged = (first, count) => {
-          check();
+          keepAlive();
           return cached(first, count);
         };
         return {
-          check,
+          check: keepAlive,
           close() {
             staged = undefined;
           },

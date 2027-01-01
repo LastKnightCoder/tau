@@ -10,6 +10,7 @@ import { contentCaptureGroupEnds } from "@tau/database-replication/main/content-
 import { previewMobileRepairSnapshot } from "../../../../mobile/src/services/replica-worker/repair";
 import { mobileReplicaCodecs } from "../../../../mobile/src/services/replica-codecs";
 import { mobileContentReplicaProjection } from "../../../../mobile/src/services/replica-content-projection";
+import { openMobileReplicaFileSnapshot } from "../../../../mobile/src/services/replica-file-snapshot";
 import {
   jsonValueReplicaCodec,
   standardReplicaCodecs,
@@ -356,7 +357,6 @@ function pageCandidate(
   valid = () => true
 ) {
   const size = new DataView(image.buffer, image.byteOffset).getUint16(16);
-  const slots = new Map<number, Uint8Array>();
   return runtime.openPages(
     {
       pageSize: size,
@@ -367,24 +367,132 @@ function pageCandidate(
         return new Uint8Array(image.subarray((first - 1) * size, (first - 1 + count) * size));
       },
     },
-    {
-      read(bytes, { at }) {
-        const slot = slots.get(at);
-        if (!slot) throw new Error("missing private page");
-        bytes.set(slot);
-        return slot.length;
-      },
-      write(bytes, { at }) {
-        if (full) return 0;
-        slots.set(at, bytes.slice());
-        return bytes.length;
-      },
-      close() {
-        slots.clear();
-      },
-    }
+    pageOverlay(full)
   );
 }
+
+function pageOverlay(full = false): Parameters<WasmReplicaRuntime["openPages"]>[1] {
+  const slots = new Map<number, Uint8Array>();
+  return {
+    read(bytes, { at }) {
+      const slot = slots.get(at);
+      if (!slot) throw new Error("missing private page");
+      bytes.set(slot);
+      return slot.length;
+    },
+    write(bytes, { at }) {
+      if (full) return 0;
+      slots.set(at, bytes.slice());
+      return bytes.length;
+    },
+    close() {
+      slots.clear();
+    },
+  };
+}
+
+// Android 长队列反复访问同一批原页时，跨 WebView 读页一度占逆放时间近九成。
+it.runIf(process.env.TAU_RECEIPT_BACKLOG === "1")(
+  "移动长队列重复扫描减少跨端读页，私有改动与失效租约不污染新快照",
+  async () => {
+    const native = new ReplicaDriver();
+    owned.push(() => native.close());
+    const rows = 3584;
+    native.db.exec(`${schema}
+    WITH RECURSIVE ids(id) AS (
+      VALUES(1) UNION ALL SELECT id+1 FROM ids WHERE id<${rows}
+    ) INSERT INTO facts SELECT id, zeroblob(3000), 1 FROM ids`);
+    const runtime = await WasmReplicaRuntime.create();
+    owned.push(() => runtime.closePlanningFiles());
+    const pageSize = Number(native.db.pragma("page_size", { simple: true }));
+    const scope = {
+      database: "test.db",
+      configuration: {
+        epoch: configuration.epoch,
+        actor: configuration.actor,
+        sourceId: configuration.source,
+        generation: "test",
+        profileHash: "facts",
+        tables: ["facts"],
+      },
+    };
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const scan = async (backlog: boolean, extra: number) => {
+      const image = native.db.serialize();
+      const id = randomUUID();
+      let stale = false;
+      let requests = 0,
+        bytes = 0;
+      vi.stubGlobal(
+        "XMLHttpRequest",
+        class {
+          status = 200;
+          response?: ArrayBuffer;
+          open() {}
+          setRequestHeader(_name: string, header: string) {
+            const [lease, first, count] = JSON.parse(header);
+            if (lease !== id || stale) this.status = 409;
+            const start = (first - 1) * pageSize;
+            this.response = new Uint8Array(image.subarray(start, start + count * pageSize)).buffer;
+          }
+          send() {
+            requests++;
+            bytes += this.response?.byteLength ?? 0;
+          }
+        }
+      );
+      const { driver } = await openMobileReplicaFileSnapshot(
+        scope,
+        "capture",
+        runtime,
+        () => undefined,
+        async <T>(command: string) => {
+          if (command === "replica_snapshot_release") return undefined as T;
+          if (command !== "replica_snapshot_open") throw new Error(command);
+          return {
+            status: "pages",
+            stamp: id,
+            id,
+            url: "local",
+            pageSize,
+            pages: image.length / pageSize,
+          } as T;
+        },
+        async () => pageOverlay(),
+        backlog
+      );
+      try {
+        const total = () => driver.db.prepare("SELECT sum(score) FROM facts").pluck().get();
+        expect(total()).toBe(BigInt(rows + extra));
+        driver.db.exec("UPDATE facts SET score=8 WHERE id=2048");
+        requests = bytes = 0;
+        expect(total()).toBe(BigInt(rows + extra + 7));
+        const repeat = { requests, bytes };
+        stale = true;
+        if (backlog) {
+          vi.advanceTimersByTime(110_000);
+          expect(total).toThrow();
+          expect(driver.pages?.failure?.()?.message).toBe("REPLICA_PAGES_STALE");
+        }
+        expect(driver.pages?.valid()).toBe(false);
+        return repeat;
+      } finally {
+        driver.close();
+      }
+    };
+    try {
+      const short = await scan(false, 0);
+      const long = await scan(true, 0);
+      native.db.exec("UPDATE facts SET score=4 WHERE id=2049");
+      await scan(true, 3);
+      console.info("移动捕获重复扫描", { short, long });
+      expect(long.requests).toBeLessThan(short.requests);
+      expect(long.bytes).toBeLessThan(short.bytes);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+);
 
 it("移动端分页修复保留离线标题，待收修改只在恢复同步后应用", async () => {
   const native = new ReplicaDriver();
