@@ -208,6 +208,7 @@ export type {
   PluginPermissionDenial,
 } from "./permissions";
 export type * from "./flashcards";
+export type * from "./tables";
 export type * from "./pomodoro";
 export { usePomodoroTimer, type PluginPomodoroTimerState } from "./use-pomodoro-timer";
 export type * from "./services";

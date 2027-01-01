@@ -13,6 +13,7 @@ vi.mock("@/commands/module-init", () => ({
 }));
 
 import useSettingStore from "@/stores/useSettingStore";
+import { invokingCommandScope } from "@/services/command-context";
 import { createDesktopData } from "../data";
 
 const DATABASE = "data.db";
@@ -252,6 +253,34 @@ describe("插件写入适配", () => {
           refs: [{ kind: "document", id: "9" }],
         },
       ],
+    ]);
+  });
+
+  it("最近删除的表只向打开列表时指定的资料库连接发送恢复请求", async () => {
+    const data = createDesktopData(DATABASE);
+    const sent: unknown[] = [];
+    electron.invoke.mockImplementation(async (channel: string, request: unknown) => {
+      sent.push([channel, invokingCommandScope()?.connectionId, request]);
+      if (channel === "plugin-data:operations")
+        return [
+          {
+            id: -8,
+            action: "delete",
+            entity: "table",
+            entityId: "-8",
+            title: "历史书单",
+            createdAt: 1,
+            restoredAt: null,
+          },
+        ];
+      if (channel === "plugin-data:restore") return { entity: "table", id: 7 };
+      throw new Error("未预期的调用");
+    });
+    const [record] = await data.operations("weekly", "original");
+    await data.restore(record, "original");
+    expect(sent).toEqual([
+      ["plugin-data:operations", "original", { databaseName: DATABASE, pluginId: "weekly" }],
+      ["plugin-data:restore", "original", { databaseName: DATABASE, id: -8 }],
     ]);
   });
 

@@ -1,5 +1,6 @@
 import { parseCalendarEventKey, parseTaskKey } from "@tau/shared/task-assistant";
-import type { TodoRecurrenceWrite } from "@tau/plugins/host";
+import { parseTableContentRef, type TodoRecurrenceWrite } from "@tau/plugins/host";
+
 import type {
   CalendarWrite,
   DataAdapter,
@@ -9,6 +10,11 @@ import type {
 } from "@tau/plugins/host";
 import {
   PluginConflictError,
+  PluginPermissionError,
+  PluginSyncResetRequiredError,
+  type PluginSyncResetReason,
+  type PluginTablePermission,
+  type PluginPermission,
   type PluginArticle,
   type PluginCalendarEvent,
   type PluginCard,
@@ -33,7 +39,7 @@ import {
 import type { Descendant } from "slate";
 import * as dataCommands from "@/commands/plugin-data";
 import { taskAssistantRequest } from "@/commands/task-assistant";
-import { bindDatabaseCommands } from "@/services/command-context";
+import { bindDatabaseCommands, getDatabaseConnection } from "@/services/command-context";
 import { queryClient } from "@/queryClient";
 import { invalidatePluginEntityAppearance } from "@/services/plugin-entity-kinds";
 import { defaultCardEventBus } from "@/utils/event-bus/card-event-bus";
@@ -42,6 +48,7 @@ import type {
   PluginContentEdit as PluginContentEditRequest,
   PluginContentSource,
   PluginDataCreateInput,
+  PluginTableScope,
   PluginDataRecord,
   PluginOperationRecord,
   PluginProjectNodeRecord,
@@ -61,6 +68,13 @@ export async function mapConflict<T>(run: () => Promise<T>): Promise<T> {
     return await run();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    const permission = /PLUGIN_TABLE_PERMISSION:(tables:(?:read|write|delete))/.exec(message)?.[1];
+    if (permission) throw new PluginPermissionError(permission as PluginTablePermission, "denied");
+    const reason =
+      /PLUGIN_TABLE_RESET:(invalid-cursor|query-changed|scope-changed|history-expired|history-replaced|protocol-changed)/.exec(
+        message
+      )?.[1];
+    if (reason) throw new PluginSyncResetRequiredError(reason as PluginSyncResetReason);
     const index = message.indexOf(CONFLICT_PREFIX);
     if (index >= 0) throw new PluginConflictError(message.slice(index + CONFLICT_PREFIX.length));
     if (message.includes("CONTENT_VERSION_CONFLICT")) throw new PluginConflictError();
@@ -260,16 +274,63 @@ function toEvent(event: AssistantCalendarEvent): PluginCalendarEvent {
  */
 export interface DesktopDataAdapter extends DataAdapter {
   /** 插件详情页：该插件最近 7 天的可恢复操作 */
-  operations(pluginId: string): Promise<PluginOperationRecord[]>;
-  restore(operation: PluginOperationRecord): Promise<void>;
+  operations(pluginId: string, connectionId?: string): Promise<PluginOperationRecord[]>;
+  restore(operation: PluginOperationRecord, connectionId?: string): Promise<void>;
 }
 
-export function createDesktopData(databaseName: string): DesktopDataAdapter {
+export function createDesktopData(
+  databaseName: string,
+  tableBinding?: (pluginId: string) => { tableEpoch: string; grantRevision: string }
+): DesktopDataAdapter {
   const bound = (context: PluginContext) =>
     bindDatabaseCommands(
       { ...dataCommands, taskAssistantRequest },
       { databaseName, signal: context.signal }
     );
+  const tableCall = async <T>(
+    context: PluginContext,
+    run: (scope: PluginTableScope) => Promise<T>
+  ): Promise<T> => {
+    const connection = getDatabaseConnection(databaseName)?.connectionId;
+    const { workspaceId, pluginId } = context;
+    if (!tableBinding) throw new Error("当前环境不支持数据库");
+    const { grantRevision, tableEpoch } = tableBinding(pluginId);
+    const candidates: PluginPermission[] = [
+      "tables:read",
+      "tables:write",
+      "tables:delete",
+      "articles:read",
+      "cards:read",
+      "documents:read",
+      "whiteboards:read",
+    ];
+    const grants = await Promise.all(
+      candidates.map(permission => context.permissions.query(permission))
+    );
+    const check = () => {
+      context.signal.throwIfAborted();
+      const current = tableBinding(pluginId);
+      if (
+        current.grantRevision !== grantRevision ||
+        current.tableEpoch !== tableEpoch ||
+        getDatabaseConnection(databaseName)?.connectionId !== connection
+      )
+        throw new Error("资料库或授权已变化，请重新读取");
+    };
+    check();
+    const result = await mapConflict(() =>
+      run({
+        databaseName,
+        workspaceId,
+        pluginId,
+        grantRevision,
+        tableEpoch,
+        permissions: candidates.filter((_, index) => grants[index] === "granted"),
+      })
+    );
+    check();
+    return result;
+  };
   const tasks = <T>(context: PluginContext, name: string, args: Record<string, unknown>) =>
     bound(context).taskAssistantRequest<AssistantQueryResult<T>>(
       "task-assistant:read",
@@ -374,6 +435,14 @@ export function createDesktopData(databaseName: string): DesktopDataAdapter {
     return saved;
   };
   const adapter: DesktopDataAdapter = {
+    tables: {
+      read: (context, request) =>
+        tableCall(context, scope => bound(context).readPluginTable(scope, request)),
+      write: (context, request, requestId) =>
+        tableCall(context, scope => bound(context).writePluginTable(scope, request, requestId)),
+      changes: (context, request) =>
+        tableCall(context, scope => bound(context).readPluginTableChanges(scope, request)),
+    },
     directoryWrites: {
       write: (context, write) =>
         mapConflict(() =>
@@ -540,18 +609,20 @@ export function createDesktopData(databaseName: string): DesktopDataAdapter {
       };
     },
     async editContent(context, ref, edit, expectedRevision) {
-      const decoded = decodeContentRef(ref);
+      const table = parseTableContentRef(ref);
+      const decoded = table ?? decodeContentRef(ref);
       if (!decoded) throw new Error("正文引用无效");
-      return mapConflict(() =>
+      const editBody = (scope?: PluginTableScope) =>
         bound(context).editPluginContent(
           databaseName,
           context.pluginId,
           decoded.contentId,
           decoded.createdAt,
           toEditRequest(edit),
-          expectedRevision
-        )
-      );
+          expectedRevision,
+          table && scope ? { ...scope, tableId: table.tableId } : undefined
+        );
+      return table ? tableCall(context, editBody) : mapConflict(editBody);
     },
     async writeTodo(context, write: TodoWrite) {
       if (write.action === "create") {
@@ -701,15 +772,15 @@ export function createDesktopData(databaseName: string): DesktopDataAdapter {
         });
       return null;
     },
-    operations: pluginId =>
-      bindDatabaseCommands(dataCommands, { databaseName }).listPluginOperations(
+    operations: (pluginId, connectionId) =>
+      bindDatabaseCommands(dataCommands, { databaseName, connectionId }).listPluginOperations(
         databaseName,
         pluginId
       ),
-    async restore(operation) {
+    async restore(operation, connectionId) {
       const commands = bindDatabaseCommands(
         { ...dataCommands, taskAssistantRequest },
-        { databaseName }
+        { databaseName, connectionId }
       );
       const restored = await commands.restorePluginOperation(databaseName, operation.id);
       if ("operationId" in restored) {
@@ -722,7 +793,9 @@ export function createDesktopData(databaseName: string): DesktopDataAdapter {
         if (receipt.status === "failed") throw new Error(receipt.error?.message ?? "恢复失败");
         return;
       }
-      if (restored.entity === "plugin-entity") invalidatePluginEntityAppearance();
+      if (restored.entity === "table")
+        void queryClient.invalidateQueries({ queryKey: ["databases"] });
+      else if (restored.entity === "plugin-entity") invalidatePluginEntityAppearance();
       else if (restored.entity === "pomodoro-session" || restored.entity === "pomodoro-preset")
         void queryClient.invalidateQueries({ queryKey: ["pomodoro"] });
       else refreshLists(restored.entity);
@@ -800,14 +873,18 @@ export function createDesktopData(databaseName: string): DesktopDataAdapter {
       return result;
     },
     async readContent(context, ref, format) {
-      const decoded = decodeContentRef(ref);
+      const table = parseTableContentRef(ref);
+      const decoded = table ?? decodeContentRef(ref);
       if (!decoded) return null;
-      const record = await bound(context).readPluginContent(
-        databaseName,
-        decoded.contentId,
-        decoded.createdAt,
-        format
-      );
+      const readBody = (scope?: PluginTableScope) =>
+        bound(context).readPluginContent(
+          databaseName,
+          decoded.contentId,
+          decoded.createdAt,
+          format,
+          table && scope ? { ...scope, tableId: table.tableId } : undefined
+        );
+      const record = await (table ? tableCall(context, readBody) : mapConflict(readBody));
       if (!record) return null;
       return {
         owners: record.owners,

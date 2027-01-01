@@ -8,13 +8,22 @@ export interface PackageTarget {
 }
 export type PackageTargets = Readonly<Partial<Record<PackagePlatform, PackageTarget>>>;
 
+export const DESKTOP_TABLES_MIN_VERSION = "0.80.0";
 export const DESKTOP_FLASHCARD_REVIEW_MIN_VERSION = "0.78.4";
 export const MOBILE_FLASHCARD_REVIEW_MIN_VERSION = "0.13.3";
 
-export function assertFlashcardReviewTargets(
+export function assertDataPermissionTargets(
   targets: PackageTargets,
   permissions?: readonly PluginPermission[]
 ) {
+  if (permissions?.some(permission => permission.startsWith("tables:"))) {
+    if (targets.android || targets.ios) throw new Error("移动端尚未开放数据库权限");
+    if (
+      !targets.desktop ||
+      comparePluginVersions(targets.desktop.minAppVersion, DESKTOP_TABLES_MIN_VERSION) < 0
+    )
+      throw new Error(`数据库权限要求最低桌面客户端版本 ${DESKTOP_TABLES_MIN_VERSION}`);
+  }
   if (
     !permissions?.some(value => value === "flashcards:readCards" || value === "flashcards:review")
   )

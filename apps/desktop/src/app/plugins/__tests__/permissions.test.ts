@@ -2,12 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "@tau/plugins";
 
 const commands = vi.hoisted(() => ({
+  epoch: "first",
   snapshot: {} as Record<string, Record<string, "granted" | "blocked">>,
   set: vi.fn(async () => undefined),
   record: vi.fn(async () => undefined),
 }));
-vi.mock("@/electron", () => ({ on: vi.fn(), off: vi.fn() }));
+const ipc = await vi.hoisted(async () => new (await import("node:events")).EventEmitter());
+vi.mock("@/electron", () => ({ on: ipc.on.bind(ipc), off: ipc.off.bind(ipc) }));
 vi.mock("@/commands/plugin-permissions", () => ({
+  getScopedPluginPermissions: async () => ({
+    epoch: commands.epoch,
+    grants: commands.snapshot,
+    revisions: {},
+  }),
   getPluginPermissionSnapshot: async () => commands.snapshot,
   setPluginPermission: commands.set,
   recordPluginUsage: commands.record,
@@ -31,6 +38,7 @@ describe("DesktopPermissionBroker", () => {
   let broker: DesktopPermissionBroker;
   beforeEach(() => {
     foreground = true;
+    commands.epoch = "first";
     commands.snapshot = {};
     commands.set.mockClear();
     usePluginPermissionUi.setState({ prompts: [], pending: {} });
@@ -50,6 +58,72 @@ describe("DesktopPermissionBroker", () => {
     const next = broker.ensure(contextOf(), plugin, ["cards:read"]);
     await answer("once");
     await next;
+  });
+
+  it("另一窗口撤权后，当前窗口仅清除对应资料库和插件的本次表授权", async () => {
+    broker.dispose();
+    broker = new DesktopPermissionBroker("w1", () => foreground, "books");
+    const context = contextOf();
+    for (const permission of ["tables:read", "tables:write"] as const) {
+      const request = broker.ensure(context, plugin, [permission]);
+      await answer("once");
+      await request;
+    }
+    const revoke = (workspace: string, pluginId: string) =>
+      ipc.emit(
+        "plugin-permissions:changed",
+        {},
+        workspace,
+        pluginId,
+        "tables:write",
+        commands.epoch
+      );
+    revoke("w2", plugin.id);
+    revoke("w1", "other");
+    expect(await broker.query(context, "tables:write")).toBe("granted");
+    revoke("w1", plugin.id);
+    expect(await broker.query(context, "tables:write")).toBe("prompt");
+    expect(await broker.query(context, "tables:read")).toBe("granted");
+    commands.epoch = "second";
+    revoke("w1", "other");
+    expect(() => broker.tableBinding(plugin.id)).toThrow();
+    expect(await broker.query(context, "tables:read")).toBe("prompt");
+    expect(broker.tableBinding(plugin.id).tableEpoch).toBe("second");
+  });
+
+  it.each(["ensure", "request"] as const)(
+    "%s 分别询问写入和删除，拒绝删除保留已经允许的写入",
+    async mode => {
+      broker.dispose();
+      broker = new DesktopPermissionBroker("w1", () => foreground, "books");
+      const context = contextOf();
+      const pending = broker[mode](context, plugin, ["tables:write", "tables:delete"]);
+      const first = () => usePluginPermissionUi.getState().prompts[0];
+      await vi.waitFor(() => expect(first()?.permissions).toEqual(["tables:write"]));
+      first().settle("once");
+      await vi.waitFor(() => expect(first()?.permissions).toEqual(["tables:delete"]));
+      first().settle("deny");
+      if (mode === "ensure") await expect(pending).rejects.toMatchObject({ reason: "denied" });
+      else await expect(pending).resolves.toBe(false);
+      expect(await broker.query(context, "tables:write")).toBe("granted");
+      expect(await broker.query(context, "tables:delete")).toBe("denied");
+    }
+  );
+
+  it("同名库被替换后，旧弹窗里的本次授权不能授予新库", async () => {
+    broker.dispose();
+    broker = new DesktopPermissionBroker("w1", () => foreground, "books");
+    const context = contextOf();
+    const pending = broker.ensure(context, plugin, ["tables:write"]);
+    await vi.waitFor(() => expect(usePluginPermissionUi.getState().prompts).toHaveLength(1));
+    const oldPrompt = usePluginPermissionUi.getState().prompts[0];
+    const rejected = expect(pending).rejects.toThrow();
+    commands.epoch = "second";
+    ipc.emit("plugin-permissions:changed", {}, "w1", undefined, undefined, commands.epoch);
+    await broker.query(context, "tables:write");
+    oldPrompt.settle("once");
+    await rejected;
+    expect(await broker.query(context, "tables:write")).toBe("prompt");
   });
 
   it("始终允许持久化后不再询问", async () => {

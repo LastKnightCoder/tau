@@ -1,3 +1,4 @@
+import { emitLocalTableChanged } from "../data-table-events";
 import { prepareReplicaDescription } from "../content-runtime/inline-input";
 import Database from "better-sqlite3";
 import { v4 as uuidv4 } from "uuid";
@@ -223,6 +224,7 @@ export default class DatabaseItemTable {
     );
 
     Operation.insertOperation(db, "database-item", "update", payload.id, now);
+    if (existing.dataTableId) emitLocalTableChanged(db, existing.dataTableId);
     return this.getById(db, payload.id);
   }
 

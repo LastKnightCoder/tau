@@ -6,7 +6,7 @@ import type { PluginPermission } from "./permissions.ts";
 import type { HostCapability } from "./host-capabilities.ts";
 import { validateBackendManifest, type PluginBackendManifest } from "./backend-manifest.ts";
 import { readPluginMetadata, readPluginFilePath, readPluginFiles } from "./package-fields.ts";
-import { assertFlashcardReviewTargets } from "./package-targets.ts";
+import { assertDataPermissionTargets } from "./package-targets.ts";
 import { validateUnifiedPluginManifest } from "./unified.ts";
 export {
   validateBackendManifest,
@@ -118,10 +118,11 @@ export function validatePluginManifest(value: unknown): PluginManifest {
   if (backend?.entry === main) throw new Error("后台入口不能与渲染入口相同");
   if (backend && typeof item.minAppVersion !== "string")
     throw new Error("后台插件必须声明最低客户端版本");
+  if (item.minAppVersion === undefined) assertDataPermissionTargets({}, metadata.permissions);
   if (item.minAppVersion !== undefined) {
     if (typeof item.minAppVersion !== "string") throw new Error("最低客户端版本无效");
     comparePluginVersions(item.minAppVersion, item.minAppVersion);
-    assertFlashcardReviewTargets(
+    assertDataPermissionTargets(
       { desktop: { minAppVersion: item.minAppVersion } },
       metadata.permissions
     );

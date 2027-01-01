@@ -28,6 +28,24 @@ describe("PluginPermissionStore", () => {
     expect(JSON.parse(await readFile(path.join(directory, "p.json"), "utf8")).grants).toEqual({});
   });
 
+  it("同名资料库被替换后，旧表权限不跟随，重新授予读取也不能恢复旧删除权限", async () => {
+    const permissions = store();
+    await permissions.set("work", "weekly", "cards:read", "granted");
+    await permissions.set("work", "weekly", "tables:read", "granted", "first");
+    await permissions.set("work", "weekly", "tables:delete", "granted", "first");
+    const other = { weekly: { "cards:read": "granted" } };
+    expect(await store().snapshot("work", "first")).toEqual({
+      weekly: { "cards:read": "granted", "tables:read": "granted", "tables:delete": "granted" },
+    });
+    expect(await store().snapshot("work")).toEqual(other);
+    expect(await store().snapshot("work", "second")).toEqual(other);
+    await permissions.set("work", "weekly", "tables:read", "granted", "second");
+    expect(await store().snapshot("work", "second")).toEqual({
+      weekly: { "cards:read": "granted", "tables:read": "granted" },
+    });
+    await expect(permissions.set("work", "weekly", "tables:write", "granted")).rejects.toThrow();
+  });
+
   it("拒绝未知权限与非法状态", async () => {
     await expect(store().set("w1", "weekly", "cards:rename", "granted")).rejects.toThrow(
       "未知的插件权限"

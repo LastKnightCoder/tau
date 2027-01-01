@@ -267,6 +267,7 @@ export function resolveCenterRelease(
 }
 
 const permissionDomains = {
+  tables: "数据库",
   cards: "卡片",
   articles: "文章",
   documents: "文档",

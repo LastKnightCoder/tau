@@ -8,8 +8,10 @@ import {
 import { permissionUsageKind } from "@tau/plugins/permission-host";
 import type { PermissionsAdapter, PluginOwner } from "@tau/plugins/host";
 import { off, on } from "@/electron";
+import { getDatabaseConnection, subscribeDatabaseConnections } from "@/services/command-context";
 import {
   getPluginPermissionSnapshot,
+  getScopedPluginPermissions,
   getPluginUsage,
   recordPluginUsage,
   setPluginPermission,
@@ -71,29 +73,106 @@ export class DesktopPermissionBroker implements PermissionsAdapter {
   private readonly listeners = new Set<() => void>();
   private usageTimer?: ReturnType<typeof setTimeout>;
   private revision = 0;
+  private snapshotVersion = 0;
+  private readonly stopConnections?: () => void;
+  private tableEpoch?: string;
+  private revisions: Record<string, string> = {};
+
+  tableBinding = (pluginId: string) => {
+    if (!this.tableEpoch || this.disposed) throw new Error("资料库已更换，请重新读取");
+    return { tableEpoch: this.tableEpoch, grantRevision: this.revisions[pluginId] ?? "initial" };
+  };
   private disposed = false;
   private loading: Promise<void>;
 
   constructor(
     private readonly workspaceId: string,
-    private readonly canPrompt: () => boolean = canPromptNow
+    private readonly canPrompt: () => boolean = canPromptNow,
+    private readonly databaseName?: string
   ) {
     this.loading = this.reload();
     on("plugin-permissions:changed", this.onChanged);
+    if (databaseName) {
+      let current = getDatabaseConnection(databaseName)?.connectionId;
+      this.stopConnections = subscribeDatabaseConnections(() => {
+        const next = getDatabaseConnection(databaseName)?.connectionId;
+        if (current === next) return;
+        current = next;
+        this.loading = this.reload();
+      });
+    }
   }
 
-  private onChanged = (_event: unknown, workspaceId: string) => {
-    if (workspaceId === this.workspaceId) this.loading = this.reload();
+  private clearTableState() {
+    this.tableEpoch = undefined;
+    for (const session of this.sessions.values()) {
+      for (const key of session.granted) if (key.startsWith("tables:")) session.granted.delete(key);
+      for (const key of session.denied) if (key.startsWith("tables:")) session.denied.delete(key);
+    }
+    for (const grants of Object.values(this.persistent))
+      for (const key of Object.keys(grants)) if (key.startsWith("tables:")) delete grants[key];
+    for (const key of this.denials.keys()) if (key.includes("\ntables:")) this.denials.delete(key);
+    const ui = usePluginPermissionUi.getState();
+    for (const prompt of ui.prompts)
+      if (prompt.permissions.some(key => key.startsWith("tables:")))
+        prompt.cancel(new Error("资料库已更换，请重新授权"));
+    for (const [pluginId, keys] of Object.entries(ui.pending))
+      this.clearPending(
+        pluginId,
+        keys.filter(key => key.startsWith("tables:"))
+      );
+    this.changed();
+  }
+
+  private onChanged = (
+    _event: unknown,
+    workspaceId: string,
+    pluginId?: string,
+    permission?: PluginPermission,
+    epoch?: string
+  ) => {
+    if (workspaceId !== this.workspaceId || this.disposed) return;
+    if (epoch && epoch !== this.tableEpoch) {
+      this.clearTableState();
+    } else if (pluginId && permission?.startsWith("tables:")) {
+      this.sessions.get(pluginId)?.granted.delete(permission);
+      this.sessions.get(pluginId)?.denied.delete(permission);
+      if (this.persistent[pluginId]) delete this.persistent[pluginId][permission];
+      this.changed();
+    }
+    this.loading = this.reload();
   };
 
   private async reload() {
+    const version = ++this.snapshotVersion;
     try {
-      const snapshot = await getPluginPermissionSnapshot(this.workspaceId);
-      if (this.disposed) return;
+      const scoped = this.databaseName
+        ? await getScopedPluginPermissions(this.workspaceId, this.databaseName).catch(error => {
+            console.error("读取数据库插件授权失败", error);
+            return undefined;
+          })
+        : undefined;
+      const snapshot = scoped?.grants ?? (await getPluginPermissionSnapshot(this.workspaceId));
+      if (this.disposed || version !== this.snapshotVersion) return;
+      if (this.tableEpoch && this.tableEpoch !== scoped?.epoch) this.clearTableState();
+      this.tableEpoch = scoped?.epoch;
+      this.revisions = scoped?.revisions ?? {};
       this.persistent = snapshot;
       this.changed();
     } catch (error) {
       console.error("读取插件授权失败", error);
+    }
+  }
+
+  private async loadFor(permissions: readonly PluginPermission[]) {
+    await this.loading;
+    if (
+      this.databaseName &&
+      !this.tableEpoch &&
+      permissions.some(key => key.startsWith("tables:"))
+    ) {
+      await (this.loading = this.reload());
+      if (!this.tableEpoch) throw new Error("资料库尚未连接，请重新加载后再授权");
     }
   }
 
@@ -142,7 +221,7 @@ export class DesktopPermissionBroker implements PermissionsAdapter {
     plugin: PluginOwner,
     permissions: readonly PluginPermission[]
   ) {
-    await this.loading;
+    await this.loadFor(permissions);
     const missing = this.missing(context, permissions);
     for (const permission of missing) {
       if (this.rowState(plugin.id, permission) === "blocked")
@@ -155,9 +234,8 @@ export class DesktopPermissionBroker implements PermissionsAdapter {
         this.addPending(plugin.id, missing);
         throw new PluginPermissionError(missing[0], "unavailable");
       }
-      const decision = await this.prompt(context, plugin, missing);
-      await this.apply(context, plugin.id, missing, decision);
-      if (decision === "deny") throw new PluginPermissionError(missing[0], "denied");
+      const denied = await this.askMissing(context, plugin, missing);
+      if (denied) throw new PluginPermissionError(denied, "denied");
     }
     for (const permission of permissions) this.countUsage(plugin.id, permission);
   }
@@ -167,7 +245,7 @@ export class DesktopPermissionBroker implements PermissionsAdapter {
     plugin: PluginOwner,
     permissions: readonly PluginPermission[]
   ) {
-    await this.loading;
+    await this.loadFor(permissions);
     const missing = this.missing(context, permissions);
     if (!missing.length) return true;
     if (missing.some(permission => this.rowState(plugin.id, permission) === "blocked"))
@@ -176,9 +254,33 @@ export class DesktopPermissionBroker implements PermissionsAdapter {
       this.addPending(plugin.id, missing);
       return false;
     }
-    const decision = await this.prompt(context, plugin, missing);
-    await this.apply(context, plugin.id, missing, decision);
-    return decision !== "deny";
+    return !(await this.askMissing(context, plugin, missing));
+  }
+
+  private async askMissing(
+    context: PluginContext,
+    plugin: PluginOwner,
+    permissions: PluginPermission[]
+  ) {
+    const epoch = this.tableEpoch;
+    const groups = new Map<string, PluginPermission[]>();
+    for (const permission of new Set(permissions)) {
+      const key = permission.startsWith("tables:") ? permission : "other";
+      const group = groups.get(key) ?? [];
+      group.push(permission);
+      groups.set(key, group);
+    }
+    for (const [key, group] of groups) {
+      const checkScope = () => {
+        if (key !== "other" && epoch !== this.tableEpoch)
+          throw new Error("资料库已更换，请重新授权");
+      };
+      checkScope();
+      const decision = await this.prompt(context, plugin, group);
+      checkScope();
+      await this.apply(context, plugin.id, group, decision);
+      if (decision === "deny") return group[0];
+    }
   }
 
   private missing(context: PluginContext, permissions: readonly PluginPermission[]) {
@@ -195,10 +297,23 @@ export class DesktopPermissionBroker implements PermissionsAdapter {
     permissions: PluginPermission[]
   ): Promise<PermissionDecision> {
     context.signal.throwIfAborted();
-    return new Promise<PermissionDecision>((resolve, reject) => {
+    const epoch = this.tableEpoch;
+    return new Promise<PermissionDecision>((settle, reject) => {
+      const resolve = (decision: PermissionDecision) => {
+        if (permissions.some(p => p.startsWith("tables:")) && epoch !== this.tableEpoch)
+          reject(new Error("资料库已更换，请重新授权"));
+        else settle(decision);
+      };
       const ui = usePluginPermissionUi.getState();
       // 同一插件已排队（尚未显示）的请求合并为一个弹窗；正在显示的不追加内容，避免误点
-      const queued = ui.prompts.slice(1).find(item => item.plugin.id === plugin.id);
+      const tablePermission = permissions.find(key => key.startsWith("tables:"));
+      const queued = ui.prompts
+        .slice(1)
+        .find(
+          item =>
+            item.plugin.id === plugin.id &&
+            item.permissions.find(key => key.startsWith("tables:")) === tablePermission
+        );
       const onAbort = () => {
         remove();
         reject(context.signal.reason);
@@ -282,6 +397,13 @@ export class DesktopPermissionBroker implements PermissionsAdapter {
     permission: PluginPermission,
     grant: "granted" | "blocked" | null
   ) {
+    if (permission.startsWith("tables:") && this.databaseName) {
+      const epoch = this.tableBinding(pluginId).tableEpoch;
+      await setPluginPermission(this.workspaceId, pluginId, permission, grant, epoch);
+      await (this.loading = this.reload());
+      if (epoch !== this.tableEpoch) throw new Error("资料库已更换，请重新授权");
+      return;
+    }
     await setPluginPermission(this.workspaceId, pluginId, permission, grant);
     const current = { ...this.persistent[pluginId] };
     if (grant) current[permission] = grant;
@@ -291,6 +413,7 @@ export class DesktopPermissionBroker implements PermissionsAdapter {
 
   /** 插件详情页：处理待处理请求或直接授予 */
   async grant(pluginId: string, permission: PluginPermission, decision: "once" | "always") {
+    await this.loadFor([permission]);
     this.clearPending(pluginId, [permission]);
     if (decision === "always") {
       this.denials.delete(`${pluginId}\n${permission}`);
@@ -311,7 +434,8 @@ export class DesktopPermissionBroker implements PermissionsAdapter {
     const session = this.liveSession(pluginId);
     session?.granted.delete(permission);
     session?.denied.delete(permission);
-    if (this.persistent[pluginId]?.[permission]) await this.persist(pluginId, permission, null);
+    if (this.persistent[pluginId]?.[permission] || permission.startsWith("tables:"))
+      await this.persist(pluginId, permission, null);
     this.changed();
   }
 
@@ -376,6 +500,7 @@ export class DesktopPermissionBroker implements PermissionsAdapter {
 
   dispose() {
     this.disposed = true;
+    this.stopConnections?.();
     off("plugin-permissions:changed", this.onChanged);
     if (this.usageTimer) clearTimeout(this.usageTimer);
     this.flushUsage();

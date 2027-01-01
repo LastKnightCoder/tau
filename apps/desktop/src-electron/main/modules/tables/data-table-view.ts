@@ -1,3 +1,4 @@
+import { emitLocalTableChanged } from "../data-table-events";
 import { snapshotQueryCommand } from "../database-command";
 import Database from "better-sqlite3";
 import type {
@@ -150,6 +151,7 @@ export default class DataTableViewTable {
 
       const id = Number(result.lastInsertRowid);
       Operation.insertOperation(db, "data-table-view", "insert", id, now);
+      emitLocalTableChanged(db, payload.tableId);
       const created = this.getById(db, id);
       if (!created) throw new Error(`视图写入后读取失败：${id}`);
       return created;
@@ -191,6 +193,7 @@ export default class DataTableViewTable {
         payload.id
       );
       Operation.insertOperation(db, "data-table-view", "update", payload.id, now);
+      emitLocalTableChanged(db, payload.tableId);
       return this.getById(db, payload.id);
     })();
   }
@@ -201,10 +204,15 @@ export default class DataTableViewTable {
   ): number {
     return db.transaction(() => {
       const id = typeof target === "number" ? target : target.id;
-      if (typeof target !== "number") this.assertBelongsTo(db, id, target.tableId);
+      const tableId =
+        typeof target === "number"
+          ? this.getById(db, id)?.tableId
+          : this.assertBelongsTo(db, id, target.tableId);
       const stmt = db.prepare(`DELETE FROM data_table_views WHERE id = ?`);
       Operation.insertOperation(db, "data-table-view", "delete", id, Date.now());
-      return stmt.run(id).changes;
+      const removed = stmt.run(id).changes;
+      if (removed && tableId) emitLocalTableChanged(db, tableId);
+      return removed;
     })();
   }
 
@@ -225,6 +233,7 @@ export default class DataTableViewTable {
         });
       });
       transaction(payload.orderedIds);
+      if (payload.orderedIds.length) emitLocalTableChanged(db, payload.tableId);
     })();
   }
 
@@ -237,7 +246,8 @@ export default class DataTableViewTable {
     const rowIds = rows.map(row => row.id);
 
     const configColumns = new Set(config.columnOrder);
-    const nextColumnOrder = columnIds.filter(id => configColumns.has(id));
+    const currentColumns = new Set(columnIds);
+    const nextColumnOrder = config.columnOrder.filter(id => currentColumns.has(id));
     columnIds.forEach(id => {
       if (!configColumns.has(id)) {
         nextColumnOrder.push(id);

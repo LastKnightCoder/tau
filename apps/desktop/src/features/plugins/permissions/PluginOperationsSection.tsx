@@ -1,5 +1,9 @@
 import { pluginControlsTranslator, usePluginControlsI18n } from "../controls.i18n";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useDatabaseConnectionId } from "@/hooks/useDatabaseCommands";
+import { databaseQueryKey } from "@/services/command-context";
+import { on } from "@/electron";
+import useSettingStore from "@/stores/useSettingStore";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@tau/ui";
 import type { DesktopDataAdapter } from "@/app/plugins/data";
@@ -8,6 +12,9 @@ import { usePluginEntityAppearances } from "@/services/plugin-entity-kinds";
 const t = pluginControlsTranslator.t;
 
 const ENTITY_NAMES: Record<PluginOperationRecord["entity"], string> = {
+  get table() {
+    return t("common.database");
+  },
   get card() {
     return t("common.cards");
   },
@@ -58,10 +65,24 @@ export function PluginOperationsSection({
 }) {
   const { locale } = usePluginControlsI18n();
   const client = useQueryClient();
-  const key = ["plugins", "operations", pluginId];
+  const databaseName = useSettingStore(state => state.setting.database.active);
+  const connectionId = useDatabaseConnectionId(databaseName);
+  const key = databaseQueryKey(["plugins", "operations", databaseName, pluginId], connectionId);
+  useEffect(
+    () =>
+      on("plugin-tables:changed", (_event: unknown, message: { databaseName: string }) => {
+        if (message.databaseName.replace(/\.db$/, "") === databaseName.replace(/\.db$/, ""))
+          void client.invalidateQueries({
+            queryKey: ["plugins", "operations", databaseName, pluginId],
+          });
+      }),
+    [client, databaseName, pluginId]
+  );
   const query = useQuery({
     queryKey: key,
-    queryFn: () => data.operations(pluginId),
+    enabled: !!connectionId,
+    queryFn: () => data.operations(pluginId, connectionId),
+    staleTime: 0,
     refetchOnWindowFocus: true,
   });
   const [busy, setBusy] = useState<number | null>(null);
@@ -72,13 +93,13 @@ export function PluginOperationsSection({
       : t("operations.restoreFailed")
     : "";
   const appearanceOf = usePluginEntityAppearances();
-  if (!query.data?.length) return null;
+  if (!connectionId || !query.data?.length) return null;
 
   const restore = async (operation: PluginOperationRecord) => {
     setBusy(operation.id);
     setFailure(null);
     try {
-      await data.restore(operation);
+      await data.restore(operation, connectionId);
     } catch (cause) {
       setFailure({ cause });
     } finally {

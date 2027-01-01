@@ -56,6 +56,7 @@ export const PLUGIN_EVENT_TYPES = [
   "calendar.created",
   "calendar.updated",
   "calendar.deleted",
+  "table.changed",
   "workspace.reset",
 ] as const;
 
@@ -76,7 +77,9 @@ interface PluginEventFields {
   origin: PluginEventOrigin;
 }
 
-export type PluginEvent<T extends PluginEventType = PluginEventType> = T extends "workspace.reset"
+export type PluginEvent<T extends PluginEventType = PluginEventType> = T extends
+  | "workspace.reset"
+  | "table.changed"
   ? PluginEventFields & { type: T; id?: never }
   : PluginEventFields & { type: T; id: string };
 
@@ -134,6 +137,7 @@ export const PLUGIN_EVENT_PERMISSIONS: Record<PluginEventType, PluginPermission 
   "calendar.updated": "calendar:read",
   "calendar.deleted": "calendar:read",
   // 同步下载替换了整个库：插件应全量刷新
+  "table.changed": "tables:read",
   "workspace.reset": null,
 };
 

@@ -12,6 +12,7 @@ import type {
 type UsageDay = Record<PluginUsageKind, number>;
 interface PermissionFile {
   version: 1;
+  tableGrantEpochs?: Record<string, Record<string, Record<string, string>>>;
   grantRevisions?: Record<string, Record<string, string>>;
   backendGrants?: Record<string, Record<string, string>>;
   /** 工作区 → 插件 → 权限 → 持久决定；「仅这次」只存在渲染端内存 */
@@ -46,6 +47,7 @@ function parse(raw: string): PermissionFile {
 
 /** 主进程单实例串行读改写；损坏文件不覆盖，保留给用户排查。 */
 export class PluginPermissionStore {
+  private readonly currentRevisions = new Map<string, string>();
   private pending: Promise<unknown> = Promise.resolve();
   private readonly backendSessions = new Map<string, Map<string, string>>();
   constructor(
@@ -79,18 +81,43 @@ export class PluginPermissionStore {
     return result;
   }
 
+  /** 正文准备可能跨过一次撤权，最终写入前在同步事务内复查。 */
+  assertRevision(workspaceId: string, pluginId: string, expected: string) {
+    if (this.currentRevisions.get(JSON.stringify([workspaceId, pluginId])) !== expected)
+      throw new Error("插件授权已变化，请重新授权后再试");
+  }
+
   revision(workspaceId: string, pluginId: string): Promise<string> {
     assertKey(workspaceId, "工作区");
     assertKey(pluginId, "插件 ID");
     return this.transact(file => {
       const value = file.grantRevisions?.[workspaceId]?.[pluginId];
-      return typeof value === "string" ? value : "initial";
+      const token = typeof value === "string" ? value : "initial";
+      this.currentRevisions.set(JSON.stringify([workspaceId, pluginId]), token);
+      return token;
     }, false);
   }
 
-  async snapshot(workspaceId: string): Promise<PluginPermissionSnapshot> {
+  async snapshot(workspaceId: string, tableEpoch?: string): Promise<PluginPermissionSnapshot> {
+    return (await this.scopedSnapshot(workspaceId, tableEpoch)).grants;
+  }
+
+  scopedSnapshot(workspaceId: string, tableEpoch?: string) {
     assertKey(workspaceId, "工作区");
-    return this.transact(file => file.grants[workspaceId] ?? {}, false);
+    return this.transact(file => {
+      const grants = file.grants[workspaceId] ?? {};
+      const epochs = file.tableGrantEpochs?.[workspaceId];
+      for (const [pluginId, row] of Object.entries(grants)) {
+        for (const permission of Object.keys(row))
+          if (
+            permission.startsWith("tables:") &&
+            (!tableEpoch || epochs?.[pluginId]?.[permission] !== tableEpoch)
+          )
+            delete row[permission];
+        if (!Object.keys(row).length) delete grants[pluginId];
+      }
+      return { grants, revisions: file.grantRevisions?.[workspaceId] ?? {} };
+    }, false);
   }
 
   async backendGranted(pluginId: string, scope: string, digest: string): Promise<boolean> {
@@ -141,7 +168,8 @@ export class PluginPermissionStore {
     workspaceId: string,
     pluginId: string,
     permission: string,
-    grant: PluginPermissionGrant | null
+    grant: PluginPermissionGrant | null,
+    tableEpoch?: string
   ): Promise<void> {
     assertKey(workspaceId, "工作区");
     assertKey(pluginId, "插件 ID");
@@ -149,6 +177,15 @@ export class PluginPermissionStore {
     if (grant !== null && grant !== "granted" && grant !== "blocked")
       throw new Error("授权状态无效");
     return this.transact(file => {
+      if (permission.startsWith("tables:")) {
+        const plugins = ((file.tableGrantEpochs ??= {})[workspaceId] ??= {});
+        const epochs = (plugins[pluginId] ??= {});
+        if (grant) {
+          assertKey(tableEpoch, "数据库代次");
+          epochs[permission] = tableEpoch;
+        } else delete epochs[permission];
+      }
+      this.currentRevisions.delete(JSON.stringify([workspaceId, pluginId]));
       const revisions = (file.grantRevisions ??= {});
       (revisions[workspaceId] ??= {})[pluginId] = randomUUID();
       const plugins = (file.grants[workspaceId] ??= {});
@@ -165,7 +202,10 @@ export class PluginPermissionStore {
     assertKey(pluginId, "插件 ID");
     this.backendSessions.delete(pluginId);
     return this.transact(file => {
+      for (const key of this.currentRevisions.keys())
+        if (JSON.parse(key)[1] === pluginId) this.currentRevisions.delete(key);
       if (file.backendGrants) delete file.backendGrants[pluginId];
+      for (const epochs of Object.values(file.tableGrantEpochs ?? {})) delete epochs[pluginId];
       for (const [workspaceId, plugins] of Object.entries(file.grants))
         if (Object.hasOwn(plugins, pluginId))
           ((file.grantRevisions ??= {})[workspaceId] ??= {})[pluginId] = randomUUID();

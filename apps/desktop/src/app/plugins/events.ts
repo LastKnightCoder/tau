@@ -1,5 +1,5 @@
 import type { EventsAdapter } from "@tau/plugins/host";
-import type { PluginDomainEvent } from "@tau/plugins";
+import type { PluginDomainEvent, PluginEventOrigin } from "@tau/plugins";
 import { off, on } from "@/electron";
 import type { DomainEventMessage } from "@/types/domain-events";
 
@@ -42,8 +42,21 @@ export function createDesktopEvents(databaseName: string): EventsAdapter {
           listener(event as PluginDomainEvent);
         }
       };
+      const tableChanged = (
+        _event: unknown,
+        message: { databaseName: string; origin: PluginEventOrigin }
+      ) => {
+        if (context.signal.aborted || !sameDatabase(message.databaseName, databaseName)) return;
+        listener({ type: "table.changed", at: Date.now(), origin: message.origin });
+      };
       on("domain-events", handle);
-      return { dispose: () => off("domain-events", handle) };
+      on("plugin-tables:changed", tableChanged);
+      return {
+        dispose: () => {
+          off("domain-events", handle);
+          off("plugin-tables:changed", tableChanged);
+        },
+      };
     },
   };
 }

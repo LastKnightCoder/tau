@@ -149,6 +149,11 @@ export default class PluginKvTable {
       db.prepare(
         "DELETE FROM plugin_operations WHERE plugin_id = ? AND entity = 'plugin-entity'"
       ).run(pluginId);
+      db.prepare("DELETE FROM plugin_table_changes WHERE plugin_id = ?").run(pluginId);
+      // 用户数据清除后仍须阻止旧导入请求再次建表，只保留不可逆的请求标识。
+      db.prepare(
+        "UPDATE plugin_table_receipts SET result='',input_hash='' WHERE plugin_id = ?"
+      ).run(pluginId);
       db.prepare("DELETE FROM plugin_create_receipts WHERE plugin_id = ?").run(pluginId);
       db.prepare("DELETE FROM plugin_ref_grants WHERE plugin_id = ?").run(pluginId);
       return db.prepare("DELETE FROM plugin_kv WHERE plugin_id = ?").run(pluginId).changes;
@@ -213,6 +218,8 @@ export default class PluginKvTable {
       "SELECT plugin_id, COUNT(*) AS count, MAX(create_time) AS updated_at FROM plugin_links GROUP BY plugin_id",
       "SELECT plugin_id, COUNT(*) AS count, MAX(update_time) AS updated_at FROM plugin_entity_kinds GROUP BY plugin_id",
       "SELECT plugin_id, COUNT(*) AS count, MAX(create_time) AS updated_at FROM plugin_operations WHERE entity = 'plugin-entity' GROUP BY plugin_id",
+      "SELECT plugin_id, COUNT(*) AS count, NULL AS updated_at FROM plugin_table_changes GROUP BY plugin_id",
+      "SELECT plugin_id, COUNT(*) AS count, NULL AS updated_at FROM plugin_table_receipts WHERE result<>'' GROUP BY plugin_id",
       "SELECT plugin_id, COUNT(*) AS count, NULL AS updated_at FROM plugin_create_receipts GROUP BY plugin_id",
       "SELECT plugin_id, COUNT(*) AS count, MAX(create_time) AS updated_at FROM plugin_ref_grants GROUP BY plugin_id",
     ]) {

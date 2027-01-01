@@ -2,7 +2,12 @@
  * 插件业务数据命令的 IPC 契约：主进程按库读写并使用数字身份，渲染端适配层再转成
  * SDK 的不透明字符串 ID 与 ContentRef。主进程与渲染端共用，避免主进程反向依赖 app/plugins。
  */
-import type { PluginChatSession, PluginMaterial, PluginNotebook } from "@tau/plugins";
+import type {
+  PluginChatSession,
+  PluginMaterial,
+  PluginNotebook,
+  PluginPermission,
+} from "@tau/plugins";
 
 export type PluginDataEntity = "card" | "article" | "document" | "whiteboard" | "project";
 export type PluginCreatableEntity = "card" | "article" | "whiteboard" | "project";
@@ -12,6 +17,16 @@ export type PluginContentOwnerEntity = "card" | "article" | "document" | "calend
 export interface PluginDataScope {
   databaseName: string;
 }
+
+export interface PluginTableScope extends PluginDataScope {
+  workspaceId: string;
+  grantRevision: string;
+  tableEpoch: string;
+  pluginId: string;
+  permissions: PluginPermission[];
+}
+
+export type PluginTableContentScope = PluginTableScope & { tableId: string };
 
 export interface PluginDataQuery {
   createdAfter?: number;
@@ -118,6 +133,7 @@ export interface PluginOperationRecord {
   action: "delete";
   entity:
     | PluginDataEntity
+    | "table"
     | "todo"
     | "event"
     | "pomodoro-session"

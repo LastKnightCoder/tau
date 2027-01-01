@@ -1,9 +1,18 @@
-import type { PluginNotebookResource } from "@tau/plugins";
+import type {
+  PluginNotebookResource,
+  PluginTableRead,
+  PluginTableWrite,
+  PluginTableReceipt,
+  PluginChangesQuery,
+  PluginChangesPage,
+} from "@tau/plugins";
 import { invoke } from "@/electron";
 import type { NotebookPlan } from "@/types/vibe-learning";
 import type {
   PluginContentEdit,
   PluginContentRecord,
+  PluginTableContentScope,
+  PluginTableScope,
   PluginContentSource,
   PluginCreatableEntity,
   PluginDataCreateInput,
@@ -21,6 +30,22 @@ import type {
   PluginRefDescription,
   PluginRefInput,
 } from "@/types/plugin-data";
+
+export const readPluginTable = (
+  scope: PluginTableScope,
+  request: PluginTableRead
+): Promise<unknown> => invoke("plugin-data:tables", { ...scope, request });
+
+export const writePluginTable = (
+  scope: PluginTableScope,
+  request: PluginTableWrite,
+  requestId: string
+): Promise<PluginTableReceipt> => invoke("plugin-data:tables", { ...scope, request, requestId });
+
+export const readPluginTableChanges = (
+  scope: PluginTableScope,
+  request: PluginChangesQuery
+): Promise<PluginChangesPage> => invoke("plugin-data:table-changes", { ...scope, request });
 
 /** 插件业务数据命令；调用方经 bindDatabaseCommands 固定到插件宿主的数据库 */
 export const queryPluginData = (
@@ -80,9 +105,16 @@ export const readPluginContent = (
   databaseName: string,
   contentId: number,
   createdAt: number,
-  format: "markdown" | "nodes"
+  format: "markdown" | "nodes",
+  table?: PluginTableContentScope
 ): Promise<PluginContentRecord | null> =>
-  invoke("plugin-data:content", { databaseName, contentId, createdAt, format });
+  invoke("plugin-data:content", {
+    databaseName,
+    contentId,
+    createdAt,
+    format,
+    ...(table ? { table } : {}),
+  });
 
 export const createPluginData = (
   databaseName: string,
@@ -117,9 +149,11 @@ export const editPluginContent = (
   contentId: number,
   createdAt: number,
   edit: PluginContentEdit,
-  expectedRevision: string
+  expectedRevision: string,
+  table?: PluginTableContentScope
 ): Promise<{ revision: string }> =>
   invoke("plugin-data:edit-content", {
+    ...(table ? { table } : {}),
     databaseName,
     pluginId,
     contentId,
@@ -149,7 +183,7 @@ export const restorePluginOperation = (
   id: number
 ): Promise<
   | {
-      entity: PluginDataEntity | "pomodoro-session" | "pomodoro-preset" | "plugin-entity";
+      entity: PluginDataEntity | "pomodoro-session" | "pomodoro-preset" | "plugin-entity" | "table";
       id: number;
     }
   | { entity: "todo" | "event"; operationId: string }

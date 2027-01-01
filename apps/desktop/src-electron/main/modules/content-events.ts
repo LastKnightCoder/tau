@@ -9,6 +9,7 @@
  * 原事务提交后通知；保存点和外层回滚不通知。监听器的异常只记日志。
  */
 
+import { contentOrigin, currentPluginOrigin } from "./domain-event-origin";
 import type Database from "better-sqlite3";
 import {
   afterDatabaseCommit,
@@ -23,6 +24,7 @@ export interface ContentWrittenEvent {
   dbName: string;
   contentId: number;
   action: ContentWriteAction;
+  pluginId?: string;
 }
 
 type Listener = (event: ContentWrittenEvent) => void;
@@ -39,8 +41,11 @@ export function emitContentWritten(
   action: ContentWriteAction
 ): void {
   if (listeners.size === 0) return;
+  const dbName = databaseConnectionName(db);
+  const pluginId = currentPluginOrigin() ?? contentOrigin(dbName, contentId);
   const event: ContentWrittenEvent = {
-    dbName: databaseConnectionName(db),
+    dbName,
+    ...(pluginId ? { pluginId } : {}),
     contentId,
     action,
   };

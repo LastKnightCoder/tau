@@ -4,6 +4,30 @@ import { pluginControlsTranslator } from "../controls.i18n";
 const t = pluginControlsTranslator.t;
 
 export const PERMISSION_LABELS: Record<PluginPermission, { label: string; detail: string }> = {
+  "tables:read": {
+    get label() {
+      return t("permission.label.tables:read");
+    },
+    get detail() {
+      return t("permission.detail.tables:read");
+    },
+  },
+  "tables:write": {
+    get label() {
+      return t("permission.label.tables:write");
+    },
+    get detail() {
+      return t("permission.detail.tables:write");
+    },
+  },
+  "tables:delete": {
+    get label() {
+      return t("permission.label.tables:delete");
+    },
+    get detail() {
+      return t("permission.detail.tables:delete");
+    },
+  },
   "cards:read": {
     get label() {
       return t("permission.label.cards:read");

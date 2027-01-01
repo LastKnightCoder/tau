@@ -1,3 +1,4 @@
+import { onContentWritten } from "./content-events";
 import { onReplicaTablesChanged, replicaAccessOnly } from "./replica-derived-events";
 import type { DatabaseConnection } from "@/types/database-connection";
 import type { PdfInkActivity } from "@/types";
@@ -36,7 +37,12 @@ import { SqliteRow, Table } from "../types/table";
 import { loadSqliteVecExtension } from "../utils/sqlite-vec-loader";
 import { bindContentWriteConnection } from "./content-events";
 import { createContentAgentCommands } from "./content-runtime/agent/commands";
-import { DATA_TABLE_REPLICA_CHANGED_EVENT } from "./data-table-events";
+import {
+  DATA_TABLE_REPLICA_CHANGED_EVENT,
+  onLocalTableChanged,
+  hasTableContent,
+  invalidateTableContents,
+} from "./data-table-events";
 import {
   executeDatabaseCommand,
   executeDatabaseCommandWithReads,
@@ -394,6 +400,55 @@ class DatabaseModule implements Module {
   }
 
   private installReplicaDerivedSubscriptions() {
+    onContentWritten(({ dbName, contentId, pluginId }) => {
+      const db = this.getDatabase(dbName);
+      if (!db?.open || !hasTableContent(db, new Set([contentId]))) return;
+      broadcastDatabaseChange("plugin-tables:changed", dbName, {
+        origin: pluginId ? { kind: "plugin", pluginId } : { kind: "app" },
+      });
+    });
+    onLocalTableChanged(name => {
+      if (this.getDatabase(name)?.open)
+        broadcastDatabaseChange("plugin-tables:changed", name, { origin: { kind: "app" } });
+    });
+    onReplicaTablesChanged(
+      [
+        "data_tables",
+        "data_table_views",
+        "data_table_queries",
+        "database_item",
+        "plugin_table_deletions",
+        "entity_identities",
+        "contents",
+        "content_documents",
+        "content_document_states",
+      ],
+      (name, tables, ids) => {
+        const db = this.getDatabase(name);
+        if (!db?.open) return;
+        if (
+          [
+            "data_tables",
+            "data_table_views",
+            "data_table_queries",
+            "database_item",
+            "plugin_table_deletions",
+          ].some(key => tables.has(key))
+        )
+          invalidateTableContents(db);
+        else {
+          const aliasesChanged =
+            tables.has("entity_identities") &&
+            db
+              .prepare(
+                "SELECT 1 FROM entity_identities WHERE entity_kind='data-table' AND retired_at IS NULL GROUP BY local_id HAVING count(*)>1 LIMIT 1"
+              )
+              .get();
+          if (!aliasesChanged && !hasTableContent(db, ids)) return;
+        }
+        broadcastDatabaseChange("plugin-tables:changed", name, { origin: { kind: "sync" } });
+      }
+    );
     this.onDatabaseConnected(name => this.scheduleNotebookImages(name));
     onReplicaTablesChanged(["pdfs", "resource_local_files"], async name => {
       const db = this.databases.get(name);

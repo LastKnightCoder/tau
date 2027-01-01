@@ -283,7 +283,7 @@ function setup({
     }),
     permissions: declared,
   });
-  return { host, calls, context: () => context, emit, subscribers, data, records };
+  return { host, calls, context: () => context, emit, subscribers, data, records, permissions };
 }
 
 describe("插件业务数据与权限", () => {
@@ -1543,6 +1543,78 @@ describe("插件业务数据与权限", () => {
         )
     ).rejects.toBeInstanceOf(PluginPermissionError);
   });
+  it("只声明表写入不能混入删行，也不能用日历读取权限订阅表变化", async () => {
+    const { host, context } = setup({
+      declared: ["tables:write", "calendar:read"],
+      granted: new Set(["tables:write", "calendar:read"]),
+    });
+    await host.enable("weekly");
+    try {
+      const api = context().data;
+      await expect(
+        api.tables.rows.apply(
+          "ledger",
+          {
+            expectedSchemaRevision: "structure",
+            changes: [
+              { op: "create", cells: { cost: 2 } },
+              { op: "delete", rowId: "existing", expectedRevision: "old" },
+            ],
+          },
+          { requestId: "mixed" }
+        )
+      ).rejects.toMatchObject({
+        permission: "tables:delete",
+        reason: "undeclared",
+      });
+      await expect(api.changes.query({ domains: ["table"] })).rejects.toMatchObject({
+        permission: "tables:read",
+        reason: "undeclared",
+      });
+    } finally {
+      await host.dispose();
+    }
+  });
+  it("表读取返回前撤销又重授权，旧调用不能把第一次授权下的快照交给插件", async () => {
+    const { host, context, data, permissions } = setup({
+      declared: ["tables:read"],
+      granted: new Set(["tables:read"]),
+    });
+    const listeners = new Set<() => void>();
+    permissions.subscribe = listener => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    };
+    let switched = false;
+    data.tables = {
+      async read() {
+        if (switched) return { items: [], schemaRevision: "next" };
+        switched = true;
+        listeners.forEach(listener => listener());
+        return {
+          items: [{ id: "old", cells: { cost: 2 }, revision: "past" }],
+          schemaRevision: "old",
+        };
+      },
+      async write() {
+        throw new Error("unexpected write");
+      },
+      async changes() {
+        throw new Error("unexpected changes");
+      },
+    };
+    await host.enable("weekly");
+    try {
+      const result = context().data.tables.rows.query("ledger");
+      await expect(result).rejects.toBeInstanceOf(PluginPermissionError);
+      await expect(context().data.tables.rows.query("ledger")).resolves.toMatchObject({
+        items: [],
+      });
+    } finally {
+      await host.dispose();
+    }
+  });
+
   it("业务变更读取要求所有请求域的权限，不缩成部分成功", async () => {
     const fixture = setup({
       declared: ["todos:read", "calendar:read"],

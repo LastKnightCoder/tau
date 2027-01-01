@@ -1,4 +1,6 @@
+import { emitLocalTableChanged } from "../data-table-events";
 import { prepareReplicaTableResources, tableInputFence } from "../content-runtime/table-input";
+import { PLUGIN_OPERATION_RETENTION_MS } from "./plugin-operations";
 import { hasDurableEntityHold } from "../durable-entity-holds";
 import Database from "better-sqlite3";
 import {
@@ -198,8 +200,10 @@ export default class DataTableTable {
     ctx: CommandContext,
     ids: Iterable<number>
   ) {
-    for (const tableId of ids)
+    for (const tableId of ids) {
+      emitLocalTableChanged(db, tableId);
       ctx.broadcastAll("query-database:changed", { databaseName: basename(db.name), tableId });
+    }
   }
 
   static parse(row: Record<string, unknown>): DataTable {
@@ -272,7 +276,8 @@ export default class DataTableTable {
   }
 
   static create(db: Database.Database, table: CreateDataTable): DataTable {
-    return this.insert(db, table, 1);
+    const insert = () => this.insert(db, table, 1);
+    return db.inTransaction ? insert() : db.transaction(insert)();
   }
 
   private static insert(
@@ -295,7 +300,11 @@ export default class DataTableTable {
       initialRefCount
     );
     const id = Number(res.lastInsertRowid);
+    // 首次被正文引用时不能让已发布的表身份发生改变。
+    if (initialRefCount && ContentIdentityTable.library(db))
+      ContentIdentityTable.bind(db, "data-table", id, now);
     Operation.insertOperation(db, "data-table", "insert", id, now);
+    if (initialRefCount) emitLocalTableChanged(db, id);
 
     // 尚未挂接的表由正文关系首次提交时取得子正文持有。
     if (!initialRefCount)
@@ -538,6 +547,7 @@ export default class DataTableTable {
       const changes = stmt.run(id).changes;
 
       Operation.insertOperation(db, "data-table", "delete", id, Date.now());
+      if (changes) emitLocalTableChanged(db, id);
 
       if (table && table.ref_count === 1) {
         this.changeStoredContentRefs(db, id, false);
@@ -562,6 +572,7 @@ export default class DataTableTable {
       const changes = stmt.run(id).changes;
 
       if (changes > 0) {
+        emitLocalTableChanged(db, id);
         const updateTimeStmt = db.prepare(`UPDATE data_tables SET update_time = ? WHERE id = ?`);
         updateTimeStmt.run(Date.now(), id);
         // 只在恰好由 0 变 1 时复活：负计数（存量数据）加一后仍是已删除表，由回收对账归正
@@ -620,6 +631,10 @@ export default class DataTableTable {
     db: Database.Database,
     options: { now: number; graceMs: number; extraTableRefs?: () => Map<number, number> }
   ): number {
+    // 恢复快照保留原表，不让它作为仍在使用的业务入口参与引用计数。
+    db.prepare("DELETE FROM plugin_table_deletions WHERE create_time < ?").run(
+      options.now - PLUGIN_OPERATION_RETENTION_MS
+    );
     const stockRows = db
       .prepare(
         `SELECT id, ref_count FROM data_tables
@@ -649,11 +664,18 @@ export default class DataTableTable {
       console.warn("[data-table] 协作私有块不可用，本次跳过数据表回收", error);
       return 0;
     }
+    const recovering = new Set(
+      db
+        .prepare(`SELECT DISTINCT json_extract(payload,'$.tableId')
+      FROM plugin_table_deletions WHERE restored_time IS NULL`)
+        .pluck()
+        .all()
+    );
     const contentRefs = this.collectContentDatabaseNodeRefs(db);
 
     let collected = 0;
     for (const { table_id: id } of dueRows) {
-      if (hasDurableEntityHold(db, "data-table", id)) continue;
+      if (recovering.has(id) || hasDurableEntityHold(db, "data-table", id)) continue;
       try {
         // better-sqlite3 事务可嵌套（自动降级为 savepoint），外层已有事务时也能安全调用
         collected += db.transaction(() => {

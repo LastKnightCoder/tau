@@ -38,7 +38,10 @@ function fieldModelAdapter(
     },
     toScalar: (value, column) =>
       modelScalar(registry.get(column.type), value, column, related.budget),
-    createFormulaContext: columns => createModelFormulaContext(columns, registry, related.budget),
+    createFormulaContext: columns => ({
+      ...createModelFormulaContext(columns, registry, related.budget),
+      now: related.now,
+    }),
   };
 }
 
@@ -65,10 +68,10 @@ export function createTableRowDeriver(
   const registry = toFieldModelMap(models);
   const adapter = fieldModelAdapter(registry, related);
   const deriveRelated = createRelatedRowDeriverWithAdapter(allSelfRows, columns, related, adapter);
-  const deriveFormula = createRowDeriverFromContext(
-    columns,
-    createModelFormulaContext(columns, registry, related.budget)
-  );
+  const deriveFormula = createRowDeriverFromContext(columns, {
+    ...createModelFormulaContext(columns, registry, related.budget),
+    now: related.now,
+  });
   return row => {
     const derived = deriveRelated(row);
     return deriveFormula ? deriveFormula(derived) : derived;

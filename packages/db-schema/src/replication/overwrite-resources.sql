@@ -27,6 +27,8 @@ WITH documents(payload) AS (
   UNION ALL SELECT data FROM plugin_records
   UNION ALL SELECT meta FROM plugin_entities
   UNION ALL SELECT payload FROM plugin_operations
+  UNION ALL SELECT item.atom FROM plugin_table_deletions d,json_tree(d.payload) item
+    WHERE item.type='text' AND item.key IN ('rows','desc') AND json_valid(item.atom)
   UNION ALL SELECT input_value FROM plugin_create_receipts
   UNION ALL SELECT value FROM plugin_kv
 ),

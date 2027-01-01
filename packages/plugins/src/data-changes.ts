@@ -1,6 +1,6 @@
 import { PluginSyncResetRequiredError } from "./errors";
 
-export const DATA_CHANGE_DOMAINS = ["todo", "todo-list", "event", "calendar"] as const;
+export const DATA_CHANGE_DOMAINS = ["todo", "todo-list", "event", "calendar", "table"] as const;
 export type PluginChangeDomain = (typeof DATA_CHANGE_DOMAINS)[number];
 export interface PluginChangesQuery {
   domains: PluginChangeDomain[];
@@ -27,7 +27,7 @@ export interface PluginChangesPage {
 export interface DataChangesReadRequest {
   todoSource?: "todo" | "document" | "all";
   phase: "snapshot" | "changes";
-  domains: PluginChangeDomain[];
+  domains: Exclude<PluginChangeDomain, "table">[];
   afterDomain: string;
   afterKey: number;
   afterSeq: number;
@@ -63,9 +63,14 @@ export function normalizeChangesQuery(
   query: PluginChangesQuery
 ): PluginChangesQuery & { limit: number } {
   if (!query || !Array.isArray(query.domains) || !query.domains.length || query.domains.length > 4)
-    throw new Error("请指定待办、日程或目录的业务域");
+    throw new Error("请指定业务变更域");
   if (query.domains.some(domain => !DATA_CHANGE_DOMAINS.includes(domain)))
     throw new Error("不支持的业务变更域");
+  if (
+    query.domains.includes("table") &&
+    (query.domains.length !== 1 || query.todoSource !== undefined)
+  )
+    throw new Error("数据库变更须单独查询");
   if (query.todoSource !== undefined && !["todo", "document", "all"].includes(query.todoSource))
     throw new Error("待办来源无效");
   const limit = query.limit ?? 50;
@@ -77,7 +82,7 @@ export function normalizeChangesQuery(
     throw new PluginSyncResetRequiredError("invalid-cursor");
   return {
     domains: [...new Set(query.domains)].sort(),
-    todoSource: query.todoSource ?? "todo",
+    ...(query.domains.includes("table") ? {} : { todoSource: query.todoSource ?? "todo" }),
     limit,
     ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
   };
@@ -114,6 +119,7 @@ export async function queryDataChanges(
   read: (request: DataChangesReadRequest) => Promise<DataChangesReadPage>
 ): Promise<PluginChangesPage> {
   const input = normalizeChangesQuery(query);
+  if (input.domains.includes("table")) throw new Error("请通过数据库适配器查询变更");
   const binding = JSON.stringify([ownerBinding, input.domains, input.todoSource]);
   let cursor =
     input.cursor === undefined ? undefined : decode(input.cursor, binding, input.domains);
@@ -122,7 +128,7 @@ export async function queryDataChanges(
   const raw = await read({
     phase: snapshot ? "snapshot" : "changes",
     todoSource: input.todoSource,
-    domains: input.domains,
+    domains: input.domains.filter(domain => domain !== "table"),
     limit: input.limit,
     afterDomain: cursor?.afterDomain ?? "",
     afterKey: cursor?.afterKey ?? 0,

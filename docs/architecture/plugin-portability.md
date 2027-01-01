@@ -310,7 +310,9 @@ entity/record 的提交日志使用 plugin-event 类型与结构化 action，持
 
 ### 业务变更游标
 
-两端 `DataAdapter.readChanges` 只提供原库内短事务读取原语，SDK 共用 data-changes 状态机，避免两套分页语义。公开 data.changes.query 返回身份与 upsert/delete、分页 cursor、最终 checkpoint；首次全量包含期间补偿，增量固定上界。共享 SQLite 触发器与业务事务共同保存日志，正文以耐久主库投影进入变更流，应用恢复继续既有投影恢复。数据层清理时持久记录保留边界，序号不依赖时钟。
+普通数据库使用 `context.data.changes.query` 的独立 `table` 域，不能和待办、日程域混查。`DataAdapter.tables.changes` 在桌面按已提交的表、关联依赖、条目和视图快照比对，返回表身份与新增修改或删除语义，记录级变化由消费者按行版本核对。检查点绑定资料库代次、插件与授权，不能在设备之间复用。`table.changed` 只作唤醒，不含对象 ID。数据库权限仅允许声明桌面目标，最低版本与作者接口见[多端适配](/plugins/tau-plugin-template/docs/portability.md#数据库)。
+
+待办和日程的两端 `DataAdapter.readChanges` 只提供原库内短事务读取原语，SDK 共用 data-changes 状态机，避免两套分页语义。公开 data.changes.query 返回身份与 upsert/delete、分页 cursor、最终 checkpoint；首次全量包含期间补偿，增量固定上界。共享 SQLite 触发器与业务事务共同保存日志，正文以耐久主库投影进入变更流，应用恢复继续既有投影恢复。数据层清理时持久记录保留边界，序号不依赖时钟。
 
 手机本机 data-change-scopes.json 保存设备与资料库代次，识别文件身份改变；schema 安装下载前持久失效，即使安装失败也不沿用旧游标。桌面使用工作区登记的同类字段。授权文件单独保存每插件的持久授权修订，用量更新不改变游标范围。令牌、库名绑定和读权限校验仍沿原通道执行；跨设备、替换、历史过期和范围改变明确重置。事件只用于唤醒续读。支持范围为独立待办、正文待办、真实日程、待办项目与日历目录。todoSource 在 SDK、适配、原生 SQL 间贯通，默认 todo，含正文时绑定可靠身份目录代次。
 

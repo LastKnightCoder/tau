@@ -28,6 +28,8 @@ export interface RelatedTable {
 export interface RelatedTables {
   /** 本实例对应的表；自关联时直接用实例内的最新行 */
   selfId?: number;
+  /** 分页读取必须让相对日期和关联公式沿用同一时刻。 */
+  now?: Date;
   /** 非 UI 宿主按实际求值依赖加载，失败须抛错，不伪装为空表。 */
   resolveTable?(id: number): RelatedTable | undefined;
   /** 宿主可限制单次依赖遍历的工作量，超限明确失败。 */

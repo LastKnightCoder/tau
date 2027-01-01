@@ -2901,6 +2901,35 @@ WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=0 
   UPDATE plugin_create_receipts SET retired=1 WHERE entity='calendar' AND entity_id=OLD.id AND created_at=OLD.create_time;
 END;
 
+-- 请求结果和补读检查点绑定本机资料库代次。
+CREATE TABLE IF NOT EXISTS plugin_table_receipts (
+  scope TEXT NOT NULL,
+  plugin_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  input_hash TEXT NOT NULL,
+  result TEXT NOT NULL,
+  PRIMARY KEY(scope, plugin_id, request_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS plugin_table_changes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  plugin_id TEXT NOT NULL,
+  binding TEXT NOT NULL,
+  checkpoint TEXT NOT NULL,
+  payload TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_plugin_table_checkpoint ON plugin_table_changes(plugin_id, checkpoint);
+
+-- 业务删除和恢复凭据一起提交，保留跨设备重建所需的表身份和引用。
+CREATE TABLE IF NOT EXISTS plugin_table_deletions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  plugin_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  create_time INTEGER NOT NULL,
+  restored_time INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_plugin_table_deletions ON plugin_table_deletions(plugin_id, create_time);
+
 -- 主库索引
 CREATE INDEX IF NOT EXISTS idx_contents_update_time ON contents(update_time);
 CREATE INDEX IF NOT EXISTS idx_contents_create_time ON contents(create_time);

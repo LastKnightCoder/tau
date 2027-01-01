@@ -10,6 +10,7 @@ vi.mock("../video-note-index-queue");
 
 import MAIN_SCHEMA_SQL from "../../../../../../packages/db-schema/schema/main.sql?raw";
 import ContentTable from "../tables/content";
+import { markContentOrigin, writeAsPlugin } from "../domain-event-origin";
 import {
   bindContentWriteConnection,
   onContentWritten,
@@ -51,6 +52,24 @@ describe("正文写入总线", () => {
       [id, "update"],
     ]);
     expect(ContentTable.getContentById(db, id)?.content).toEqual(doc("b"));
+  });
+
+  it("未打开的正文直接写入和已打开的会话投影各自保留插件来源，不影响其他正文", () => {
+    bindContentWriteConnection(db, "行详情库");
+    const cold = ContentTable.createContent(db, { content: doc("未打开") });
+    const open = ContentTable.createContent(db, { content: doc("已打开") });
+    events.length = 0;
+    writeAsPlugin("writer", () =>
+      ContentTable.updateContent(db, cold, { content: doc("插件提交") })
+    );
+    markContentOrigin("行详情库", open, "editor");
+    ContentTable.updateContent(db, open, { content: doc("协作投影") });
+    ContentTable.updateContent(db, cold, { content: doc("用户修改") });
+    expect(events.map(event => [event.contentId, event.action, event.pluginId])).toEqual([
+      [cold, "update", "writer"],
+      [open, "update", "editor"],
+      [cold, "update", undefined],
+    ]);
   });
 
   it("监听器抛错不影响写入与其他监听器", () => {

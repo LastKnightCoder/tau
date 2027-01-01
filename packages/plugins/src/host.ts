@@ -68,6 +68,15 @@ import {
   type PluginChangesQuery,
 } from "./data-changes";
 export type { DataChangesReadRequest, DataChangesReadPage } from "./data-changes";
+export type * from "./tables";
+import {
+  type TableDataAdapter,
+  buildTableContext,
+  readTableData,
+  parseTableContentRef,
+  tableChanges,
+} from "./tables-host";
+export { parseTableContentRef, type TableDataAdapter } from "./tables-host";
 import type { PluginTextDecorationProvider, PluginTextDecorationHandle } from "./text-decorations";
 import { readNotificationOptions, type PluginNotificationOptions } from "./notifications";
 import type { PluginSpeechSession, PluginSpeechStartOptions } from "./speech";
@@ -433,6 +442,7 @@ export type DirectoryWrite =
     };
 
 export interface DataAdapter {
+  tables?: TableDataAdapter;
   directoryWrites?: {
     write(context: PluginContext, write: DirectoryWrite): Promise<PluginTodoList | PluginCalendar>;
   };
@@ -3840,9 +3850,11 @@ export class PluginHost {
         },
       });
     return Object.freeze({
+      tables: buildTableContext(deps),
       changes: Object.freeze({
         query: async (query: PluginChangesQuery) => {
           const value = normalizeChangesQuery(query);
+          if (value.domains.includes("table")) return tableChanges(deps, value);
           const permissions = [
             ...new Set(
               value.domains.map(domain =>
@@ -4954,7 +4966,11 @@ export class PluginHost {
         const subscription = this.options.events.subscribe(context, event => {
           if (!wanted.has(event.type) || activation.controller.signal.aborted) return;
           const permission = PLUGIN_EVENT_PERMISSIONS[event.type];
-          if (event.type !== "workspace.reset" && (typeof event.id !== "string" || !event.id)) {
+          if (
+            event.type !== "workspace.reset" &&
+            event.type !== "table.changed" &&
+            (typeof event.id !== "string" || !event.id)
+          ) {
             console.error("插件对象事件缺少有效身份");
             return;
           }
@@ -4994,6 +5010,15 @@ export class PluginHost {
         if (typeof ref !== "string" || !ref) throw new Error("正文引用无效");
         const format = options?.format ?? "markdown";
         if (format !== "markdown" && format !== "nodes") throw new Error("正文格式无效");
+        const table = parseTableContentRef(ref);
+        if (table)
+          return readTableData<PluginContentSnapshot | null>(deps, async () => {
+            const result = await dataAdapter().readContent(context, ref, format);
+            if (!result) return null;
+            return format === "nodes"
+              ? { ...result.snapshot, schemaVersion: EDITOR_NODE_SCHEMA_VERSION }
+              : result.snapshot;
+          });
         const result = await dataAdapter().readContent(context, ref, format);
         this.assertActive(entry, activation);
         if (result && format === "nodes")
@@ -5014,6 +5039,13 @@ export class PluginHost {
         if (typeof ref !== "string" || !ref) throw new Error("正文引用无效");
         const value = readContentEdit(edit);
         const revision = readRevision(options);
+        const table = parseTableContentRef(ref);
+        if (table) {
+          await guard("tables:write");
+          return deliver<{ revision: string }>(
+            await dataAdapter().editContent(context, ref, value, revision)
+          );
+        }
         const { owners, own } = await dataAdapter().contentOwners(context, ref);
         this.assertActive(entry, activation);
         if (own)

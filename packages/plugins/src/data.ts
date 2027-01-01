@@ -508,6 +508,7 @@ export interface PluginCalendarInput {
 export type PluginCalendarPatch = Partial<Omit<PluginCalendarInput, "notes">>;
 
 export interface PluginData {
+  readonly tables: import("./tables").PluginTables;
   readonly changes: { query(query: PluginChangesQuery): Promise<PluginChangesPage> };
   readonly cards: PluginEntityWriter<PluginCard, PluginCardInput, PluginCardPatch>;
   readonly articles: PluginEntityWriter<PluginArticle, PluginArticleInput, PluginArticlePatch>;

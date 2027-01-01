@@ -94,6 +94,35 @@ it("Agent 运行模块按独立运行配置携带代码与任意已声明资源�
     expect(() => validateUnifiedPackageManifest({ ...value, ...override })).toThrow();
 });
 
+it.each(["tables:read", "tables:write", "tables:delete"])(
+  "单独声明 %s 也要求桌面 0.80.0 及以上，提高移动端版本不能开放数据库权限",
+  permission => {
+    const source = {
+      ...base,
+      permissions: [permission],
+      targets: { desktop: { minAppVersion: "0.80.0" } },
+    };
+    const output = { main: base.main, integrity: base.integrity };
+    const built = buildUnifiedPluginManifest(source, output);
+    expect(validateDistributionManifest(built)).toMatchObject({
+      permissions: [permission],
+      targets: source.targets,
+    });
+    for (const minAppVersion of ["0.78.4", "0.79.6", "0.79.99"]) {
+      const targets = { desktop: { minAppVersion } };
+      expect(() => buildUnifiedPluginManifest({ ...source, targets }, output)).toThrow();
+      expect(() => validateDistributionManifest({ ...built, targets })).toThrow();
+    }
+    for (const platform of ["android", "ios"]) {
+      const targets = { ...source.targets, [platform]: { minAppVersion: "1.0.0" } };
+      const ordinary = buildUnifiedPluginManifest({ ...base, targets }, output);
+      expect(validateDistributionManifest(ordinary)).toMatchObject({ targets });
+      expect(() => buildUnifiedPluginManifest({ ...source, targets }, output)).toThrow();
+      expect(() => validateDistributionManifest({ ...built, targets })).toThrow();
+    }
+  }
+);
+
 it("闪卡复习在构建与分发时都拒绝低报版本的桌面后台包", () => {
   const source = {
     ...base,

@@ -149,7 +149,7 @@ export function DesktopPluginProvider({ children }: { children: ReactNode }) {
           : workspaceId;
         if (cancelled) return;
         const permissions = isElectron
-          ? new DesktopPermissionBroker(persistentWorkspaceId)
+          ? new DesktopPermissionBroker(persistentWorkspaceId, undefined, workspaceId)
           : undefined;
         current = new DesktopPluginRuntime({
           workspaceId: persistentWorkspaceId,
@@ -168,7 +168,7 @@ export function DesktopPluginProvider({ children }: { children: ReactNode }) {
               registerPluginMCP(context, definition, owner, workspaceId),
           },
           ...createDesktopExcerpts(workspaceId),
-          data: createDesktopData(workspaceId),
+          data: createDesktopData(workspaceId, permissions?.tableBinding),
           events: createDesktopEvents(workspaceId),
           app: createDesktopApp(workspaceId),
           entities: createDesktopEntities(workspaceId),

@@ -1,3 +1,4 @@
+import type { PluginTableContentScope } from "@/types/plugin-data";
 import { prepareReplicaWrite } from "../database-replication/managed";
 import TodoGroupTable from "./todo-group";
 import { contentStateRevision } from "../content-state-revision";
@@ -17,6 +18,7 @@ import { resolvePluginContent } from "./plugin-content-input";
 export const CONFLICT_PREFIX = "PLUGIN_CONFLICT:";
 
 export interface PluginContentEditRequest extends PluginDataScope {
+  table?: PluginTableContentScope;
   pluginId: string;
   contentId: number;
   createdAt: number;
@@ -132,6 +134,7 @@ export async function writePluginContentEdit(
     throw new Error(`${CONFLICT_PREFIX}转换期间正文已变化，请重新读取后再试`);
 
   await ports.replace(db, contentId, { ...prepared, expectedRevision: revision }, ctx, {
+    check: assertDatabase,
     withWriteContext: apply => writeAsPlugin(pluginId, apply),
     onAccepted: () => {
       markContentOrigin(basename(db.name), contentId, pluginId);

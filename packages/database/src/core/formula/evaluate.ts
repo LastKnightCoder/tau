@@ -124,7 +124,7 @@ export function evaluateExpr(
           if (!result.ok) return result;
           evaluatedArgs.push(result.value);
         }
-        return evaluateFormulaCall(node.fn, evaluatedArgs, undefined, ctx.budget);
+        return evaluateFormulaCall(node.fn, evaluatedArgs, ctx.now, ctx.budget);
       }
     }
   };

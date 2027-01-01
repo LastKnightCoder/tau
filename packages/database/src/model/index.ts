@@ -59,3 +59,8 @@ export { storedFieldModels } from "./stored-fields";
 
 export * from "./content-links";
 export type { ResolvedContentLink } from "./content-link-types";
+export { referencedColumns, validateFormula } from "../core/formula/validate";
+export { orderFormulaColumns } from "../core/formula/derive";
+export { createModelFormulaContext } from "./formula-context";
+export { matchDateTimestamp, matchDateRange, type DateCompareOp } from "../core/dateFilter";
+export { parseIsoDateToLocalMs } from "../core/formula/functions";

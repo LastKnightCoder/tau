@@ -1,4 +1,5 @@
 import type { MainReplicationDeclarations } from "../../main-replication";
+import { dataTableReplicationPolicy } from "./20_content.replication";
 import { PLUGIN_REFERENCE_TABLES, pluginCreateTargets } from "../../plugin-storage";
 import type { TablePolicy } from "../../replication";
 
@@ -101,6 +102,26 @@ export default {
   },
   plugin_element_resources: {
     policy: { identity: "natural", atomicGroups: [["resources", "update_time"]] },
+  },
+  plugin_table_receipts: { policy: { scope: "local" } },
+  plugin_table_changes: { policy: { scope: "local" } },
+  plugin_table_deletions: {
+    policy: {
+      codecGroups: [
+        {
+          columns: ["title", "payload"],
+          codec: "plugin-table-deletion@1",
+          references: [
+            ...dataTableReplicationPolicy.codecGroups[0].references,
+            { targetTable: "database_item", required: false },
+            { targetTable: "data_table_views", required: false },
+            { targetTable: "entity_identities", required: false },
+            { targetTable: "data_tables", required: true },
+          ],
+        },
+      ],
+      atomicGroups: [["plugin_id", "title", "payload", "create_time", "restored_time"]],
+    },
   },
   plugin_ref_grants: { policy: { scope: "local" } },
   plugin_entities: {

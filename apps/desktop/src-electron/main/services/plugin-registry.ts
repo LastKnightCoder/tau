@@ -61,6 +61,27 @@ function parseRegistry(raw: string): Registry {
 /** 本机规范化库名到稳定工作区 UUID 的映射；主进程单实例串行读改写，写入失败不发布新快照。 */
 export class PluginWorkspaceRegistry {
   private pending: Promise<unknown> = Promise.resolve();
+  private readonly currentEpochs = new Map<string, string>();
+  private readonly changes = new Set<(id: string, epoch: string) => void>();
+
+  onEpochChanged(listener: (id: string, epoch: string) => void) {
+    this.changes.add(listener);
+    return () => this.changes.delete(listener);
+  }
+
+  assertEpoch(id: string, epoch: string) {
+    if (this.currentEpochs.get(id) !== epoch) throw new Error("资料库已更换，请重新读取");
+  }
+
+  private publish(workspaces: Workspace[]) {
+    for (const { id, changeEpoch } of workspaces) {
+      if (!changeEpoch) continue;
+      const prior = this.currentEpochs.get(id);
+      this.currentEpochs.set(id, changeEpoch);
+      if (prior && prior !== changeEpoch)
+        for (const listener of this.changes) listener(id, changeEpoch);
+    }
+  }
   constructor(private readonly filename: string) {}
 
   private transact<T>(operation: (registry: Registry) => T): Promise<T> {
@@ -75,7 +96,10 @@ export class PluginWorkspaceRegistry {
         registry = { version: 1, workspaces: [] };
       }
       const value = operation(registry);
-      if (original === JSON.stringify(registry)) return structuredClone(value);
+      if (original === JSON.stringify(registry)) {
+        this.publish(registry.workspaces);
+        return structuredClone(value);
+      }
       await mkdir(path.dirname(this.filename), { recursive: true });
       const temporary = `${this.filename}.${randomUUID()}.tmp`;
       try {
@@ -84,6 +108,7 @@ export class PluginWorkspaceRegistry {
       } finally {
         await rm(temporary, { force: true });
       }
+      this.publish(registry.workspaces);
       return structuredClone(value);
     });
     this.pending = result.catch(() => undefined);

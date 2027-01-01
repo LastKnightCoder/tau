@@ -1,3 +1,8 @@
+import { getPluginRegistry } from "../../services/plugin-workspaces";
+import { pluginTableCommands, scopedTableRequest } from "./plugin-table-commands";
+import { getPluginPermissionStore } from "../plugin-permissions";
+import { restoreTableOperation } from "./plugin-table-api";
+import type { PluginTableContentScope } from "@/types/plugin-data";
 import { prepareReplicaWrite } from "../database-replication/managed";
 import Database from "better-sqlite3";
 import { asynchronousDatabaseCommand, snapshotQueryCommand } from "../database-command";
@@ -55,6 +60,34 @@ import {
 } from "./plugin-operations";
 import { getNextModuleEntityId } from "./module-entity-id";
 import { preparePluginTaskRestore } from "../task-assistant/plugin-restore";
+
+/** 正文转换、资源准备或等待会话提交期间，表可能已删除该行，或用户已撤权。 */
+async function tableContentCheck(
+  db: Database.Database,
+  request: PluginDataScope & {
+    table?: PluginTableContentScope;
+    contentId: number;
+    createdAt: number;
+  },
+  permission: "tables:read" | "tables:write"
+) {
+  const table = request.table;
+  if (!table) return;
+  if (table.databaseName !== request.databaseName) throw new Error("数据库已切换，请重新读取");
+  const { assertTableContent } = await import("./plugin-tables/model");
+  await scopedTableRequest(db, table);
+  return () => {
+    getPluginRegistry().assertEpoch(table.workspaceId, table.tableEpoch);
+    getPluginPermissionStore().assertRevision(
+      table.workspaceId,
+      table.pluginId,
+      table.grantRevision
+    );
+    if (!table.permissions.includes(permission))
+      throw new Error(`PLUGIN_TABLE_PERMISSION:${permission}`);
+    assertTableContent(db, table.tableId, request.contentId, request.createdAt);
+  };
+}
 
 /** 项目目录最多展开的节点数；IN 列表每批的条目数 */
 const MAX_TREE_NODES = 5000;
@@ -161,6 +194,7 @@ function parseList(value: string | null, field: string): unknown[] {
 export default class PluginDataTable {
   static getListenEvents() {
     return {
+      ...pluginTableCommands,
       "plugin-data:query": snapshotQueryCommand(this.query.bind(this)),
       "plugin-data:get": snapshotQueryCommand(this.get.bind(this)),
       "plugin-data:content": asynchronousDatabaseCommand(this.content.bind(this)),
@@ -262,9 +296,12 @@ export default class PluginDataTable {
       contentId: number;
       createdAt: number;
       format: "markdown" | "nodes";
+      table?: PluginTableContentScope;
     }
   ): Promise<PluginContentRecord | null> {
     this.assertDatabase(db, request);
+    const check = request.table ? await tableContentCheck(db, request, "tables:read") : undefined;
+    check?.();
     const row = db
       .prepare(
         "SELECT id, create_time, update_time, content, count FROM content_snapshots WHERE id = ? AND create_time = ?"
@@ -285,15 +322,18 @@ export default class PluginDataTable {
     }
     if (db.prepare("SELECT 1 FROM calendar_event WHERE detail_content_id=?").get(row.id))
       owners.add("calendar-event");
+    const body =
+      request.format === "nodes"
+        ? { nodes, contracts: snapshot.contracts }
+        : { markdown: await getMarkdownText(nodes as Descendant[], snapshot.contracts) };
+    check?.();
     return {
       contentId: row.id,
       createdAt: row.create_time,
       updatedAt: row.update_time,
       revision: pluginContentRevision(snapshot),
       wordCount: row.count || 0,
-      ...(request.format === "nodes"
-        ? { nodes, contracts: snapshot.contracts }
-        : { markdown: await getMarkdownText(nodes as Descendant[], snapshot.contracts) }),
+      ...body,
       owners: [...owners],
       pluginOwners: PluginEntityTable.pluginOwners(db, row.id),
     };
@@ -865,13 +905,19 @@ export default class PluginDataTable {
     );
   }
 
-  static editContent(
+  static async editContent(
     db: Database.Database,
     request: PluginContentEditRequest,
     ctx: CommandContext = fallbackCommandContext
   ): Promise<{ revision: string }> {
+    if (request.table && request.table.pluginId !== request.pluginId)
+      throw new Error("数据库正文身份无效");
+    const check = request.table ? await tableContentCheck(db, request, "tables:write") : undefined;
     return writePluginContentEdit(db, request, ctx, {
-      assertDatabase: (connection, scope) => this.assertDatabase(connection, scope),
+      assertDatabase: (connection, scope) => {
+        this.assertDatabase(connection, scope);
+        check?.();
+      },
       readContent: (connection, id) => ContentTable.getContentById(connection, id),
       replace: replaceContent,
     });
@@ -907,11 +953,15 @@ export default class PluginDataTable {
     const since = Date.now() - PLUGIN_OPERATION_RETENTION_MS;
     const rows = db
       .prepare(
-        `SELECT id, action, entity, entity_id, title, payload, create_time, restored_time
+        `SELECT id, action, entity, entity_id, title,
+           CASE WHEN entity IN ('todo','event','plugin-entity') THEN payload ELSE '{}' END AS payload, create_time, restored_time
          FROM plugin_operations WHERE plugin_id = ? AND action='delete' AND create_time >= ?
-         ORDER BY create_time DESC, id DESC LIMIT 100`
+         UNION ALL
+         SELECT -id, 'delete', 'table', CAST(-id AS TEXT), title, '{}', create_time, restored_time
+         FROM plugin_table_deletions WHERE plugin_id=? AND create_time>=?
+         ORDER BY create_time DESC, id DESC`
       )
-      .all(request.pluginId, since) as Array<{
+      .all(request.pluginId, since, request.pluginId, since) as Array<{
       id: number;
       action: "delete";
       entity: PluginOperationRecord["entity"];
@@ -966,11 +1016,17 @@ export default class PluginDataTable {
     ctx: CommandContext = fallbackCommandContext
   ):
     | {
-        entity: PluginDataEntity | "pomodoro-session" | "pomodoro-preset" | "plugin-entity";
+        entity:
+          | PluginDataEntity
+          | "table"
+          | "pomodoro-session"
+          | "pomodoro-preset"
+          | "plugin-entity";
         id: number;
       }
     | { entity: "todo" | "event"; operationId: string } {
     this.assertDatabase(db, request);
+    if (request.id < 0) return { entity: "table", id: restoreTableOperation(db, -request.id, ctx) };
     return db.transaction(() => {
       const operation = this.claimOperation(db, request.id);
       if (operation.entity === "todo" || operation.entity === "event")

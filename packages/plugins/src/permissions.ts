@@ -25,6 +25,9 @@ export const POMODORO_PERMISSIONS = [
 
 export const PLUGIN_PERMISSIONS = [
   ...POMODORO_PERMISSIONS,
+  "tables:read",
+  "tables:write",
+  "tables:delete",
   "cards:read",
   "cards:write",
   "cards:delete",

@@ -48,6 +48,7 @@ export interface ColumnRef {
 }
 
 export interface FormulaContext {
+  now?: Date;
   budget?: FormulaBudget;
   /** 列不存在返回 undefined；存在但不可参与运算（未声明 valueType）返回 null */
   resolveColumn: (columnId: string) => ColumnRef | null | undefined;

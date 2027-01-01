@@ -1,3 +1,10 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { must } from "../../main/test-support";
+import { HistoryResourceSets } from "../../main/modules/content-runtime/history-resources";
+import { captureLibraryHistory } from "../../main/modules/content-runtime/library-history";
+import { CollaborationLocalStore } from "../../main/modules/collaboration/local-store";
 import { mainReplicaStoreOptions } from "@tau/database-replication/main/storage";
 import { expect } from "vitest";
 import Database from "better-sqlite3";
@@ -107,9 +114,21 @@ export function policies(
   db: Database.Database,
   extra: Record<string, TablePolicy> = {}
 ): Record<string, TablePolicy> {
-  const result = Object.keys(extra).length
+  const full = Object.keys(extra).length > 0;
+  const result = full
     ? { ...auditMainReplicationCatalog(readReplicationCatalog(db)).policies }
     : noteValidationPolicies(readReplicationCatalog(db));
+  // 精简正文声明也需接收普通表首次创建时绑定的实体身份。
+  if (!full) {
+    const identities = result.entity_identities;
+    result.entity_identities = {
+      ...identities,
+      references: identities.references?.map(reference => ({
+        ...reference,
+        variants: { ...reference.variants, "data-table": "data_tables" },
+      })),
+    };
+  }
   result.data_tables = dataTableReplicationPolicy;
   result.data_table_views = contentRules.data_table_views.policy;
   result.data_table_queries = contentRules.data_table_queries.policy;
@@ -282,4 +301,27 @@ export function assertHealthy(store: ReplicaStore) {
 
 export async function closeTableReferencePeers() {
   for (const close of cleanup.splice(0).reverse()) await close();
+}
+
+// 完整复制声明要求正文检查点配套历史凭据就绪后才能发布其依赖表。
+export function prepareHistory(db: Database.Database, contentId: number) {
+  const directory = mkdtempSync(join(tmpdir(), "tau-table-history-"));
+  const cache = new CollaborationLocalStore(directory);
+  try {
+    const row = must(
+      db
+        .prepare<[number], { document_id: string; state_hash: string }>(
+          "SELECT document_id,state_hash FROM content_documents JOIN content_document_states USING(content_id) WHERE content_id=?"
+        )
+        .get(contentId)
+    );
+    captureLibraryHistory(db, cache, row.document_id, false, undefined, {
+      contentId,
+      stateHash: row.state_hash,
+    });
+    expect(new HistoryResourceSets(db).prepare(row.document_id)).toBe(true);
+  } finally {
+    cache.db.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
 }

@@ -1924,7 +1924,7 @@ SELECT e.id, e.title, e.start_date, c.title AS calendar_title FROM calendar_even
 
 ### `plugin_create_receipts`
 
-位于插件 schema 分片末尾，按 `(plugin_id, request_id)` 唯一；删除创建结果后保留失效回执，清除插件数据时删除。
+按 `(plugin_id, request_id)` 唯一；删除创建结果后保留失效回执，清除插件数据时删除。
 
 | 字段             | SQLite 定义                                                              |
 | ---------------- | ------------------------------------------------------------------------ |
@@ -1940,6 +1940,43 @@ SELECT e.id, e.title, e.start_date, c.title AS calendar_title FROM calendar_even
 | `input_contract` | `TEXT`                                                                   |
 
 索引 `idx_plugin_create_target(entity, entity_id, created_at)` 用于删除结果时将原请求标记失效。
+
+### `plugin_table_receipts`
+
+本机写入回执，用于原请求重放。
+
+| 字段         | SQLite 定义     |
+| ------------ | --------------- |
+| `scope`      | `TEXT NOT NULL` |
+| `plugin_id`  | `TEXT NOT NULL` |
+| `request_id` | `TEXT NOT NULL` |
+| `input_hash` | `TEXT NOT NULL` |
+| `result`     | `TEXT NOT NULL` |
+
+### `plugin_table_changes`
+
+插件补读表变化的本机检查点。索引 `idx_plugin_table_checkpoint(plugin_id, checkpoint)`。
+
+| 字段         | SQLite 定义                         |
+| ------------ | ----------------------------------- |
+| `id`         | `INTEGER PRIMARY KEY AUTOINCREMENT` |
+| `plugin_id`  | `TEXT NOT NULL`                     |
+| `binding`    | `TEXT NOT NULL`                     |
+| `checkpoint` | `TEXT NOT NULL`                     |
+| `payload`    | `TEXT NOT NULL`                     |
+
+### `plugin_table_deletions`
+
+插件删除表内容后的七天恢复材料，依赖随业务数据复制。索引 `idx_plugin_table_deletions(plugin_id, create_time)`。
+
+| 字段            | SQLite 定义                         |
+| --------------- | ----------------------------------- |
+| `id`            | `INTEGER PRIMARY KEY AUTOINCREMENT` |
+| `plugin_id`     | `TEXT NOT NULL`                     |
+| `title`         | `TEXT NOT NULL`                     |
+| `payload`       | `TEXT NOT NULL`                     |
+| `create_time`   | `INTEGER NOT NULL`                  |
+| `restored_time` | `INTEGER`                           |
 
 ### `content_document_states`
 

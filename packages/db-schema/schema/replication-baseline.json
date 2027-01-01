@@ -1,9 +1,9 @@
 {
   "protocolEpoch": 1,
-  "schemaRevision": 62,
+  "schemaRevision": 63,
   "profile": {
     "version": 1,
-    "hash": "9819034733a91b126862824c762ced4c1471786ca8e737b1470de2ffa52252f1",
+    "hash": "61eb7a037c4a4c46cff58d5500af25984d8595a5fe1b0d16fc93242a0e3a2a51",
     "tables": [
       {
         "name": "articles",
@@ -7424,6 +7424,7 @@
               { "targetTable": "plugin_links", "required": false },
               { "targetTable": "plugin_operations", "required": false },
               { "targetTable": "plugin_records", "required": false },
+              { "targetTable": "plugin_table_deletions", "required": false },
               { "targetTable": "pomodoro_calendar_mapping", "required": false },
               { "targetTable": "pomodoro_presets", "required": false },
               { "targetTable": "pomodoro_sessions", "required": false },
@@ -7605,6 +7606,95 @@
         ],
         "triggerRoles": {},
         "columnScopes": { "orphaned_time": "local" },
+        "columnDefaults": {}
+      },
+      {
+        "name": "plugin_table_deletions",
+        "sql": "CREATE TABLE plugin_table_deletions (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  plugin_id TEXT NOT NULL,\n  title TEXT NOT NULL,\n  payload TEXT NOT NULL,\n  create_time INTEGER NOT NULL,\n  restored_time INTEGER\n)",
+        "columns": [
+          {
+            "name": "id",
+            "type": "INTEGER",
+            "notNull": true,
+            "primaryKey": 1,
+            "defaultValue": null
+          },
+          {
+            "name": "plugin_id",
+            "type": "TEXT",
+            "notNull": true,
+            "primaryKey": 0,
+            "defaultValue": null
+          },
+          {
+            "name": "title",
+            "type": "TEXT",
+            "notNull": true,
+            "primaryKey": 0,
+            "defaultValue": null
+          },
+          {
+            "name": "payload",
+            "type": "TEXT",
+            "notNull": true,
+            "primaryKey": 0,
+            "defaultValue": null
+          },
+          {
+            "name": "create_time",
+            "type": "INTEGER",
+            "notNull": true,
+            "primaryKey": 0,
+            "defaultValue": null
+          },
+          {
+            "name": "restored_time",
+            "type": "INTEGER",
+            "notNull": false,
+            "primaryKey": 0,
+            "defaultValue": null
+          }
+        ],
+        "foreignKeys": [],
+        "indexes": [
+          {
+            "name": "idx_plugin_table_deletions",
+            "sql": "CREATE INDEX idx_plugin_table_deletions ON plugin_table_deletions(plugin_id, create_time)"
+          }
+        ],
+        "triggers": [],
+        "identity": "allocated",
+        "allocator": "plugin_table_deletions",
+        "primaryKey": ["id"],
+        "keyFields": [],
+        "fields": [
+          {
+            "id": "$codec:[\"title\",\"payload\"]",
+            "columns": ["title", "payload"],
+            "codec": "plugin-table-deletion@1",
+            "codecReferences": [
+              { "targetTable": "articles", "required": false },
+              { "targetTable": "cards", "required": false },
+              { "targetTable": "data_table_views", "required": false },
+              { "targetTable": "data_tables", "required": false },
+              { "targetTable": "database_item", "required": false },
+              { "targetTable": "diary_segments", "required": false },
+              { "targetTable": "entity_identities", "required": false },
+              { "targetTable": "pdfs", "required": false },
+              { "targetTable": "project_item", "required": false },
+              { "targetTable": "white_boards", "required": false },
+              { "targetTable": "contents", "required": true, "retains": true },
+              { "targetTable": "data_tables", "required": true },
+              { "targetTable": "resource_blobs", "required": true }
+            ]
+          },
+          { "id": "create_time", "columns": ["create_time"] },
+          { "id": "plugin_id", "columns": ["plugin_id"] },
+          { "id": "restored_time", "columns": ["restored_time"] }
+        ],
+        "groups": [["$codec:[\"title\",\"payload\"]", "create_time", "plugin_id", "restored_time"]],
+        "triggerRoles": {},
+        "columnScopes": {},
         "columnDefaults": {}
       },
       {
@@ -12756,9 +12846,9 @@
     ]
   },
   "source": {
-    "sql": "ce99daf99ad3b9ba5b82a42d2387d19712264269",
-    "replicaSql": "3a0562c16583067aadd1b4a6d699b818cf0b8892",
-    "material": "ee85f36dcf2a157674b9232b29417755fbeef98a8e800bd86959925fee769c4b",
+    "sql": "b564faff55b785e03c26e9ea0e1acc98566dabf6",
+    "replicaSql": "4cf91d6cfa07f7cb497901dfcd4fe4af796ff8aa",
+    "material": "f95c924a83f06d51edf897c7f7c1b0c32fcee0e2d561a41131e48202c4be9ec6",
     "migrations": "77f04725c36ace8f6d7d499d9bec43a3f67a4eba5f1a006c4d28883a3f0dfecd",
     "desktopMigrations": "e4e462309864cda973a06df05dc0f5859aba7cee7501f39ea9c8fd0a3f96c04b"
   },

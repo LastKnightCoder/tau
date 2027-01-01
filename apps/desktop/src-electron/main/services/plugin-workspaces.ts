@@ -1,4 +1,5 @@
 import { app } from "electron";
+import { stat } from "node:fs/promises";
 import path from "node:path";
 import { PluginWorkspaceRegistry } from "./plugin-registry";
 
@@ -9,4 +10,12 @@ export function getPluginRegistry() {
   return (registry ??= new PluginWorkspaceRegistry(
     path.join(app.getPath("userData"), "plugin-development", "registry.json")
   ));
+}
+
+export async function pluginDatabaseScope(databaseName: string, filename: string) {
+  const file = await stat(filename);
+  return getPluginRegistry().changeScope(
+    databaseName,
+    `${file.dev}:${file.ino}:${file.birthtimeMs}`
+  );
 }

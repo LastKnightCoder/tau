@@ -10,6 +10,7 @@ import { readTaskRecurrenceRule } from "@tau/shared/task-assistant";
 import { pluginCreateTargets } from "@tau/db-schema/plugin-storage";
 import { CONTENT_ENTITY_TABLES } from "@tau/db-schema/content-identities";
 import { pluginCreateInputCodec } from "./plugin-create-input";
+import { sqlSnapshotReplicaCodec } from "../sql-snapshots";
 import { pluginOperationCodec } from "./plugin-operations";
 import {
   canonicalJson,
@@ -171,6 +172,19 @@ export const mainReplicaCodecs: ReplicaCodecs = {
     },
   },
   "plugin-operation-snapshot@1": pluginOperationCodec,
+  "plugin-table-deletion@1": sqlSnapshotReplicaCodec(["title", "payload"], 1, (_, payload) => {
+    const record = readObject(payload);
+    const sources = ["data_tables", "database_item", "data_table_views"];
+    return [
+      { path: ["tableId"], table: "data_tables", kind: "reference", required: true },
+      ...["before", "after"].flatMap(side =>
+        Object.keys(readObject(record[side])).map(table => {
+          if (!sources.includes(table)) throw new Error("表格恢复记录含未知数据源");
+          return { path: [side, table, "*"], table };
+        })
+      ),
+    ];
+  }),
   "plugin-create-input@1": pluginCreateInputCodec,
   "plugin-create-retirement@1": {
     ...standardReplicaCodecs["max-integer@1"],
