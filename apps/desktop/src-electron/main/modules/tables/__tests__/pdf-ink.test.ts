@@ -9,6 +9,7 @@ import { ensureMainSchema } from "../../main-schema";
 import PdfTable from "../pdf";
 import {
   commitPdfInk,
+  pdfInkDeletionState,
   pdfInkExportPages,
   pendingPdfInk,
   readPdfInkPage,
@@ -82,6 +83,91 @@ it("升级中断保留旧版 PDF 标注，重试升级后能续写并从磁盘�
   expect(commitPdfInk(db, dot)).toBe("saved");
   expect(page().strokes.map(s => s.id)).toEqual(["dot", "line"]);
   expect(annotations()).toEqual(old);
+});
+
+it("已有位移和切口的旧笔升级后可继续旋转，导出与删书都必须重验旧版本", () => {
+  save(writeStroke("line"));
+  save(
+    packet("shift", {
+      kind: "move",
+      moves: [{ strokeId: "line", expected: "line", placement: "moved", dx: 10, dy: 20 }],
+    })
+  );
+  save(
+    packet("cut", { kind: "erase", erasures: [{ id: "gap", strokeId: "line", mask: cutAt(40) }] })
+  );
+  const original = page();
+  db.exec(`ALTER TABLE pdf_ink_strokes DROP COLUMN transform;
+    UPDATE schema_meta SET value='61' WHERE key='main_schema_version';
+    DELETE FROM schema_meta WHERE key='main_schema_hash';`);
+  ensureMainSchema(db);
+  expect(page()).toEqual(original);
+  const beforeDelete = pdfInkDeletionState(db, workbook.pdfId);
+  const [{ digest }] = pdfInkExportPages(db, workbook);
+  const transform = JSON.stringify({
+    version: 1,
+    id: "turned",
+    scale: 2,
+    rotation: 90,
+    tx: 200,
+    ty: 0,
+  });
+  const turn = packet("turn", {
+    kind: "transform",
+    transforms: [{ strokeId: "line", expected: "moved", expectedTransform: null, transform }],
+  });
+  expect(save(turn)).toBe("saved");
+  expect(commitPdfInk(db, write(turn))).toBe("saved");
+  expect(page()).toEqual({ ...original, strokes: [{ ...original.strokes[0], transform }] });
+  expect(pdfInkDeletionState(db, workbook.pdfId)).not.toBe(beforeDelete);
+  expect(() => readPdfInkPage(db, workbook, 6, digest)).toThrow();
+});
+
+it("整组旋转和位移同时核对两个放置版本，异地改过一笔就拒绝全组", () => {
+  for (const id of ["a", "b"]) save(writeStroke(id));
+  const transform = JSON.stringify({
+    version: 1,
+    id: "turned",
+    scale: 1,
+    rotation: -90,
+    tx: 0,
+    ty: 120,
+  });
+  const transforms = ["a", "b"].map(strokeId => ({
+    strokeId,
+    expected: strokeId,
+    expectedTransform: null,
+    transform,
+  }));
+  const moves = ["a", "b"].map(strokeId => ({
+    strokeId,
+    expected: strokeId,
+    placement: "shift",
+    dx: 2,
+    dy: 3,
+  }));
+  expect(save(packet("peer", { kind: "transform", transforms: [transforms[1]] }))).toBe("saved");
+  const rotated = page();
+  expect(save(packet("stale-move", { kind: "move", moves }))).toBe("conflict");
+  expect(save(packet("stale-turn", { kind: "transform", transforms }))).toBe("conflict");
+  expect(page()).toEqual(rotated);
+  expect(
+    save(packet("fresh", { kind: "move", moves: [{ ...moves[1], expectedTransform: "turned" }] }))
+  ).toBe("saved");
+  const shifted = page();
+  expect(shifted.strokes[1]).toMatchObject({ transform, placement: "shift", dx: 2, dy: 3 });
+  expect(
+    save(
+      packet("stale-reverse", {
+        kind: "transform",
+        transforms: [
+          transforms[0],
+          { ...transforms[1], expectedTransform: "turned", transform: null },
+        ],
+      })
+    )
+  ).toBe("conflict");
+  expect(page()).toEqual(shifted);
 });
 
 it("改书名不丢笔，同内容不同书、同名换件和迟到的跨页操作不能误擦", () => {

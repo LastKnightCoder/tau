@@ -1,4 +1,5 @@
 import { createStore } from "zustand/vanilla";
+import type { InkSelectionSource } from "@tau/ink/selection";
 import { createInkEngineAsync } from "@tau/ink";
 import type { CanvasBinding } from "../collaboration/binding";
 import type { HandwriteSurface, HandwriteElement } from "../plugins/HandwritePlugin";
@@ -18,14 +19,16 @@ export interface PenSurface {
   brush: import("@tau/ink").InkBrush;
   refine: boolean;
   checkShortLine: boolean;
+  holdToShape: boolean;
   finger(sample: FingerSample): void;
   contact(active: boolean): void;
-  commit(samples: Float32Array): boolean;
+  commit(samples: Float32Array, fitted?: boolean): boolean;
 }
 export type AttachPen = (surface: PenSurface) => () => void;
 
 export interface InkWorkspace {
   attachPen?: AttachPen;
+  recognize?: (source: InkSelectionSource) => void;
   model: InkModel;
   dismissPanel?: () => boolean;
   editSelection?: InkModel["change"];
@@ -45,7 +48,7 @@ export function createInkWorkspace(
   source: WebAssembly.Module | Awaited<ReturnType<typeof prepareInkWorkspace>>,
   attachPen?: AttachPen
 ) {
-  return (binding: CanvasBinding): InkWorkspace => {
+  return (binding: CanvasBinding, recognize?: InkWorkspace["recognize"]): InkWorkspace => {
     const model =
       "engine" in source
         ? new InkModel(binding, source.module, source.engine)
@@ -55,6 +58,7 @@ export function createInkWorkspace(
     const eligible = new WeakSet<BoardElement>();
     return {
       attachPen,
+      recognize,
       erasing: active => erasing.setState(active, true),
       sheet(elements, viewport) {
         const contractId = binding.options.types.handwrite?.contractId;

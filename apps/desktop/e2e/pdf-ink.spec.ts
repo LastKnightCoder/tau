@@ -567,6 +567,23 @@ test("同一资料库的阅读器和白板展开页可直接互编，未开启�
     const right = await paper(board, 1);
     const at = right(0.35, 0.35);
     await page.mouse.click(at.x, at.y);
+    const original = await read();
+    const box = await board
+      .locator('[data-page-number="1"] svg rect[vector-effect="non-scaling-stroke"]:visible')
+      .first()
+      .boundingBox({ timeout: 5000 });
+    if (!box) throw new Error("白板内 PDF 笔迹没有选中");
+    await drag(
+      page,
+      { x: box.x + box.width, y: box.y + box.height },
+      { x: box.x + 0.75 * box.width, y: box.y + 0.75 * box.height }
+    );
+    await expect
+      .poll(async () => JSON.parse((await read()).strokes[0].transform ?? "{}").scale)
+      .toBeCloseTo(0.75, 1);
+    await control(board, "undo").click();
+    await expect.poll(() => read()).toEqual(original);
+    await page.mouse.click(at.x, at.y);
     await drag(page, at, right(0.35, 0.65));
     await expect.poll(async () => Math.abs((await read()).strokes[0].dy - 150)).toBeLessThan(8);
     await control(board, "done").click();
@@ -584,6 +601,16 @@ test("同一资料库的阅读器和白板展开页可直接互编，未开启�
     await selectTool(board, "mono");
     await drag(page, right(0.2, 0.6), right(0.7, 0.6));
     await expect.poll(async () => (await read()).strokes.length).toBe(2);
+    const prior = await read();
+    await page.keyboard.press("k");
+    await expect(board.locator('[data-tool="laser"]')).toHaveCount(1);
+    await expect(page.locator('[data-ink-input="laser"]')).toHaveCount(0);
+    await expect(control(main, "mono")).toHaveAttribute("aria-pressed", "true");
+    await drag(page, right(0.25, 0.5), right(0.25, 0.7));
+    await page.keyboard.press("Escape");
+    await expect(control(board, "mono")).toHaveAttribute("aria-pressed", "true");
+    await expect(control(main, "mono")).toHaveAttribute("aria-pressed", "true");
+    expect(await read()).toEqual(prior);
     await drag(page, left(0.2, 0.8), left(0.7, 0.8));
     await expect.poll(async () => (await read()).strokes.length).toBe(3);
     const [first, , last] = (await read()).strokes;

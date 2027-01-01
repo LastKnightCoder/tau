@@ -5,6 +5,7 @@ import {
   checkPage,
   checkSource,
   readOperation,
+  transformId,
   type PdfInkEdit,
   type PdfInkErasure,
   type PdfInkPage,
@@ -77,7 +78,7 @@ function pageRows(db: Database.Database, source: PdfInkSource, pageIndex: number
   const args = [source.pdfId, source.revision, pageIndex];
   const strokes = db
     .prepare<(number | string)[], PdfInkStroke>(
-      `SELECT stroke_id AS id, create_time AS createdAt, ink, dx, dy, placement
+      `SELECT stroke_id AS id, create_time AS createdAt, ink, dx, dy, placement, transform
      FROM pdf_ink_strokes WHERE pdf_id=? AND source_hash=? AND page_num=?
      ORDER BY create_time, stroke_id`
     )
@@ -235,14 +236,27 @@ function applyEdit(
       ).run(id, ...args, createdAt, ink, id);
       break;
     }
-    case "move": {
-      const target = db.prepare(
-        `SELECT 1 FROM pdf_ink_strokes s
+    case "move":
+    case "transform": {
+      const target = db.prepare<(string | number)[], { transform: string | null }>(
+        `SELECT transform FROM pdf_ink_strokes s
          WHERE pdf_id=? AND source_hash=? AND page_num=? AND stroke_id=? AND placement=?
            AND NOT EXISTS(SELECT 1 FROM pdf_ink_erasures e WHERE e.stroke_id=s.stroke_id AND mask IS NULL)`
       );
-      if (!edit.moves.every(move => target.get(...args, move.strokeId, move.expected)))
-        return "conflict";
+      const changes = edit.kind === "move" ? edit.moves : edit.transforms;
+      for (const item of changes) {
+        const current = target.get(...args, item.strokeId, item.expected);
+        if (!current || transformId(current.transform) !== (item.expectedTransform ?? null))
+          return "conflict";
+      }
+      if (edit.kind === "transform") {
+        const update = db.prepare("UPDATE pdf_ink_strokes SET transform=? WHERE stroke_id=?");
+        for (const item of edit.transforms) {
+          if (update.run(item.transform, item.strokeId).changes !== 1)
+            throw new Error("PDF_INK_WRITE_FAILED");
+        }
+        break;
+      }
       const move = db.prepare("UPDATE pdf_ink_strokes SET dx=?,dy=?,placement=? WHERE stroke_id=?");
       for (const item of edit.moves) {
         if (move.run(item.dx, item.dy, item.placement, item.strokeId).changes !== 1)
@@ -308,10 +322,10 @@ export function pdfInkDeletionState(db: Database.Database, pdfId: number, reader
   if (!source) throw new Error("PDF_INK_SOURCE_CHANGED");
   hash.update(JSON.stringify(source));
   if (readerRevision) hash.update(readerRevision);
-  // 原笔和切口的内容不可变，仅需复核身份及移动版本。
+  // 原笔和切口的内容不可变，仅需复核身份、移动和变换版本。
   const rows = db
     .prepare(
-      `SELECT s.stroke_id, s.placement, e.erasure_id
+      `SELECT s.stroke_id, s.placement, s.transform, e.erasure_id
      FROM pdf_ink_strokes s LEFT JOIN pdf_ink_erasures e ON e.stroke_id=s.stroke_id
      WHERE s.pdf_id=? ORDER BY s.stroke_id, e.erasure_id`
     )

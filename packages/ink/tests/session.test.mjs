@@ -8,6 +8,7 @@ import {
   createFixedStroke,
   prepareFixedStroke,
   createStroke,
+  createShapeHold,
   createSvgPreview,
   naturalBrush,
   motionBrush,
@@ -20,6 +21,132 @@ const bytes = readFileSync(
     "wasm32-unknown-unknown/release/tau_ink_wasm.wasm"
   )
 );
+
+function samples(points) {
+  return points.flatMap(([x, y], i) => [x, y, 0.5, i * 8]);
+}
+
+test("停笔后只规整能辨认的轮廓，保留方向和原坐标", async () => {
+  const engine = await createInkEngineAsync(await WebAssembly.compile(bytes));
+  function fit(points) {
+    const raw = samples(points);
+    const result = engine.fitShape(raw, 1);
+    assert.ok(result && result.length >= 8);
+    assert.deepEqual(raw, samples(points));
+    const path = [];
+    for (let i = 0; i < result.length; i += 4) {
+      assert.ok(result[i + 3] >= (i ? result[i - 1] : 0));
+      path.push([result[i], result[i + 1]]);
+    }
+    return path;
+  }
+  const line = fit([
+    [120, 60],
+    [90, 46],
+    [60, 29],
+    [30, 16],
+    [0, 0],
+  ]);
+  assert.ok(line[0][0] > 116 && line.at(-1)[0] < 4);
+  assert.ok(line.every(([x, y]) => Math.abs(y - x / 2) < 0.01));
+
+  const circle = fit(
+    Array.from({ length: 41 }, (_, i) => {
+      const angle = (i * Math.PI) / 20;
+      const radius = i % 2 ? 48 : 52;
+      return [60 + radius * Math.cos(angle), 80 + radius * Math.sin(angle)];
+    })
+  );
+  const radii = circle.map(([x, y]) => Math.hypot(x - 60, y - 80));
+  assert.ok(Math.min(...radii) > 47 && Math.max(...radii) < 53);
+  assert.ok(Math.max(...radii) - Math.min(...radii) < 1);
+  assert.deepEqual(circle.at(-1), circle[0]);
+  const box = fit([
+    [0, 0],
+    [55, 1],
+    [120, 0],
+    [119, 32],
+    [120, 64],
+    [60, 63],
+    [0, 64],
+    [1, 32],
+    [0, 0],
+  ]);
+  assert.deepEqual(box.at(-1), box[0]);
+  for (const x of [0, 120])
+    for (const y of [0, 64]) assert.ok(box.some(([u, v]) => Math.hypot(x - u, y - v) < 3));
+  assert.ok(
+    box.every(
+      ([x, y]) => Math.min(Math.abs(x), Math.abs(y), Math.abs(x - 120), Math.abs(y - 64)) < 2
+    )
+  );
+
+  const arrow = fit([
+    [0, 0],
+    [40, 1],
+    [80, -1],
+    [120, 0],
+    [99, 15],
+    [119, 0],
+    [100, -14],
+  ]);
+  assert.ok(arrow.some(([x, y]) => x > 116 && Math.abs(y) < 2));
+  assert.ok(arrow.some(([x, y]) => x < 110 && y > 6));
+  assert.ok(arrow.some(([x, y]) => x < 110 && y < -6));
+  for (const points of [
+    [[3, 4]],
+    [
+      [0, 0],
+      [4, 0],
+      [10, 0],
+    ],
+    [
+      [0, 0],
+      [36, 60],
+      [70, 0],
+      [110, 60],
+    ],
+  ])
+    assert.equal(engine.fitShape(samples(points), 1), null);
+});
+
+test("轻微抖动仍可吸附，逐步移出后恢复原笔并重新计时，提笔不留下迟到预览", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const engine = createInkEngine(bytes);
+  const raw = samples([
+    [0, 0],
+    [20, 1],
+    [40, 0],
+    [60, 0],
+  ]);
+  let visible = null;
+  const start = () =>
+    createShapeHold(raw, 2, engine.fitShape, value => {
+      visible = value;
+    });
+  const early = start();
+  early.update();
+  t.mock.timers.tick(299);
+  assert.equal(visible, null);
+  assert.equal(early.close(), null);
+  const hold = start();
+  hold.update();
+  t.mock.timers.tick(200);
+  assert.equal(visible, null);
+  raw.push(61, 0, 0.8, 225);
+  hold.update();
+  t.mock.timers.tick(100);
+  assert.ok(visible && visible.at(-4) > 58);
+  raw.push(62, 0, 0.5, 335);
+  hold.update();
+  assert.equal(visible, null);
+  t.mock.timers.tick(299);
+  assert.equal(visible, null);
+  t.mock.timers.tick(1);
+  assert.ok(visible && visible.at(-4) > 61);
+  assert.deepEqual(hold.close(), visible);
+  assert.equal(raw[5], 1);
+});
 
 test("跨线程准备的旧笔保留双精度外框和原有曲线", () => {
   const right = 100 + 2 ** -30;

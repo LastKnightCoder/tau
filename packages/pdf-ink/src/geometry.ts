@@ -26,10 +26,21 @@ import {
   type PdfInkStroke,
 } from "./contract";
 import { newId } from "./edits";
+import {
+  apply,
+  fitPlacement,
+  identity,
+  inverse,
+  mapBounds,
+  placement,
+  strokeBounds,
+  type Similarity,
+} from "./transform";
 import type { PageSize } from "./engine";
 
 export interface Mark {
   original: PdfInkStroke;
+  matrix: Similarity;
   stroke: InkStroke;
   color: string;
   opacity: number;
@@ -102,6 +113,7 @@ export function pageMarks(
     if (
       sameCuts &&
       prior.original.placement === original.placement &&
+      prior.original.transform === original.transform &&
       prior.original.dx === dx &&
       prior.original.dy === dy
     ) {
@@ -110,20 +122,25 @@ export function pageMarks(
     }
     const stroke = {
       ...restored.stroke,
-      dx,
-      dy,
       cuts: sameCuts ? prior.stroke.cuts : masks.map(restoreMask),
     };
-    const [l, t, r, b] = engine.geometry(stroke).bounds;
+    const {
+      bounds: [l, t, r, b],
+      rows,
+    } = engine.geometry(stroke);
     // 越过纸边的那段原笔始终裁掉，即使套索把整笔移回纸中央。
-    const bounds: InkBounds = [
-      Math.max(l, 0) + dx,
-      Math.max(t, 0) + dy,
-      Math.min(width, r) + dx,
-      Math.min(height, b) + dy,
-    ];
+    if (l > width || t > height || r < 0 || b < 0) continue;
+    const matrix = placement(original);
+    const bounds = strokeBounds(
+      matrix,
+      [Math.max(l, 0), Math.max(t, 0), Math.min(width, r), Math.min(height, b)],
+      rows
+    );
     if (!bounds.every(Number.isFinite)) throw new Error("PDF_INK_INVALID");
-    marks.set(id, { ...restored, original, stroke, bounds, masks });
+    if (bounds[0] > bounds[2] || bounds[1] > bounds[3]) continue;
+    const placed =
+      original.transform == null ? { matrix, bounds } : fitPlacement(matrix, bounds, width, height);
+    marks.set(id, { ...restored, original, stroke, masks, ...placed });
   }
   if (byStroke.size) throw new Error("PDF_INK_INVALID");
   return marks;
@@ -134,18 +151,24 @@ export function drawMark(
   ctx: CanvasRenderingContext2D,
   scratch: HTMLCanvasElement,
   mark: Mark,
-  shift: InkPoint = [0, 0],
+  delta: Similarity = identity,
   cuts: InkCut[] = mark.stroke.cuts,
   color = mark.color
 ) {
-  const { stroke, opacity, size } = mark;
+  const { stroke, opacity, size, matrix } = mark;
   const geometry = engine.geometry(stroke);
   ctx.save();
   try {
-    ctx.translate(stroke.dx + shift[0], stroke.dy + shift[1]);
     ctx.beginPath();
     ctx.rect(0, 0, size.width, size.height);
     ctx.clip();
+    if (delta !== identity || matrix !== identity) {
+      if (delta !== identity) ctx.transform(delta.a, delta.b, -delta.b, delta.a, delta.x, delta.y);
+      ctx.transform(matrix.a, matrix.b, -matrix.b, matrix.a, matrix.x, matrix.y);
+      ctx.beginPath();
+      ctx.rect(0, 0, size.width, size.height);
+      ctx.clip();
+    }
     ctx.globalAlpha = opacity;
     paintStroke(ctx, scratch, geometry.outline, geometry.bounds, {
       color,
@@ -158,16 +181,9 @@ export function drawMark(
   }
 }
 
-// 位移后，原纸边沿外的采样仍可落在当前页内。套索只能触及两张纸交集中的线段。
-function visibleLasso(points: InkPoint[], mark: Mark) {
-  const { width, height } = mark.size;
-  const { dx, dy } = mark.stroke;
-  const bounds: InkBounds = [
-    Math.max(0, dx),
-    Math.max(0, dy),
-    Math.min(width, width + dx),
-    Math.min(height, height + dy),
-  ];
+// 先按当前页裁切，逆变换后再按原纸裁切，避免隐藏笔尾被选中。
+function clipPolygon(points: InkPoint[], { width, height }: PageSize) {
+  const bounds: InkBounds = [0, 0, width, height];
   let polygon = points;
   for (let edge = 0; edge < 4 && polygon.length; edge++) {
     const axis = edge % 2,
@@ -188,7 +204,7 @@ function visibleLasso(points: InkPoint[], mark: Mark) {
     }
     polygon = next;
   }
-  return createLasso(polygon);
+  return polygon;
 }
 
 export function selectMarks(
@@ -198,34 +214,52 @@ export function selectMarks(
   points: InkPoint[],
   scale: number
 ) {
+  if (!marks.length || !points.length) return [];
+  const size = marks[0].size;
   const [x, y] = points[0];
   if (points.every(([u, v]) => Math.hypot(x - u, y - v) * scale < 4)) {
+    if (x < 0 || x > size.width || y < 0 || y > size.height) return [];
     const hit = marks
       .slice()
       .reverse()
-      .find(
-        m =>
-          overlaps(m.bounds, [x, y, x, y]) &&
-          hitPoint(m.stroke, x, y, engine.filter, m.stroke.brush, ctx)
-      );
+      .find(m => {
+        if (!overlaps(m.bounds, [x, y, x, y])) return false;
+        const [u, v] = apply(inverse(m.matrix), [x, y]);
+        return (
+          u >= 0 &&
+          u <= size.width &&
+          v >= 0 &&
+          v <= size.height &&
+          hitPoint(m.stroke, u, v, engine.filter, m.stroke.brush, ctx)
+        );
+      });
     return hit ? [hit] : [];
   }
-  const lasso = createLasso(points);
+  const lasso = createLasso(clipPolygon(points, size));
   const [left, top, right, bottom] = lasso.bounds;
   const clipped = new Map<string, typeof lasso>();
   return marks.filter(m => {
     if (!overlaps(m.bounds, lasso.bounds)) return false;
-    const { dx, dy } = m.stroke;
-    const { width, height } = m.size;
-    let shape = lasso;
+    const { x, y, scale, rotation } = m.matrix;
     if (
-      left < Math.max(0, dx) ||
-      top < Math.max(0, dy) ||
-      right > Math.min(width, width + dx) ||
-      bottom > Math.min(height, height + dy)
-    ) {
-      const key = dx + "," + dy;
-      shape = clipped.get(key) ?? visibleLasso(points, m);
+      rotation === 0 &&
+      scale === 1 &&
+      left >= x &&
+      top >= y &&
+      right <= size.width + x &&
+      bottom <= size.height + y
+    )
+      return selectedBy(m.stroke, lasso, engine.filter, m.stroke.brush, ctx, x, y);
+    const key = [x, y, scale, rotation].join(",");
+    let shape = clipped.get(key);
+    if (!shape) {
+      const fromPage = inverse(m.matrix);
+      shape = createLasso(
+        clipPolygon(
+          lasso.points.map(p => apply(fromPage, p)),
+          size
+        )
+      );
       clipped.set(key, shape);
     }
     return selectedBy(m.stroke, shape, engine.filter, m.stroke.brush, ctx);
@@ -242,25 +276,43 @@ export function hitEraser(
   size: PageSize
 ) {
   const region = eraseBounds(points, radius);
-  const mask = cutMask(points, radius);
   const hits: Mark[] = [];
-  const area = { width: Math.ceil(size.width * scale), height: Math.ceil(size.height * scale) };
+  const { width, height } = size;
+  const mask = cutMask(points, radius);
   for (const mark of marks) {
     if (!overlaps(mark.bounds, region)) continue;
     const [x, y, right, bottom] = mark.bounds;
     const clipped: InkBounds = [
       Math.max(0, x, region[0]),
       Math.max(0, y, region[1]),
-      Math.min(size.width, right, region[2]),
-      Math.min(size.height, bottom, region[3]),
+      Math.min(width, right, region[2]),
+      Math.min(height, bottom, region[3]),
     ];
     if (clipped[0] > clipped[2] || clipped[1] > clipped[3]) continue;
+    const { matrix, stroke } = mark;
+    const localScale = scale * matrix.scale;
+    const area = { width: Math.ceil(width * localScale), height: Math.ceil(height * localScale) };
+    const bounds = mapBounds(inverse(matrix), clipped);
+    bounds[0] = Math.max(0, bounds[0]);
+    bounds[1] = Math.max(0, bounds[1]);
+    bounds[2] = Math.min(width, bounds[2]);
+    bounds[3] = Math.min(height, bounds[3]);
+    const local =
+      matrix.x || matrix.y || matrix.rotation || matrix.scale !== 1
+        ? localCut(mark, points, radius)
+        : mask;
     if (
-      touchesStroke(mark.stroke, mask, engine.filter, mark.stroke.brush, area, ctx, clipped, {
+      touchesStroke(stroke, local, engine.filter, stroke.brush, area, ctx, bounds, {
         x: 0,
         y: 0,
-        scale,
+        scale: localScale,
         ratio: 1,
+        visible: matrix.rotation
+          ? (u, v) => {
+              const [px, py] = apply(matrix, [u, v]);
+              return px >= 0 && px <= width && py >= 0 && py <= height;
+            }
+          : undefined,
       })
     )
       hits.push(mark);
@@ -269,10 +321,10 @@ export function hitEraser(
 }
 
 export function localCut(mark: Mark, points: InkPoint[], radius: number) {
-  const { dx, dy } = mark.stroke;
+  const fromPage = inverse(mark.matrix);
   return cutMask(
-    points.map(([x, y]) => [x - dx, y - dy]),
-    radius
+    points.map(point => apply(fromPage, point)),
+    radius / mark.matrix.scale
   );
 }
 

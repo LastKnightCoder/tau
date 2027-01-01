@@ -86,31 +86,46 @@ export function paintStroke(
   const canvas = ctx.canvas;
   let isolate = cuts.length > 0 || high || !!beforeComposite;
   let transform;
+  let scale;
   let factor = 1;
   let area;
   if (isolate || refine) {
-    // 这里只存在平移和正缩放。蒙版与荧光笔每笔只清理并合成轮廓覆盖的像素。
     transform = ctx.getTransform();
+    const { a, b, c, d, e, f } = transform;
+    scale = Math.hypot(a, b);
     const [x0, y0, x1, y1] = inkBounds;
-    const left = Math.max(0, Math.floor(x0 * transform.a + transform.e) - 2);
-    const top = Math.max(0, Math.floor(y0 * transform.d + transform.f) - 2);
-    const right = Math.min(canvas.width, Math.ceil(x1 * transform.a + transform.e) + 2);
-    const bottom = Math.min(canvas.height, Math.ceil(y1 * transform.d + transform.f) + 2);
+    // 旋转后的四个角可能分别落在四条边，离屏蒙版必须覆盖整个投影。
+    const left = Math.max(
+      0,
+      Math.floor(Math.min(a * x0, a * x1) + Math.min(c * y0, c * y1) + e) - 2
+    );
+    const top = Math.max(
+      0,
+      Math.floor(Math.min(b * x0, b * x1) + Math.min(d * y0, d * y1) + f) - 2
+    );
+    const right = Math.min(
+      canvas.width,
+      Math.ceil(Math.max(a * x0, a * x1) + Math.max(c * y0, c * y1) + e) + 2
+    );
+    const bottom = Math.min(
+      canvas.height,
+      Math.ceil(Math.max(b * x0, b * x1) + Math.max(d * y0, d * y1) + f) + 2
+    );
     if (right <= left || bottom <= top) return false;
     area = [left, top, right - left, bottom - top];
     if (refine) {
-      factor = samplingFactor(transform.a, area[2], area[3], detailed);
+      factor = samplingFactor(scale, area[2], area[3], detailed);
       if (factor > 1) isolate = true;
     }
   }
   // 预览复原需要整笔的底图，分片前只备份一次。
   beforeComposite?.(area);
   // 大倍率下沿长边最多分两片。以整像素为界，各片复用同一临时画布，避免叠色。
-  if (detailed && refine && !high && factor === 1 && transform.a > 3) {
+  if (detailed && refine && !high && factor === 1 && scale > 3) {
     const [left, top, w, h] = area;
     const across = w >= h;
     const half = Math.ceil(Math.max(w, h) / 2);
-    if (samplingFactor(transform.a, half, Math.min(w, h), true) === 2) {
+    if (samplingFactor(scale, half, Math.min(w, h), true) === 2) {
       isolate = true;
       factor = 2;
       paint(across ? [left, top, half, h] : [left, top, w, half]);
@@ -137,8 +152,8 @@ export function paintStroke(
       target.clearRect(0, 0, width, height);
       target.setTransform(
         transform.a * factor,
-        0,
-        0,
+        transform.b * factor,
+        transform.c * factor,
         transform.d * factor,
         (transform.e - left) * factor,
         (transform.f - top) * factor

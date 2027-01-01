@@ -1,12 +1,21 @@
-import { checkId, coordinate, decodeInk, decodeMask, validRevision } from "@tau/db-schema/pdf-ink";
+import {
+  checkId,
+  coordinate,
+  decodeInk,
+  decodeMask,
+  decodeTransform,
+  validRevision,
+} from "@tau/db-schema/pdf-ink";
 
 export {
   decodeInk,
   decodeMask,
+  decodeTransform,
   encodePoints,
   validRevision,
   type PdfInkData,
   type PdfInkMask,
+  type PdfInkTransform,
 } from "@tau/db-schema/pdf-ink";
 
 /** 只有 pdfId 进入复制引用。其余字段核对本次打开的原件和所属资料库。 */
@@ -33,7 +42,11 @@ export interface PdfInkOriginal {
   ink: string;
 }
 
-export type PdfInkStroke = PdfInkOriginal & PdfInkPlacement;
+export type PdfInkStroke = PdfInkOriginal & PdfInkPlacement & { transform?: string | null };
+
+export function transformId(transform?: string | null) {
+  return transform == null ? null : decodeTransform(transform).id;
+}
 
 export interface PdfInkErasure {
   id: string;
@@ -44,6 +57,14 @@ export interface PdfInkErasure {
 export interface PdfInkMove extends PdfInkPlacement {
   strokeId: string;
   expected: string;
+  expectedTransform?: string | null;
+}
+
+export interface PdfInkTransformEdit {
+  strokeId: string;
+  expected: string;
+  expectedTransform: string | null;
+  transform: string | null;
 }
 
 export interface PdfInkPage {
@@ -55,6 +76,7 @@ export interface PdfInkPage {
 export type PdfInkEdit =
   | { kind: "add"; stroke: PdfInkOriginal }
   | { kind: "move"; moves: PdfInkMove[] }
+  | { kind: "transform"; transforms: PdfInkTransformEdit[] }
   | { kind: "erase"; erasures: PdfInkErasure[] }
   | { kind: "restore"; targets: Pick<PdfInkErasure, "id" | "strokeId">[] };
 
@@ -130,7 +152,7 @@ export function readOperation(packet: string, source: PdfInkSource): PdfInkOpera
     unique(operation.requires, id => id);
     if (
       operation.requires.includes(operation.id) ||
-      (edit.kind !== "move" && edit.kind !== "erase")
+      (edit.kind !== "move" && edit.kind !== "transform" && edit.kind !== "erase")
     )
       invalid();
   }
@@ -144,8 +166,19 @@ export function readOperation(packet: string, source: PdfInkSource): PdfInkOpera
       unique(edit.moves, item => item.strokeId);
       for (const move of edit.moves) {
         checkId(move.expected);
+        if (move.expectedTransform != null) checkId(move.expectedTransform);
         checkId(move.placement);
         if (!coordinate(move.dx) || !coordinate(move.dy)) invalid();
+      }
+      break;
+    case "transform":
+      unique(edit.transforms, item => item.strokeId);
+      for (const item of edit.transforms) {
+        checkId(item.expected);
+        if (item.expectedTransform !== null) checkId(item.expectedTransform);
+        if (item.transform === null) {
+          if (item.expectedTransform === null) invalid();
+        } else if (decodeTransform(item.transform).id === item.expectedTransform) invalid();
       }
       break;
     case "erase":

@@ -7,6 +7,7 @@ class InkTrace {
   let start: TimeInterval
   var units: CGFloat
   var pageClip: CGRect?
+  var pageId: String?
   private var path = CGMutablePath()
   private var tail: CGMutablePath?
   private(set) var strokeArea = CGRect.null
@@ -62,6 +63,23 @@ class InkTrace {
     appendPath(points, Int(stable), Int(end), last)
     tail = last
     return true
+  }
+
+  // 候选直接用拟合中心线描边，不改变原笔在本线程上的增量滤波状态。
+  func fittedShape(zoom: Float) -> InkTrace? {
+    var result = [Float](repeating: 0, count: 257 * 4)
+    let count = result.withUnsafeMutableBufferPointer { output in
+      tau_ink_fit_shape(raw, UInt32(raw.count), zoom, output.baseAddress, UInt32(output.count))
+    }
+    guard count > 0 else { return nil }
+    let shape = InkTrace(id: id, layout: spec, start: start)
+    shape.units = units
+    shape.pageClip = pageClip
+    shape.pageId = pageId
+    shape.raw = Array(result.prefix(Int(count)))
+    for i in stride(from: 2, to: Int(count), by: 4) { result[i] = spec.size }
+    shape.appendPath(result, 0, Int(count), shape.path)
+    return shape
   }
 
   func finishLine() {

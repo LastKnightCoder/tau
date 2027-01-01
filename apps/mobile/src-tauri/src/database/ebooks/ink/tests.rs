@@ -256,6 +256,44 @@ fn upgraded_book_keeps_its_bookmark_and_blocks_replacement_or_deletion_while_a_d
 }
 
 #[test]
+fn invalid_transform_does_not_claim_a_receipt_and_a_stale_move_cannot_overwrite_rotation() {
+    let (mut db, source) = library();
+    let original = dot(0.4);
+    stage(&mut db, &source, &original).unwrap();
+    assert_eq!(commit(&mut db, &source, &original).unwrap(), "saved");
+
+    let turn = json!({"version":1,"id":"turn","scale":2,"rotation":90,"tx":100,"ty":5});
+    let packet = |transform: &Value| {
+        json!({"id":"rotate","pageIndex":1,"edit":{"kind":"transform","transforms":[
+            {"strokeId":"dot","expected":"dot","expectedTransform":null,"transform":transform.to_string()}
+        ]}})
+        .to_string()
+    };
+    for (key, value) in [
+        ("scale", json!(0)),
+        ("rotation", json!(181)),
+        ("tx", Value::Null),
+    ] {
+        let mut bad = turn.clone();
+        bad[key] = value;
+        assert!(stage(&mut db, &source, &packet(&bad)).is_err(), "{key}");
+    }
+    assert!(pending(&db, &source).unwrap().is_empty());
+    let valid = packet(&turn);
+    stage(&mut db, &source, &valid).unwrap();
+    assert_eq!(commit(&mut db, &source, &valid).unwrap(), "saved");
+    let stale = json!({"id":"move","pageIndex":1,"edit":{"kind":"move","moves":[
+        {"strokeId":"dot","expected":"dot","placement":"other","dx":20,"dy":2}
+    ]}})
+    .to_string();
+    stage(&mut db, &source, &stale).unwrap();
+    assert_eq!(commit(&mut db, &source, &stale).unwrap(), "conflict");
+    let page = json!(read_page(&db, &source, 1).unwrap());
+    assert_eq!(page["strokes"][0]["placement"], "dot");
+    assert_eq!(page["strokes"][0]["transform"], turn.to_string());
+}
+
+#[test]
 fn batch_deletion_rechecks_strokes_and_erasures_after_confirmation() {
     let (mut db, source) = library();
     db.execute(
@@ -272,7 +310,11 @@ fn batch_deletion_rechecks_strokes_and_erasures_after_confirmation() {
         ]}
     })
     .to_string();
-    for packet in [dot(0.4), cut] {
+    let rotate = json!({"id":"rotate","pageIndex":1,"edit":{"kind":"transform","transforms":[
+        {"strokeId":"dot","expected":"dot","expectedTransform":null,
+        "transform":json!({"version":1,"id":"turn","scale":1,"rotation":90,"tx":90,"ty":0}).to_string()}
+    ]}}).to_string();
+    for packet in [dot(0.4), rotate, cut] {
         let before = delete_impact_in(&db, &refs).unwrap();
         stage(&mut db, &source, &packet).unwrap();
         assert_eq!(commit(&mut db, &source, &packet).unwrap(), "saved");

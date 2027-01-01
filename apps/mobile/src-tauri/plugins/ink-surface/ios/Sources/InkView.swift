@@ -6,6 +6,7 @@ struct InkLayout: Decodable {
   let epoch: Int
   let occlusion: [CGFloat]?
   let regions: [CGFloat]?
+  let pageIds: [String]?
   let viewportWidth, viewportHeight: CGFloat
   let x, y, width, height, units: CGFloat
   let mode, curve: UInt32
@@ -13,10 +14,16 @@ struct InkLayout: Decodable {
   let rgb: Int
   let alpha: CGFloat
   let refine, checkShortLine: Bool
+  let holdToShape: Bool
   let enabled: Bool
 }
 
 private extension InkTrace {
+  func belongs(to layout: InkLayout) -> Bool {
+    guard let pageId else { return layout.regions == nil }
+    return layout.pageIds?.contains(pageId) == true
+  }
+
   func displayRect(width: CGFloat) -> CGRect {
     let box = strokeArea
     guard !box.isNull else { return .null }
@@ -47,6 +54,9 @@ final class InkView: UIView {
   private let metrics = InkInputMetrics()
   private var preparedFill = false
   private var current: InkTrace?
+  private var candidate: InkTrace?
+  private var holdAnchor: CGPoint?
+  private var holdWork: DispatchWorkItem?
   private var pending: [InkTrace] = []
 
   override init(frame: CGRect) {
@@ -98,7 +108,7 @@ final class InkView: UIView {
       x: layout.x * width, y: layout.y * height,
       width: layout.width * width, height: layout.height * height)
     let next = web.convert(area, to: parent)
-    if !layout.enabled || frame != next {
+    if !layout.enabled || frame != next || current?.belongs(to: layout) == false {
       cancelFingers()
       interrupt()
     }
@@ -141,11 +151,13 @@ final class InkView: UIView {
       ctx.addRect(control)
       ctx.clip(using: .evenOdd)
     }
-    for stroke in pending where stroke.displayRect(width: bounds.width).intersects(rect) {
-      stroke.draw(ctx, width: bounds.width)
+    if let spec {
+      for stroke in pending where stroke.belongs(to: spec) && stroke.displayRect(width: bounds.width).intersects(rect) {
+        stroke.draw(ctx, width: bounds.width)
+      }
     }
-    if let current, current.displayRect(width: bounds.width).intersects(rect) {
-      current.draw(ctx, width: bounds.width)
+    if let visible = candidate ?? current, visible.displayRect(width: bounds.width).intersects(rect) {
+      visible.draw(ctx, width: bounds.width)
     }
   }
 
@@ -156,8 +168,8 @@ final class InkView: UIView {
     var previous: CGRect
     repeat {
       previous = rect
-      if let current {
-        let box = current.displayRect(width: bounds.width)
+      if let visible = candidate ?? current {
+        let box = visible.displayRect(width: bounds.width)
         if rect.intersects(box) { rect = rect.union(box) }
       }
       for stroke in pending {
@@ -175,11 +187,50 @@ final class InkView: UIView {
   }
 
   private func interrupt() {
-    if current?.pageClip != nil { finish() } else { cancel() }
+    if current?.pageClip != nil { finish(interrupted: true) } else { cancel() }
+  }
+
+  private func clearHold() {
+    holdWork?.cancel()
+    holdWork = nil
+    holdAnchor = nil
+    if let shape = candidate {
+      candidate = nil
+      invalidate(shape)
+    }
+  }
+
+  private func updateHold(_ trace: InkTrace, _ rows: [Float]) {
+    guard trace.spec.holdToShape else { return }
+    let zoom = trace.spec.viewportWidth * trace.spec.width / trace.units
+    var moved = false
+    for i in stride(from: 0, to: rows.count, by: 4) {
+      let p = CGPoint(x: CGFloat(rows[i]), y: CGFloat(rows[i + 1]))
+      if let anchor = holdAnchor, hypot(p.x - anchor.x, p.y - anchor.y) * zoom <= 3 { continue }
+      holdAnchor = p
+      moved = true
+    }
+    guard moved else { return }
+    holdWork?.cancel()
+    if let shape = candidate {
+      candidate = nil
+      invalidate(shape)
+    }
+    guard trace.raw.count >= 8, trace.raw.count <= 4096 * 4 else { return }
+    let work = DispatchWorkItem { [weak self, weak trace] in
+      guard let self, let trace, self.current === trace,
+            let shape = trace.fittedShape(zoom: Float(zoom)) else { return }
+      self.candidate = shape
+      self.invalidate(trace)
+      self.invalidate(shape)
+    }
+    holdWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(300), execute: work)
   }
 
   private func cancel() {
     guard let trace = current else { return }
+    clearHold()
     metrics.count(.cancelled)
     channel?.send(["kind": "cancel", "epoch": trace.spec.epoch, "id": trace.id] as JsonObject)
     current = nil
@@ -194,25 +245,30 @@ final class InkView: UIView {
       channel?.send(["kind": "error", "id": trace.id, "epoch": trace.spec.epoch] as JsonObject)
       return false
     }
+    updateHold(trace, rows)
     invalidate(trace)
     return true
   }
 
-  private func finish() {
-    guard let trace = current, !trace.raw.isEmpty else {
+  private func finish(interrupted: Bool = false) {
+    guard let original = current, !original.raw.isEmpty else {
       cancel()
       return
     }
-    trace.finishLine()
+    let shape = interrupted ? nil : candidate
+    let trace = shape ?? original
+    clearHold()
+    if shape == nil { trace.finishLine() }
     owner = nil
     current = nil
     metrics.count(.ended)
-    metrics.count(.samples, by: trace.raw.count / 4)
+    metrics.count(.samples, by: original.raw.count / 4)
     pending.append(trace)
     invalidate(trace)
     let bytes = trace.raw.withUnsafeBytes { Data($0).base64EncodedString() }
     channel?.send([
-      "kind": "stroke", "epoch": trace.spec.epoch, "id": trace.id, "rawBytes": bytes
+      "kind": "stroke", "epoch": trace.spec.epoch, "id": trace.id, "rawBytes": bytes,
+      "fitted": shape != nil
     ] as JsonObject)
   }
 
@@ -278,12 +334,13 @@ final class InkView: UIView {
       var region = -1
       if let pages = spec.regions {
         let start = touch.preciseLocation(in: self)
-        guard pages.count.isMultiple(of: 5) else { return }
+        guard let ids = spec.pageIds, pages.count == ids.count * 5 else { return }
         for i in stride(from: 0, to: pages.count, by: 5) {
           let page = CGRect(x: pages[i] * bounds.width, y: pages[i + 1] * bounds.height,
                             width: pages[i + 2] * bounds.width, height: pages[i + 3] * bounds.height)
           if page.contains(start) && pages[i + 4] > 0 {
             region = i / 5
+            trace.pageId = ids[region]
             trace.pageClip = page
             trace.units = pages[i + 4]
             break

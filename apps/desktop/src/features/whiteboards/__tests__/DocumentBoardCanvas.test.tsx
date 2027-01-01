@@ -17,7 +17,8 @@ import {
   resolveActiveWhiteboardHost,
 } from "@/services/whiteboard-documents/agent-scope";
 import { queryClient } from "@/queryClient";
-import { rememberDatabaseConnection } from "@/services/command-context";
+import { currentCommandScope, rememberDatabaseConnection } from "@/services/command-context";
+import inkLabels from "@/features/shared/ink/locales/zh-CN.json";
 import { desktopLocaleSource } from "@/app/i18n/runtime";
 import { whiteboardChromeTranslator } from "../i18n-chrome";
 import { saveWhiteboardInfo, WhiteboardTitleConflict } from "../save-info";
@@ -48,6 +49,8 @@ const mocks = vi.hoisted(() => ({
   detached: new Set<(leaseId: string) => void>(),
   publish: vi.fn(),
   binding: undefined as unknown,
+  recognize: vi.fn(),
+  storeCard: vi.fn(),
   guard: vi.fn((_guard: () => Promise<boolean>) => () => {}),
   shareStatus: vi.fn(),
   resumePublication: vi.fn(),
@@ -56,6 +59,11 @@ const mocks = vi.hoisted(() => ({
   adopt: vi.fn(async () => {}),
   unshare: vi.fn(async () => ({ missing: 0 })),
   finish: vi.fn(async () => ({ phase: "COMPLETE" })),
+}));
+vi.mock("@/commands/ink-ocr", () => ({ recognizeInk: mocks.recognize }));
+vi.mock("@/commands/card", async importOriginal => ({
+  ...(await importOriginal<typeof import("@/commands/card")>()),
+  createScopedCard: mocks.storeCard,
 }));
 vi.mock("@/commands", () => ({
   getAllWhiteboards: vi.fn(),
@@ -711,6 +719,117 @@ const mount = async (standalone = true, breadcrumb?: React.ReactNode) => {
   });
   return { container, ref };
 };
+async function openHandwriting() {
+  vi.stubGlobal("electron", { ...window.electron, windowRole: "main" });
+  await mount();
+  const { ink } = mocks.binding as ReturnType<typeof createWhiteboardBinding>;
+  const open = ink?.recognize;
+  if (!open) throw Error("画布未接入手写识别");
+  return (current = () => true) =>
+    act(async () => open({ current, png: async () => new Uint8Array([1]) }));
+}
+
+function recognitionAction(key: "copy" | "card" | "retry") {
+  const button = [...document.querySelectorAll("button")].find(
+    b => b.textContent === inkLabels[key]
+  );
+  if (!button) throw Error("缺少识别操作 " + key);
+  return button;
+}
+
+it("空识别可重试，存卡失败保留校对文字，连续点击只向起始连接保存一份", async () => {
+  mocks.recognize.mockResolvedValueOnce("  ").mockResolvedValueOnce("初稿");
+  const open = await openHandwriting();
+  await open();
+  await act(async () => recognitionAction("retry").click());
+  const editor = document.querySelector("textarea");
+  if (!editor) throw Error("缺少校对输入框");
+  expect(editor.value).toBe("初稿");
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    setter?.call(editor, "批注\n42");
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  mocks.storeCard.mockRejectedValueOnce(Error("disk full"));
+  await act(async () => recognitionAction("card").click());
+  expect(document.querySelector("textarea")?.value).toBe("批注\n42");
+  const saved: unknown[] = [];
+  mocks.storeCard.mockImplementation(async (databaseName, card) => {
+    saved.push({
+      databaseName,
+      connection: currentCommandScope()?.connectionId,
+      content: card.content,
+    });
+    return { id: 7 };
+  });
+  const save = recognitionAction("card");
+  await act(async () => {
+    save.click();
+    save.click();
+  });
+  expect(saved).toEqual([
+    {
+      databaseName: "A",
+      connection: "whiteboard-test",
+      content: [
+        { type: "paragraph", children: [{ type: "formatted", text: "批注" }] },
+        { type: "paragraph", children: [{ type: "formatted", text: "42" }] },
+      ],
+    },
+  ]);
+  expect(document.querySelector("textarea")).toBeNull();
+});
+
+it.each(["识别", "存卡"])("%s等待期间资料库重连，迟到回执不能关闭或覆盖新选区", async phase => {
+  const old = Promise.withResolvers<string>();
+  if (phase === "存卡") {
+    mocks.recognize.mockResolvedValueOnce("已校对");
+    mocks.storeCard.mockReturnValueOnce(old.promise.then(() => ({ id: 8 })));
+  } else mocks.recognize.mockReturnValueOnce(old.promise);
+  mocks.recognize.mockResolvedValueOnce("新选区");
+  const open = await openHandwriting();
+  await open();
+  if (phase === "存卡") {
+    await act(async () => recognitionAction("card").click());
+    expect(recognitionAction("copy").disabled).toBe(true);
+  }
+  await act(async () => rememberDatabaseConnection({ databaseName: "A", connectionId: "next" }));
+  await open();
+  const text = () => document.querySelector("textarea")?.value;
+  expect(text()).toBe("新选区");
+  await act(async () => old.resolve("旧选区"));
+  expect(text()).toBe("新选区");
+  if (phase === "识别") expect(mocks.storeCard).not.toHaveBeenCalled();
+});
+
+it("识别结果只允许当前选区复制，过期后不能写入剪贴板或卡片", async () => {
+  const copied: string[] = [];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (text: string) => {
+        copied.push(text);
+      },
+    },
+  });
+  try {
+    const open = await openHandwriting();
+    mocks.recognize.mockResolvedValueOnce("原文").mockResolvedValueOnce("旧选区");
+    await open();
+    await act(async () => recognitionAction("copy").click());
+    expect(copied).toEqual(["原文"]);
+    let current = true;
+    await open(() => current);
+    current = false;
+    await act(async () => recognitionAction("copy").click());
+    expect(copied).toEqual(["原文"]);
+    expect(document.querySelector("textarea")).toBeNull();
+    expect(mocks.storeCard).not.toHaveBeenCalled();
+  } finally {
+    Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
 it("两个标题栏按钮切换同一个停靠栏，重新打开各自恢复上次的宽度", async () => {
   useWhiteboardDockStore.setState({ panel: null });
   const { container } = await mount(

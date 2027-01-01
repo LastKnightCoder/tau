@@ -32,7 +32,7 @@ class NativeOCR {
   private pending?: { resolve: (value: OCRResult[]) => void; reject: (error: Error) => void };
   constructor(
     private readonly directory: string,
-    private readonly prefs: OCRPreferences
+    private readonly prefs: Pick<OCRPreferences, "performance" | "quality">
   ) {}
   private start() {
     const { threads, pages } = ocrBudget(this.prefs.performance);
@@ -82,6 +82,84 @@ class NativeOCR {
     child?.kill();
   }
 }
+
+function recognizedText(results: OCRResult[], count: number) {
+  if (!Array.isArray(results) || results.length !== count)
+    throw new Error("文字识别返回的页数不正确");
+  return results.map(page => {
+    if (!Array.isArray(page?.blocks) || page.blocks.some(b => typeof b?.text !== "string"))
+      throw new Error("文字识别返回格式错误");
+    return page.blocks
+      .map(block => block.text.trim())
+      .filter(Boolean)
+      .join("\n");
+  });
+}
+
+const maxInkBytes = 8 * 1024 * 1024;
+const maxInkEdge = 2048;
+const pngHeader = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+async function inkImage(input: unknown): Promise<OCRImage> {
+  if (!(input instanceof Uint8Array) || input.byteLength < 33 || input.byteLength > maxInkBytes)
+    throw new Error("手写选区图片无效或过大");
+  const bytes = Buffer.from(input);
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+  if (
+    !bytes.subarray(0, pngHeader.length).equals(pngHeader) ||
+    !width ||
+    !height ||
+    width > maxInkEdge ||
+    height > maxInkEdge
+  )
+    throw new Error("手写选区图片无效或过大");
+  const sharp = (await import("sharp")).default;
+  try {
+    const data = await sharp(bytes, { limitInputPixels: maxInkEdge ** 2 })
+      .timeout({ seconds: 10 })
+      .flatten({ background: "#fff" })
+      .png()
+      .toBuffer();
+    return { data, width, height, mimeType: "image/png" };
+  } catch {
+    throw new Error("无法解码手写选区图片");
+  }
+}
+
+const inkOwners = new Map<NativeOCR, number>();
+const inkLifecycle = {
+  release(owner: number) {
+    for (const [engine, id] of inkOwners) {
+      if (id !== owner) continue;
+      inkOwners.delete(engine);
+      engine.stop();
+    }
+  },
+};
+
+/** 手写选区只交给内置进程，不经过默认识别提供方或渲染端插件。 */
+export async function recognizeLocalInk(contents: WebContents, directory: string, png: unknown) {
+  if (contents.isDestroyed()) throw new Error("手写识别窗口已关闭");
+  const engine = new NativeOCR(directory, { performance: "auto", quality: "high" });
+  watchPluginRelay(contents, inkLifecycle);
+  inkOwners.set(engine, contents.id);
+  try {
+    const image = await inkImage(png);
+    if (!inkOwners.has(engine)) throw new Error("手写识别窗口已关闭");
+    const timeout = setTimeout(() => engine.stop(new Error("手写识别超时")), 120_000);
+    try {
+      const result = await engine.recognize([image]);
+      if (!inkOwners.has(engine)) throw new Error("手写识别窗口已关闭");
+      return recognizedText(result, 1)[0];
+    } finally {
+      clearTimeout(timeout);
+    }
+  } finally {
+    inkOwners.delete(engine);
+    engine.stop();
+  }
+}
+
 interface Host {
   contents: WebContents;
   session: string;
@@ -164,16 +242,7 @@ export function openOCRJob(check?: () => void) {
         }
       });
       check?.();
-      if (!Array.isArray(results) || results.length !== images.length)
-        throw new Error("文字识别返回的页数不正确");
-      return results.map(page => {
-        if (!Array.isArray(page?.blocks) || page.blocks.some(b => typeof b?.text !== "string"))
-          throw new Error("文字识别返回格式错误");
-        return page.blocks
-          .map(block => block.text.trim())
-          .filter(Boolean)
-          .join("\n");
-      });
+      return recognizedText(results, images.length);
     },
     close() {
       engine?.stop();

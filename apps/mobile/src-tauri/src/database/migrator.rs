@@ -552,6 +552,18 @@ fn prepare_main_schema(
             tx.execute_batch("ALTER TABLE pdf_annotations ADD COLUMN annotation_key TEXT")
                 .map_err(|e| e.to_string())?;
         }
+        let stroke_columns = tx
+            .prepare("PRAGMA table_info(pdf_ink_strokes)")
+            .map_err(|e| e.to_string())?
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| e.to_string())?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| e.to_string())?;
+        if !stroke_columns.is_empty() && !stroke_columns.iter().any(|column| column == "transform")
+        {
+            tx.execute_batch("ALTER TABLE pdf_ink_strokes ADD COLUMN transform TEXT")
+                .map_err(|e| e.to_string())?;
+        }
         let exclusion_columns = tx
             .prepare("PRAGMA table_info(resource_sync_blacklist)")
             .map_err(|e| e.to_string())?

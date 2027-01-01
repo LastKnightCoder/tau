@@ -453,6 +453,7 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
     const worldX = px + stroke.dx,
       worldY = py + stroke.dy;
     if (worldX < left || worldX > right || worldY < top || worldY > bottom) return false;
+    if (viewport.visible && !viewport.visible(worldX, worldY)) return false;
     if (
       mask &&
       ((x + worldX * scale) * ratio < 0 ||

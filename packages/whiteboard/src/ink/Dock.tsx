@@ -1,6 +1,8 @@
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   ChevronDown,
+  Crosshair,
+  ScanText,
   Type,
   MoveUpRight,
   Copy,
@@ -40,6 +42,7 @@ import Toolbar from "../components/Toolbar";
 import ExtensionTools from "../components/Toolbar/ExtensionTools";
 import { stopCanvasEvents } from "../chrome";
 import {
+  activePen,
   penTools,
   quickColors,
   colorOf,
@@ -49,7 +52,7 @@ import {
   type Mode,
 } from "./preferences";
 import { brushFor, type InkModel, type InkTarget, type Appearance } from "./model";
-import { boundsOf } from "./input";
+import { boundsOf, rotationHandleOffset } from "./input";
 
 export type Panel = "geometry" | "brush" | "eraser" | "more" | "color" | "width" | "why" | null;
 export type Layout = "desktop" | "compact" | "tablet";
@@ -61,7 +64,9 @@ type Props = {
   mode: Mode;
   prefs: Preferences;
   panel: Panel;
-  choose(m: Mode): void;
+  laser: boolean;
+  toggleLaser(): void;
+  choose(m: Mode, slot?: 4 | 5): void;
   open(p: Panel): void;
   change(v: Partial<Preferences>): void;
   toolbarRightInset?: number;
@@ -260,6 +265,8 @@ export function Dock({
   mode,
   prefs,
   choose,
+  laser,
+  toggleLaser,
   open,
   panel,
   change,
@@ -299,9 +306,15 @@ export function Dock({
     ? board.extensions?.tools.find(tool => tool.id === "tau.image.create")
     : undefined;
   const { last, pens, whole, diameter } = prefs,
-    pen = pens[last];
-  function setPen(next: Partial<Pen>) {
-    change({ pens: { ...pens, [last]: { ...pen, ...next } } });
+    pen = activePen(prefs);
+  function setPen(next: Partial<Pen>, tool = last) {
+    if (prefs.slot) {
+      const extra: Preferences["extra"] = [...prefs.extra];
+      extra[prefs.slot - 4] = { ...pen, ...next, tool };
+      change({ extra, last: tool });
+    } else {
+      change({ pens: { ...pens, [last]: { ...pen, ...next } } });
+    }
   }
   const toggle = (name: Panel) => open(name === panel ? null : name);
   const more = (
@@ -340,38 +353,43 @@ export function Dock({
       <Toggle label={t("ink.left")} on={prefs.left} flip={() => change({ left: !prefs.left })} />
     </>
   );
-  const drawing = mode !== "lasso" && mode !== "eraser";
-  const partialEraser = mode === "eraser" && !whole;
+  const drawing = !laser && mode !== "lasso" && mode !== "eraser";
+  const partialEraser = !laser && mode === "eraser" && !whole;
   const measures =
     mode === "eraser" ? [10, 20, 36] : last === "high" ? [14, 20, 28] : [2, 3.2, 5.2];
   const slots = (
     <>
-      {penTools.map((key, i) => {
+      {[...penTools, ...prefs.extra.map(p => p.tool)].map((key, i) => {
         const Icon = penIcons[key];
-        const brush = pens[key];
+        const slot = i === 3 ? 4 : i === 4 ? 5 : undefined;
+        const brush = slot ? prefs.extra[slot - 4] : pens[key];
+        const selected = !laser && mode === key && prefs.slot === slot;
         return (
           <button
             type="button"
-            key={key}
+            key={slot ?? key}
             className={labeledTouch ? "pen-slot-btn touch-labeled" : "pen-slot-btn"}
             title={`${t(`ink.${key}`)} (${i + 1}) · ${brush.width} px · ${Math.round(brush.opacity * 100)}%`}
-            aria-label={t(`ink.${key}`)}
-            aria-pressed={mode === key}
-            aria-expanded={mode === key && panel === "brush"}
-            onClick={() => (mode === key ? toggle("brush") : choose(key))}
+            aria-label={t(`ink.${key}`) + (slot ? " " + slot : "")}
+            aria-pressed={selected}
+            aria-expanded={selected && panel === "brush"}
+            onClick={() => (selected ? toggle("brush") : choose(key, slot))}
           >
             <Icon {...iconProps} />
             {labeledTouch && <span className="touch-btn-caption">{t(penShortKeys[key])}</span>}
             <span
               className="pen-ink-indicator"
-              style={{ backgroundColor: colorOf(brush.color, isDark) }}
+              style={{
+                backgroundColor: colorOf(brush.color, isDark),
+                height: Math.min(5, 1 + brush.width * (key === "high" ? 0.13 : 0.6)),
+              }}
             />
-            {mode === key && !labeledTouch && <span className="sub-tri" />}
+            {selected && !labeledTouch && <span className="sub-tri" />}
           </button>
         );
       })}
       {[false, true].map(eraseWhole => {
-        const selected = mode === "eraser" && whole === eraseWhole;
+        const selected = !laser && mode === "eraser" && whole === eraseWhole;
         const label = t("ink.eraser") + " · " + t(eraseWhole ? "ink.whole" : "ink.partial");
         return (
           <button
@@ -403,7 +421,7 @@ export function Dock({
       <button
         type="button"
         className={labeledTouch ? "pen-slot-btn touch-labeled" : "pen-slot-btn"}
-        aria-pressed={mode === "lasso"}
+        aria-pressed={!laser && mode === "lasso"}
         title={t("ink.lasso") + " (L) · " + t(compact || tablet ? "ink.only" : "ink.hint")}
         aria-label={t("ink.lasso")}
         onClick={() => choose("lasso")}
@@ -411,6 +429,14 @@ export function Dock({
         <Lasso {...iconProps} />
         {labeledTouch && <span className="touch-btn-caption">{t("ink.lassoShort")}</span>}
       </button>
+      <IconButton
+        label={t("ink.laser") + " (K)"}
+        shortLabel={labeledTouch ? t("ink.laser") : undefined}
+        pressed={laser}
+        onClick={toggleLaser}
+      >
+        <Crosshair {...iconProps} />
+      </IconButton>
     </>
   );
   const swatches = drawing && (
@@ -461,7 +487,7 @@ export function Dock({
       ))}
     </div>
   );
-  const settingsBtn = mode !== "lasso" && (
+  const settingsBtn = !laser && mode !== "lasso" && (
     <IconButton
       label={t(drawing ? "ink.detail" : "ink.eraserSettings")}
       shortLabel={labeledTouch ? t("ink.settingsShort") : undefined}
@@ -509,7 +535,9 @@ export function Dock({
                 aria-label={t("toolbar.handwrite")}
                 title={t("toolbar.handwrite")}
                 aria-pressed={active}
-                onClick={() => (active ? board.setActiveTool(SELECT_TOOL_ID) : choose(last))}
+                onClick={() =>
+                  active ? board.setActiveTool(SELECT_TOOL_ID) : choose(last, prefs.slot)
+                }
               >
                 <PenTool {...iconProps} />
                 <span className="touch-btn-caption">{t("toolbar.handwrite")}</span>
@@ -580,7 +608,7 @@ export function Dock({
               >
                 <Hand />
               </IconButton>
-              <IconButton label={t("toolbar.handwrite")} onClick={() => choose(last)}>
+              <IconButton label={t("toolbar.handwrite")} onClick={() => choose(last, prefs.slot)}>
                 <PenTool {...iconProps} />
               </IconButton>
               {touch && (
@@ -643,7 +671,13 @@ export function Dock({
           className={"chrome-bar ink-tray-bar" + (hostCompact ? " is-compact" : "")}
           role="toolbar"
           aria-label={t(
-            mode === "lasso" ? "ink.lasso" : drawing ? "ink.detail" : "ink.eraserSettings"
+            laser
+              ? "ink.laser"
+              : mode === "lasso"
+                ? "ink.lasso"
+                : drawing
+                  ? "ink.detail"
+                  : "ink.eraserSettings"
           )}
           onPointerDownCapture={e => setStylus(e.pointerType === "pen")}
           {...stopCanvasEvents}
@@ -795,6 +829,23 @@ export function Dock({
             </>
           ) : (
             <>
+              {prefs.slot && (
+                <div className="option-grid">
+                  {penTools.map(tool => (
+                    <button
+                      type="button"
+                      key={tool}
+                      className="opt-tile"
+                      aria-pressed={tool === last}
+                      onClick={() => {
+                        if (tool !== last) setPen({ ...prefs.pens[tool], color: pen.color }, tool);
+                      }}
+                    >
+                      {t(penShortKeys[tool])}
+                    </button>
+                  ))}
+                </div>
+              )}
               <PenSample model={model} tool={last} style={pen} motion={last === "pen" && !stylus} />
               <div className="pop-field">
                 <div className="pop-field-head">
@@ -815,6 +866,13 @@ export function Dock({
                 value={Math.round(100 * pen.opacity)}
                 change={v => setPen({ opacity: v / 100 })}
               />
+              {last !== "high" && (
+                <Toggle
+                  label={t("ink.holdToShape")}
+                  on={prefs.holdToShape}
+                  flip={() => change({ holdToShape: !prefs.holdToShape })}
+                />
+              )}
               {last === "pen" && (
                 <Slider
                   label={t("ink.pressure")}
@@ -834,6 +892,7 @@ export function Dock({
 
 type EditProps = Pick<Props, "active" | "layout" | "panel" | "open"> & {
   selection: InkTarget[];
+  recognize?(): void;
   edit(action: Appearance | "delete"): void;
   add: boolean;
   setAdd(v: boolean): void;
@@ -845,6 +904,7 @@ export function SelectionBar({
   panel,
   open,
   edit,
+  recognize,
   add,
   setAdd,
 }: EditProps) {
@@ -854,16 +914,17 @@ export function SelectionBar({
   const { minX, minY, width, height, zoom: z } = board.viewPort;
   const b = boundsOf(selection);
   const tablet = layout === "tablet",
-    w = tablet ? 355 : 246;
+    w = (tablet ? 355 : 246) + (recognize ? 36 : 0);
   const left = Math.max(
     8,
     Math.min(width * z - w - 8, (b.minX / 2 + b.maxX / 2 - minX) * z - w / 2)
   );
   const topSafe = tablet ? 76 : active ? 108 : 56;
-  const below = (b.minY - minY) * z - 50 < topSafe;
+  const above = (b.minY - minY) * z - (tablet ? 68 : 48) - (active ? rotationHandleOffset + 8 : 0);
+  const below = above < topSafe;
   const top = Math.max(
     topSafe,
-    Math.min(height * z - 88, below ? (b.maxY - minY) * z + 10 : (b.minY - minY) * z - 48)
+    Math.min(height * z - 88, below ? (b.maxY - minY) * z + 10 : above)
   );
   const color = selection[0].view.color,
     size = selection[0].view.width;
@@ -930,6 +991,11 @@ export function SelectionBar({
         >
           {t("ink.add")}
         </button>
+      )}
+      {recognize && (
+        <IconButton label={t("ink.recognize")} onClick={recognize}>
+          <ScanText />
+        </IconButton>
       )}
       <IconButton
         label={t("ink.duplicate")}

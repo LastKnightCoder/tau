@@ -1,4 +1,5 @@
-import type { InkEngine, InkPoint } from "@tau/ink";
+import { activePen } from "./tools";
+import { shapeBrush, type InkEngine, type InkPoint } from "@tau/ink";
 import type { PageDrawing } from "./drawing";
 import {
   brushFor,
@@ -25,12 +26,13 @@ export interface PageFrame {
 }
 
 export interface NativePage {
+  id: string;
   left: number;
   top: number;
   width: number;
   height: number;
   zoom: number;
-  begin(): ((raw: Float32Array) => boolean) | undefined;
+  begin(): ((raw: Float32Array, fitted?: boolean) => boolean) | undefined;
 }
 
 export interface PdfFinger {
@@ -43,6 +45,7 @@ export interface PdfFinger {
 }
 
 export interface PdfPenLayout extends ReturnType<typeof nativeBrush> {
+  holdToShape: boolean;
   element: HTMLElement;
   pages: NativePage[];
   refreshPages(): void;
@@ -84,6 +87,21 @@ export class InkSurface {
 
   constructor(readonly session: PdfInkSession) {}
 
+  private selection?: PageDrawing;
+  private selectionListeners = new Set<() => void>();
+  selectedPage = () => this.selection;
+  watchSelection = (notify: () => void) => {
+    this.selectionListeners.add(notify);
+    return () => {
+      this.selectionListeners.delete(notify);
+    };
+  };
+  select = (drawing: PageDrawing, selected: boolean) => {
+    if (!selected && this.selection !== drawing) return;
+    this.selection = selected ? drawing : undefined;
+    this.selectionListeners.forEach(notify => notify());
+  };
+
   prepare() {
     this.ready ??= preparePdfInk()
       .then(engine => (this.engine = engine))
@@ -110,11 +128,12 @@ export class InkSurface {
     const tool = tools.tool;
     const engine = this.engine;
     if (!engine || !isDrawing(tool)) return [];
-    const style = tools.pens[tool];
+    const style = activePen(tools, tool);
     return Array.from(this.pages.values(), frame => {
       const page = freezePage(frame);
       const size: PageSize = page.drawing.size;
       return {
+        id: page.drawing.nativeId,
         left: page.left,
         top: page.top,
         width: page.width,
@@ -123,14 +142,16 @@ export class InkSurface {
         begin: () => {
           const save = this.session.capture(frame.drawing.index);
           if (!save) return;
-          return (raw: Float32Array) => {
+          return (raw: Float32Array, fitted?: boolean) => {
             // 平台桥先恢复到客户端 CSS 坐标，这里只处理起笔页旋转和缩放。
             for (let i = 0; i < raw.length; i += 4) {
               const point = page.point(raw[i], raw[i + 1]);
               raw[i] = point[0];
               raw[i + 1] = point[1];
             }
-            const brush = brushFor(tool, style.width, page.zoom, raw[2] !== -1);
+            const brush = fitted
+              ? shapeBrush(style.width)
+              : brushFor(tool, style.width, page.zoom, raw[2] !== -1);
             const stroke = originalStroke(engine, size, raw, tool, style, brush);
             return save({ kind: "add", stroke });
           };

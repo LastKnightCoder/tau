@@ -412,6 +412,7 @@ function PdfInnerStage({
     [annotations, book.contentHash]
   );
   const { ink, revision } = useMobilePdfInk(book, source, pages.length, inkActive);
+  const { ready: inkReady, laser: laserActive, toggleLaser } = ink;
   const sourceHash = book.contentHash || revision;
   useEffect(() => {
     if (!inkActive || inkBlocked) return;
@@ -426,16 +427,20 @@ function PdfInnerStage({
         return;
       const key = event.key.toLowerCase();
       const history = (event.ctrlKey || event.metaKey) && (key === "z" || key === "y");
-      if (!history && key !== "escape") return;
+      const laserKey =
+        !event.ctrlKey && !event.metaKey && !event.shiftKey && key === "k" && inkReady;
+      if (!history && !laserKey && key !== "escape") return;
       event.preventDefault();
       event.stopPropagation();
-      if (key === "escape") onExitInk?.();
+      if (laserKey || (key === "escape" && laserActive)) {
+        if (!event.repeat) toggleLaser();
+      } else if (key === "escape") onExitInk?.();
       else if (event.shiftKey || key === "y") void ink.session?.redo();
       else void ink.session?.undo();
     };
     window.addEventListener("keydown", handleInkKey, true);
     return () => window.removeEventListener("keydown", handleInkKey, true);
-  }, [inkActive, inkBlocked, ink.session, onExitInk]);
+  }, [inkActive, inkBlocked, ink.session, inkReady, laserActive, toggleLaser, onExitInk]);
   useEffect(() => {
     if (!inkActive) return;
     selection.clear();

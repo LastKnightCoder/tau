@@ -5,6 +5,7 @@ import { base64ToBytes } from "@tau/collaboration";
 export interface MobilePenSurface extends PenSurface {
   /** 视口内每页的 x、y、宽、高比例及该页缩放下的视口宽度。只有 PDF 设置。 */
   regions?: number[];
+  pageIds?: string[];
   controls(): HTMLElement[];
   refreshPages?(): void;
   contact(active: boolean, region?: number): void;
@@ -14,7 +15,7 @@ export interface MobilePenSurface extends PenSurface {
 type Contact =
   | (Parameters<PenSurface["finger"]>[0] & { kind: "finger"; epoch: number })
   | { kind: "begin" | "cancel" | "error"; epoch: number; id: number; region?: number }
-  | { kind: "stroke"; epoch: number; id: number; rawBytes: string };
+  | { kind: "stroke"; epoch: number; id: number; rawBytes: string; fitted?: boolean };
 
 function points(event: Extract<Contact, { kind: "stroke" }>) {
   // 两端统一传输原始 Float32 点列，避免在原生界面线程逐点序列化。
@@ -59,10 +60,12 @@ function layout(surface: MobilePenSurface) {
     units: box.width / zoom,
     occlusion,
     regions: surface.regions,
+    pageIds: surface.pageIds,
     rgb,
     alpha,
     refine,
     checkShortLine,
+    holdToShape: surface.holdToShape,
     mode: brush.mode,
     curve: brush.curve ?? 1,
     size: brush.width,
@@ -98,18 +101,24 @@ function receive(event: Contact) {
       if (surface && (surface.element === owner?.element || event.phase === "cancel"))
         surface.finger(event);
     } else if (event.kind === "begin") {
-      releaseContact();
-      if (surface) {
-        writing = { surface, epoch: event.epoch, id: event.id };
-        surface.contact(true, event.region);
+      // 工具切换先于原生停用回执。退役表面只能结算已经接手的笔。
+      if (!surface || owner?.element !== surface.element || event.id <= (writing?.id ?? previous))
+        return;
+      // 同一阅读器的旧帧仍能解释原页坐标，前提是该页没有随换页或换书退役。
+      if (surface.pageIds || owner.pageIds) {
+        const page = surface.pageIds?.[event.region ?? -1];
+        if (!page || !owner.pageIds?.includes(page)) return;
       }
+      releaseContact();
+      writing = { surface, epoch: event.epoch, id: event.id };
+      surface.contact(true, event.region);
     } else if (event.kind === "error") {
       surface?.error?.();
     } else if (surface && writing?.epoch === event.epoch && writing.id === event.id) {
       try {
         if (event.kind === "stroke" && event.id > previous) {
           previous = event.id;
-          accepted = surface.commit(points(event));
+          accepted = surface.commit(points(event), event.fitted === true);
         }
       } finally {
         releaseContact();

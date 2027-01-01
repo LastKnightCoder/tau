@@ -20,6 +20,13 @@ export async function verifyWorkspace([page, peer], sync, devices) {
   const action = async (...points) => drag(page, ...(await screenPoints(...points)));
   const initial = await rows();
   await page.locator("[data-whiteboard-root]").focus();
+  const previousTool = await page.evaluate(() => window.lab.getApi().activeTool);
+  await page.keyboard.press("k");
+  await page.locator('[data-ink-input="laser"]').waitFor({ timeout: 3000 });
+  await action([165, 200], [255, 240]);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.evaluate(() => window.lab.getApi().activeTool), previousTool);
+  assert.deepEqual(await rows(), initial, "从指针临时切换激光笔不能落墨");
   await page.keyboard.press("p");
   await page.locator('[data-ink-input="pen"]').waitFor({ timeout: 3000 });
   await action([200, 200], [280, 215], [360, 200]);
@@ -103,6 +110,23 @@ export async function verifyWorkspace([page, peer], sync, devices) {
   await action([450, 240], [550, 240]);
   assert.equal((await rows()).at(-1).style.themeColorId, "warning", "选区改色不能改变下一笔");
   await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("4");
+  await click(page, "绿色");
+  await page.keyboard.press("5");
+  await click(page, "红色");
+  await page.keyboard.press("e");
+  await page.keyboard.press("e");
+  await action([470, 310]);
+  await page.keyboard.press("4");
+  await action([470, 320]);
+  await page.keyboard.press("1");
+  await action([470, 330]);
+  const [fifth, fourth, main] = (await rows()).slice(-3);
+  assert.equal(fourth.style.themeColorId, "success");
+  assert.equal(fifth.style.themeColorId, "error", "从橡皮回来应恢复同一支笔");
+  assert.deepEqual(main.style, first.at(-1).style, "调常用笔不能覆盖同型主笔");
+  for (let i = 0; i < 3; i++) await page.keyboard.press("ControlOrMeta+z");
+  assert.deepEqual(await rows(), all);
   await page.keyboard.press("2");
   assert.equal(await mode(), "mono");
   await page.keyboard.press("e");
@@ -110,6 +134,73 @@ export async function verifyWorkspace([page, peer], sync, devices) {
   await action([288, 165], [288, 340]);
   const cut = await rows();
   assert.equal(cut.filter(n => Object.keys(n.data).some(k => k.startsWith("cut-"))).length, 3);
+  await page.evaluate(() => {
+    window.lab.binding.ink.recognize = source => {
+      window.lab.recognition = source;
+    };
+  });
+  await page.keyboard.press("l");
+  await action([175, 245], [410, 245], [410, 335], [175, 335], [175, 245]);
+  const pair = cut.slice(-2);
+  assert.deepEqual((await selected()).sort(), pair.map(n => n.id).sort());
+  const left = Math.min(...pair.map(n => n.geometry.x));
+  const top = Math.min(...pair.map(n => n.geometry.y));
+  const cx = (left + Math.max(...pair.map(n => n.geometry.x + n.geometry.width))) / 2;
+  const cy = (top + Math.max(...pair.map(n => n.geometry.y + n.geometry.height))) / 2;
+  const [[u, v], [a, b]] = await screenPoints([cx, top], [cx + 90, cy]);
+  await drag(page, [u, v - 28], [a, b]);
+  const rotated = await rows();
+  assert.deepEqual(rotated.slice(0, -2), cut.slice(0, -2));
+  for (const [i, node] of rotated.slice(-2).entries()) {
+    const before = pair[i].geometry;
+    const { x, y, width, height, rotation } = node.geometry;
+    assert.equal(rotation, 90);
+    assert.ok(Math.abs(x + width / 2 - (cx + cy - before.y - before.height / 2)) < 0.01);
+    assert.ok(Math.abs(y + height / 2 - (cy - cx + before.x + before.width / 2)) < 0.01);
+    assert.deepEqual(node.data, pair[i].data, "旋转不能改写原笔和切口");
+  }
+  await click(page, "识别文字");
+  // 两笔旋转成竖线，两个切口齐平。中间列不能有穿过选区的未选横线。
+  const image = await page.evaluate(async () => {
+    const png = await window.lab.recognition.png();
+    const bitmap = await createImageBitmap(new Blob([png], { type: "image/png" }));
+    const { width, height } = bitmap;
+    const ctx = new OffscreenCanvas(width, height).getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const darkest = (x, y, w, h) => Math.min(...ctx.getImageData(x, y, w, h).data);
+    const middle = width / 2;
+    return {
+      vertical: height > width,
+      lines: [0.25, 0.5, 0.75].map(y => darkest(0, height * y, width, 1) < 255),
+      between: darkest(middle, 0, 1, height) < 255,
+      faint: darkest(0, height / 4, middle, 1),
+      solid: darkest(middle, height / 4, middle, 1),
+    };
+  });
+  assert.ok(image.vertical && !image.between);
+  assert.deepEqual(image.lines, [true, false, true]);
+  assert.ok(image.faint > image.solid && image.faint < 255, "荧光笔与正文应保留不同的透明度");
+  await page.evaluate(() => window.lab.recognition.insert("批注\n42"));
+  const inserted = await rows();
+  assert.deepEqual(inserted.slice(0, -1), rotated);
+  const text = await page.evaluate(
+    id =>
+      window.lab.binding.model
+        .richText(id)
+        .read()
+        .map(p => p.children[0].text),
+    inserted.at(-1).id
+  );
+  assert.deepEqual(text, ["批注", "42"]);
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.deepEqual(await rows(), rotated);
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.deepEqual(await rows(), cut, "一次撤销应恢复整组选区");
+  assert.equal(await page.evaluate(() => window.lab.recognition.current()), false);
+  await assert.rejects(page.evaluate(() => window.lab.recognition.insert("迟到结果")));
+  assert.deepEqual(await rows(), cut);
+  await page.keyboard.press("e");
   // 同一次按压折返两次穿过同一笔，先前的切口和两次经过之间的墨迹都要保留。
   const [entry, ...turn] = await screenPoints([230, 240], [230, 335], [344, 335], [344, 240]);
   await page.mouse.move(...entry);

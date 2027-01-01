@@ -680,8 +680,9 @@ SELECT e.id, e.title, e.start_date, c.title AS calendar_title FROM calendar_even
 | `dx`          | `REAL NOT NULL DEFAULT 0`   |
 | `dy`          | `REAL NOT NULL DEFAULT 0`   |
 | `placement`   | `TEXT NOT NULL`             |
+| `transform`   | `TEXT`                      |
 
-个人手写按书、原件摘要和零基页号保存，独立于普通标注。`placement` 标识本次位移。不要向 AI 上下文附加原始笔迹。
+个人手写按书、原件摘要和零基页号保存，独立于普通标注。`placement` 标识本次平移。`transform` 保存缩放、旋转、中心补偿和变换身份，空值表示原始大小和角度。不要向 AI 上下文附加原始笔迹。
 
 ### `pdf_ink_erasures`
 

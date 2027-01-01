@@ -23,6 +23,8 @@ import {
   paper,
   selectTool,
   verifySamples,
+  verifyTransformedInk,
+  verifyConcurrentInk,
   worksheet,
   type Point,
 } from "./pdf-ink-gestures";
@@ -195,6 +197,231 @@ async function withReaders(run: (open: OpenReader) => Promise<void>) {
     await server.close();
   }
 }
+test("旋转后的点击、局部擦除和导出在同一位置保留切口及原纸裁切", async () => {
+  await withReaders(async open => {
+    const { page } = await open();
+    await verifyTransformedInk(page);
+  });
+});
+
+test("异地平移与旋转合并越界后，显示、选中、导出和再次移动使用相同的纸内位置", async () => {
+  await withReaders(async open => {
+    const { page } = await open();
+    await verifyConcurrentInk(page);
+  });
+});
+
+test("仅正常抬笔接受停顿规整，续写、失焦和荧光笔保留原轨迹", async () => {
+  await withReaders(async open => {
+    const { page, read } = await open({ width: 900, height: 1000 });
+    await page.clock.install();
+    await page.locator("[data-action=write]").click();
+    await selectTool(page, "mono");
+    const point = await paper(page, 1);
+    for (const [index, end] of ["up", "resume", "blur", "highlight"].entries()) {
+      if (end === "highlight") await selectTool(page, "high");
+      const y = 0.3 + index * 0.13;
+      const start = point(0.25, y);
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      for (const offset of [point(0.45, y + 0.01), point(0.65, y)]) {
+        await page.mouse.move(offset.x, offset.y, { steps: 6 });
+      }
+      await page.clock.fastForward(350);
+      expect(read(0).strokes.length).toBe(index);
+      if (end === "resume") {
+        const extra = point(0.7, y + 0.06);
+        await page.mouse.move(extra.x, extra.y);
+      }
+      if (end === "blur")
+        await page.evaluate(() => {
+          window.dispatchEvent(new FocusEvent("blur"));
+        });
+      await page.mouse.up();
+      await expect.poll(() => read(0).strokes.length).toBe(index + 1);
+      const { rows } = decodeInk(read(0).strokes[index].ink);
+      const ys = rows.filter((_, i) => i % 4 === 1);
+      const range = Math.max(...ys) - Math.min(...ys);
+      if (end === "up") expect(range).toBeLessThan(1);
+      else expect(range).toBeGreaterThan(end === "resume" ? 25 : 3);
+    }
+  });
+});
+
+test("PDF 手写时暂用激光笔，分段消退并返回原工具，不修改笔迹和历史", async () => {
+  await withReaders(async open => {
+    const { page, read } = await open();
+    await page.clock.install();
+    await page.locator("[data-action=write]").click();
+    await selectTool(page, "mono");
+    const point = await paper(page, 1);
+    await drag(page, point(0.2, 0.5), point(0.8, 0.5));
+    await expect.poll(() => read(0).strokes.length).toBe(1);
+    const before = read(0);
+    await selectTool(page, "whole");
+    await page.keyboard.press("k");
+    const layer = page.locator('[data-tool="laser"]');
+    await expect(layer).toBeVisible();
+    const paths = layer.locator("svg path[d]");
+    await drag(page, point(0.3, 0.4), point(0.3, 0.6));
+    await drag(page, point(0.7, 0.4), point(0.7, 0.6));
+    await page.clock.runFor(32);
+    const widths = await paths.evaluateAll(items =>
+      items.map(item => item.getBoundingClientRect().width)
+    );
+    expect(widths).toHaveLength(2);
+    expect(Math.max(...widths)).toBeLessThan(point(0.7, 0.4).x - point(0.3, 0.4).x);
+    await page.clock.fastForward(1000);
+    await expect(paths).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(control(page, "whole")).toHaveAttribute("aria-pressed", "true");
+    expect(read(0)).toEqual(before);
+    await control(page, "undo").click();
+    await expect
+      .poll(() => read(0).erasures)
+      .toMatchObject([{ strokeId: before.strokes[0].id, mask: null }]);
+    await page.keyboard.press("Escape");
+    await expect(control(page, "whole")).toBeHidden();
+  });
+});
+
+test("套索绕中心旋转后再等比缩放，依次撤销保留原笔", async () => {
+  await withReaders(async open => {
+    const { page, read } = await open({ width: 900, height: 1000 });
+    await page.locator("[data-action=write]").click();
+    await selectTool(page, "mono");
+    const point = await paper(page, 1);
+    await drag(page, point(0.4, 0.5), point(0.6, 0.5));
+    await expect.poll(() => read(0).strokes.length).toBe(1);
+    const prior = read(0);
+    await selectTool(page, "lasso");
+    const select = async (at: Point) => {
+      await page.mouse.click(at.x, at.y);
+      const frame = page
+        .locator('[data-page-number="1"] svg rect[vector-effect="non-scaling-stroke"]:visible')
+        .first();
+      await expect(frame).toBeVisible();
+      const box = await frame.boundingBox();
+      if (!box) throw Error("选区未就绪");
+      return box;
+    };
+    const first = await select(point(0.5, 0.5));
+    const center = { x: first.x + first.width / 2, y: first.y + first.height / 2 };
+    const transform = () => JSON.parse(read(0).strokes[0].transform ?? "{}");
+    await drag(page, { x: center.x, y: first.y - 26 }, { x: center.x + 80, y: center.y });
+    await expect.poll(() => transform().rotation).toBeCloseTo(90, 0);
+    const rotated = read(0);
+    const second = await select(center);
+    expect(second.height).toBeGreaterThan(second.width);
+    await drag(
+      page,
+      { x: second.x + second.width, y: second.y + second.height },
+      { x: second.x + 1.5 * second.width, y: second.y + 1.5 * second.height }
+    );
+    await expect.poll(() => transform().scale).toBeCloseTo(1.5, 1);
+    expect(transform().rotation).toBeCloseTo(90, 0);
+    expect(read(0).strokes[0].ink).toBe(prior.strokes[0].ink);
+    await control(page, "undo").click();
+    await expect.poll(() => read(0)).toEqual(rotated);
+    await control(page, "undo").click();
+    await expect.poll(() => read(0)).toEqual(prior);
+  });
+});
+
+test("纸边两笔一起旋转不能把一笔送出纸面，重开还能单独圈回拖动", async () => {
+  await withReaders(async open => {
+    const { page, read } = await open({ width: 900, height: 1000 });
+    await page.locator("[data-action=write]").click();
+    await selectTool(page, "mono");
+    const point = await paper(page, 1);
+    for (const x of [0.25, 0.75]) await drag(page, point(x, 0.2), point(x, 0.24));
+    await expect.poll(() => read(0).strokes.length).toBe(2);
+    await selectTool(page, "lasso");
+    await drag(
+      page,
+      point(0.15, 0.1),
+      point(0.85, 0.1),
+      point(0.85, 0.3),
+      point(0.15, 0.3),
+      point(0.15, 0.1)
+    );
+    const frame = page
+      .locator('[data-page-number="1"] svg rect[vector-effect="non-scaling-stroke"]:visible')
+      .first();
+    const group = await frame.boundingBox({ timeout: 4000 });
+    if (!group) throw Error("两笔未圈中");
+    const center = point(0.5, 0.22);
+    await drag(page, { x: center.x, y: group.y - 26 }, point(0.7, 0.22));
+    await expect.poll(() => read(0).strokes.every(item => !!item.transform)).toBe(true);
+    await page.reload();
+    await expect(page.locator("main[data-current='1']")).toBeVisible();
+    await page.locator("[data-action=write]").click();
+    await selectTool(page, "lasso");
+    const p = await paper(page, 1);
+    await drag(page, p(0.15, 0.3), p(0.15, -0.01), p(0.4, -0.01), p(0.4, 0.3), p(0.15, 0.3));
+    const single = await frame.boundingBox({ timeout: 4000 });
+    if (!single) throw Error("靠上边的笔旋转后无法选回");
+    await drag(
+      page,
+      { x: single.x + single.width / 2, y: single.y + single.height / 2 },
+      p(0.25, 0.5)
+    );
+    await expect.poll(() => read(0).strokes[0].dy).toBeGreaterThan(100);
+    expect(read(0).strokes[1].dy).toBe(0);
+  });
+});
+
+test("旧笔盒升级后自定义笔与同型主笔独立，其他槽损坏仍能恢复其余设置", async () => {
+  await withReaders(async open => {
+    const { page, read } = await open();
+    await page.locator("[data-action=write]").click();
+    await selectTool(page, "mono");
+    await control(page, "mono").click();
+    await page.getByRole("button", { name: "绿色", exact: true }).click({ timeout: 4000 });
+    const originalColor = await page.evaluate(() => {
+      const key = "pdf-ink-tools";
+      const { pens, tool, finger, diameter } = JSON.parse(localStorage.getItem(key) ?? "{}");
+      localStorage.setItem(key, JSON.stringify({ pens, tool, finger, diameter }));
+      return pens.mono.color;
+    });
+    const reopen = async () => {
+      await page.reload();
+      await expect(page.locator("main[data-current='1']")).toBeVisible();
+      await page.locator("[data-action=write]").click();
+      await expect(control(page, "undo")).toBeVisible();
+    };
+    await reopen();
+    await expect(control(page, "mono")).toHaveAttribute("aria-pressed", "true");
+    const fourth = page.getByRole("button", { name: /笔 4$/ });
+    await fourth.click();
+    await fourth.click();
+    const settings = page.locator("[data-pdf-ink-ui] [data-pdf-ink-ui]");
+    await settings.getByRole("button", { name: "等宽笔", exact: true }).click({ timeout: 4000 });
+    await settings.getByRole("button", { name: "紫色", exact: true }).click({ timeout: 4000 });
+    const chosenColor = await page.evaluate(() => {
+      const key = "pdf-ink-tools";
+      const value = JSON.parse(localStorage.getItem(key) ?? "{}");
+      value.pens.high.width = -1;
+      value.extra[1] = null;
+      localStorage.setItem(key, JSON.stringify(value));
+      return value.extra[0].color;
+    });
+    await reopen();
+    await expect(fourth).toHaveAttribute("aria-pressed", "true");
+    const first = await paper(page, 1);
+    await drag(page, first(0.2, 0.3), first(0.6, 0.3));
+    await selectTool(page, "mono");
+    await drag(page, first(0.2, 0.5), first(0.6, 0.5));
+    await expect.poll(() => read(0).strokes.length).toBe(2);
+    const [custom, main] = read(0).strokes.map(item => decodeInk(item.ink).data);
+    expect(custom.tool).toBe("mono");
+    expect(main.tool).toBe("mono");
+    expect(chosenColor).not.toBe(originalColor);
+    expect(custom.color).toBe(chosenColor);
+    expect(main.color).toBe(originalColor);
+  });
+});
+
 test("移动阅读器页内压感、重开擦除、双指接管与框选来源隔离", async () => {
   await withReaders(async open => {
     const { page, read, snip } = await open(undefined, true);

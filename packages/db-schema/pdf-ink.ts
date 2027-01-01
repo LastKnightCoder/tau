@@ -25,6 +25,39 @@ export interface PdfInkMask {
   points: string;
 }
 
+/** 在原纸坐标绕原点旋转（度）和等比缩放，补偿中心后再应用独立平移。 */
+export interface PdfInkTransform {
+  version: 1;
+  id: string;
+  scale: number;
+  rotation: number;
+  tx: number;
+  ty: number;
+}
+
+export function decodeTransform(text: string): PdfInkTransform {
+  if (typeof text !== "string" || text.length > 512 || new TextEncoder().encode(text).length > 512)
+    invalid();
+  let value: PdfInkTransform;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    invalid();
+  }
+  if (
+    value?.version !== 1 ||
+    !positive(value.scale, 20) ||
+    value.scale < 0.05 ||
+    !Number.isFinite(value.rotation) ||
+    Math.abs(value.rotation) > 180 ||
+    !coordinate(value.tx) ||
+    !coordinate(value.ty)
+  )
+    invalid();
+  checkId(value.id);
+  return value;
+}
+
 export function validRevision(revision: string) {
   return typeof revision === "string" && /^[\da-f]{64}$/.test(revision);
 }

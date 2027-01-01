@@ -1,9 +1,9 @@
 {
   "protocolEpoch": 1,
-  "schemaRevision": 61,
+  "schemaRevision": 62,
   "profile": {
     "version": 1,
-    "hash": "79bbc21975532cbe8f1df8ef35dea6599a4e11908183db3af03319fa2a048a23",
+    "hash": "9819034733a91b126862824c762ced4c1471786ca8e737b1470de2ffa52252f1",
     "tables": [
       {
         "name": "articles",
@@ -6355,7 +6355,7 @@
       },
       {
         "name": "pdf_ink_strokes",
-        "sql": "CREATE TABLE pdf_ink_strokes (\n        stroke_id TEXT NOT NULL PRIMARY KEY,\n        pdf_id INTEGER NOT NULL,\n        source_hash TEXT NOT NULL,\n        page_num INTEGER NOT NULL,\n        create_time INTEGER NOT NULL,\n        ink TEXT NOT NULL,\n        dx REAL NOT NULL DEFAULT 0,\n        dy REAL NOT NULL DEFAULT 0,\n        placement TEXT NOT NULL\n      )",
+        "sql": "CREATE TABLE pdf_ink_strokes (\n        stroke_id TEXT NOT NULL PRIMARY KEY,\n        pdf_id INTEGER NOT NULL,\n        source_hash TEXT NOT NULL,\n        page_num INTEGER NOT NULL,\n        create_time INTEGER NOT NULL,\n        ink TEXT NOT NULL,\n        dx REAL NOT NULL DEFAULT 0,\n        dy REAL NOT NULL DEFAULT 0,\n        placement TEXT NOT NULL,\n        transform TEXT\n      )",
         "columns": [
           {
             "name": "stroke_id",
@@ -6401,6 +6401,13 @@
             "notNull": true,
             "primaryKey": 0,
             "defaultValue": null
+          },
+          {
+            "name": "transform",
+            "type": "TEXT",
+            "notNull": false,
+            "primaryKey": 0,
+            "defaultValue": null
           }
         ],
         "foreignKeys": [],
@@ -6428,12 +6435,14 @@
           { "id": "page_num", "columns": ["page_num"] },
           { "id": "placement", "columns": ["placement"] },
           { "id": "source_hash", "columns": ["source_hash"] },
-          { "id": "stroke_id", "columns": ["stroke_id"] }
+          { "id": "stroke_id", "columns": ["stroke_id"] },
+          { "id": "transform", "columns": ["transform"] }
         ],
         "groups": [
           ["$ref:[\"pdf_id\"]", "create_time", "ink", "page_num", "source_hash"],
           ["dx", "dy", "placement"],
-          ["stroke_id"]
+          ["stroke_id"],
+          ["transform"]
         ],
         "triggerRoles": {},
         "columnScopes": {},
@@ -12747,11 +12756,11 @@
     ]
   },
   "source": {
-    "sql": "978bcef41e528a5d6fd68a25cb5eb74cabdc2ca8",
-    "replicaSql": "7890d85359f2cd93c46d93382194ca1b5f7279e0",
-    "material": "4ad9af51e1c85117a6dc9386425c115ef2769c7a9d7001a36d46b9289e2fd478",
-    "migrations": "dc535beb10ad8592ed628d1d3fe6d3f01fc35f0c7d70d35836951aa3b7f9149c",
-    "desktopMigrations": "a853f3fe2370b387cea1b68daaa3b757fc6e27e2042b517f573ff49ca4591ec9"
+    "sql": "ce99daf99ad3b9ba5b82a42d2387d19712264269",
+    "replicaSql": "3a0562c16583067aadd1b4a6d699b818cf0b8892",
+    "material": "ee85f36dcf2a157674b9232b29417755fbeef98a8e800bd86959925fee769c4b",
+    "migrations": "77f04725c36ace8f6d7d499d9bec43a3f67a4eba5f1a006c4d28883a3f0dfecd",
+    "desktopMigrations": "e4e462309864cda973a06df05dc0f5859aba7cee7501f39ea9c8fd0a3f96c04b"
   },
   "nullableColumns": [
     {

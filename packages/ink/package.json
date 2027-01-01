@@ -13,6 +13,8 @@
       "types": "./src/index.d.mts",
       "import": "./src/index.mjs"
     },
+    "./selection": "./src/selection.ts",
+    "./laser": "./src/laser.ts",
     "./canvas": {
       "types": "./src/canvas.d.mts",
       "import": "./src/canvas.mjs"

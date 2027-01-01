@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { DndProvider } from "react-dnd";
 import { HTML5Backend } from "react-dnd-html5-backend";
 import { UiProvider } from "@tau/ui";
+import { prepareContentContract } from "@tau/db-schema/content-contracts";
 import Whiteboard from "@tau/whiteboard";
 import { createStandardWhiteboardExtensions } from "@tau/whiteboard/extensions";
 import {
@@ -528,12 +529,27 @@ async function mountWorkspace() {
   Object.assign(window, { lab: view });
   await client.ready;
   const types = await prepareBuiltinWhiteboardTypes();
+  const paragraph = await prepareContentContract("tau.paragraph", {
+    type: "paragraph",
+    kind: "block",
+    dataVersion: 1,
+  });
   if (!client.pageId) throw Error("缺少白板页");
   const binding = createWhiteboardBinding(client.model, {
     pageId: client.pageId,
     documentId: target?.documentId,
     types: types.types,
-    preparedContracts: types.prepared,
+    preparedContracts: [...types.prepared, paragraph],
+    editorVersions: {
+      current: type => (type === "paragraph" ? paragraph : undefined),
+      resolve: node =>
+        node.tauContract === paragraph.id
+          ? {
+              access: "edit",
+              element: { type: "paragraph", kind: "block", dataVersion: 1, render: () => null },
+            }
+          : undefined,
+    },
     ink: createInkWorkspace(
       new WebAssembly.Module(Uint8Array.from(atob(__INK_WASM__), c => c.charCodeAt(0)))
     ),

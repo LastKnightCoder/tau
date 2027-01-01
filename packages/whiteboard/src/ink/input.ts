@@ -1,10 +1,19 @@
-import { createLasso, adjustSelection, type InkCut, type InkPoint } from "@tau/ink";
+import {
+  createLasso,
+  adjustSelection,
+  createShapeHold,
+  shapePath,
+  type InkCut,
+  type InkPoint,
+} from "@tau/ink";
+import { createLaserTrail } from "@tau/ink/laser";
 import { cutMask } from "@tau/ink/canvas";
 import type Board from "../Board";
+import { normalizeDegrees, rotateBoxAround, snapRotation } from "../utils/tilt";
 import { isTouchWebKit } from "../utils/common";
 import { createTouchNavigation } from "../interactions/touchNavigation";
 import { brushFor, detailLevel, type InkInput, type InkModel, type InkTarget } from "./model";
-import type { Mode, Preferences } from "./preferences";
+import { activePen, type Mode, type Preferences } from "./preferences";
 
 export type Box = { minX: number; minY: number; maxX: number; maxY: number };
 export function boundsOf(targets: InkTarget[]): Box {
@@ -17,7 +26,13 @@ export function boundsOf(targets: InkTarget[]): Box {
   }
   return result;
 }
-type Transform = { scale: number; dx: number; dy: number };
+type Transform = { scale: number; dx: number; dy: number; angle?: number };
+export const rotationHandleOffset = 28;
+function rotationPivot(p: InkPoint, box: Box, zoom: number) {
+  const x = (box.minX + box.maxX) / 2;
+  if (Math.hypot((p[0] - x) * zoom, (p[1] - box.minY) * zoom + rotationHandleOffset) <= 14)
+    return { x, y: (box.minY + box.maxY) / 2 };
+}
 export type CutPreview = ReadonlyMap<string, InkCut[] | "whole"> | null;
 export type Feedback = {
   point?: InkPoint;
@@ -79,7 +94,7 @@ type InkPointer = Pick<
 > &
   Partial<Pick<PointerEvent, "getCoalescedEvents" | "stopPropagation">>;
 
-type FinishReason = "commit" | "cancel" | "takeover";
+type FinishReason = "commit" | "interrupt" | "cancel" | "takeover";
 type State = {
   prefs: Preferences;
   mode: Mode;
@@ -161,11 +176,20 @@ function begin(board: Board, model: InkModel, state: State, e: InkPointer, start
   const action = e.altKey ? "subtract" : e.shiftKey || state.append ? "add" : "replace";
   const box = selection.length ? boundsOf(selection) : undefined;
   const anchor = lasso && box ? corner(start, box, 10 / zoom) : undefined;
-  const moving = lasso && action === "replace" && box && (!!anchor || inside(start, box));
+  const pivot = lasso && box ? rotationPivot(start, box, zoom) : undefined;
+  const moving =
+    !!pivot || (lasso && action === "replace" && box && (!!anchor || inside(start, box)));
+  let stepped = e.shiftKey;
+  function placement(): Transform {
+    if (!pivot) return transform(start, last, anchor);
+    const angle = (point: InkPoint) => Math.atan2(point[1] - pivot.y, point[0] - pivot.x);
+    const delta = normalizeDegrees(((angle(last) - angle(start)) * 180) / Math.PI);
+    return { scale: 1, dx: pivot.x, dy: pivot.y, angle: snapRotation(delta, stepped) };
+  }
 
   let points: InkPoint[] = [];
   const tool = prefs.last;
-  const style = prefs.pens[tool];
+  const style = activePen(prefs);
   const draft: InkInput | undefined =
     erase || lasso
       ? undefined
@@ -183,6 +207,15 @@ function begin(board: Board, model: InkModel, state: State, e: InkPointer, start
   const preview = draft
     ? model.engine.preview(tool, brushFor(tool, style, draft.motionScale), detailLevel(zoom))
     : null;
+  let showingShape = false;
+  const hold =
+    draft && tool !== "high" && prefs.holdToShape
+      ? createShapeHold(draft.rows, zoom, model.engine.fitShape, candidate => {
+          showingShape = candidate !== null;
+          if (candidate)
+            state.draw({ draft, path: [shapePath(candidate, style.width, detailLevel(zoom))] });
+        })
+      : undefined;
   const diameter = prefs.whole ? 18 : prefs.diameter;
   const radius = diameter / (2 * zoom);
   const observed = erase || lasso ? model.visibleTargets(camera, radius) : [];
@@ -241,8 +274,9 @@ function begin(board: Board, model: InkModel, state: State, e: InkPointer, start
   }
   const feedback = () => {
     frame = 0;
+    if (showingShape) return;
     if (draft && preview) state.draw({ draft, path: preview.update(draft.rows).parts });
-    else if (moving) state.draw({ move: transform(start, last, anchor) });
+    else if (moving) state.draw({ move: placement() });
     else if (eraseHits) {
       flushEraser();
       if (cutsChanged) {
@@ -259,6 +293,7 @@ function begin(board: Board, model: InkModel, state: State, e: InkPointer, start
     // 橡皮只检测新增轨迹，接上上一帧的末点以免快速移动时漏擦。
     if (erase && !outside && !points.length) points.push(last);
     last = p;
+    stepped = event.shiftKey;
     if (draft) {
       const { rows } = draft;
       const x = p[0] - start[0],
@@ -271,6 +306,8 @@ function begin(board: Board, model: InkModel, state: State, e: InkPointer, start
       )
         return;
       rows.push(x, y, force, Math.max(0, event.timeStamp - e.timeStamp, rows.at(-1) ?? 0));
+      hold?.update();
+      if (showingShape) return;
     } else if (points.at(-1)?.[0] !== p[0] || points.at(-1)?.[1] !== p[1]) points.push(p);
     if (erase) {
       outside = leaving;
@@ -293,12 +330,12 @@ function begin(board: Board, model: InkModel, state: State, e: InkPointer, start
   function end() {
     if (!canCommit() || page !== model.page) throw Error("页面或写入权限已变化");
     if (draft) {
-      model.save(draft, preview?.update(draft.rows));
+      model.save(draft, draft.fitted ? undefined : preview?.update(draft.rows));
       return;
     }
     if (moving) {
-      const { scale, dx, dy } = transform(start, last, anchor);
-      if (scale === 1 && !dx && !dy) return;
+      const { scale, dx, dy, angle } = placement();
+      if (pivot ? !angle : scale === 1 && !dx && !dy) return;
       model.commit(
         selection,
         selection.map(({ node }) => {
@@ -307,13 +344,16 @@ function begin(board: Board, model: InkModel, state: State, e: InkPointer, start
             type: "set_node",
             id: node.id,
             patch: {
-              geometry: {
-                ...g,
-                x: g.x * scale + dx,
-                y: g.y * scale + dy,
-                width: g.width * scale,
-                height: g.height * scale,
-              },
+              geometry:
+                pivot && angle !== undefined
+                  ? rotateBoxAround(g, pivot, angle, g.rotation)
+                  : {
+                      ...g,
+                      x: g.x * scale + dx,
+                      y: g.y * scale + dy,
+                      width: g.width * scale,
+                      height: g.height * scale,
+                    },
             },
           };
         })
@@ -355,8 +395,13 @@ function begin(board: Board, model: InkModel, state: State, e: InkPointer, start
     add,
     finish(reason: FinishReason) {
       cancelAnimationFrame(frame);
+      const candidate = hold?.close();
+      if (reason === "commit" && candidate && draft) {
+        draft.rows = Array.from(candidate);
+        draft.fitted = true;
+      }
       try {
-        if (reason === "commit") end();
+        if (reason === "commit" || reason === "interrupt") end();
         else if (draft && reason === "cancel" && e.pointerType !== "touch")
           state.failed(new Error("书写中断，原始输入已保留"), draft);
       } catch (error) {
@@ -371,7 +416,14 @@ function begin(board: Board, model: InkModel, state: State, e: InkPointer, start
 }
 
 // 捕获限于当前画板。跨边界的后续点不会被送到另一张纸或接成飞线。
-export function installInput(el: HTMLElement, board: Board, model: InkModel, current: () => State) {
+export function installInput(
+  el: HTMLElement,
+  board: Board,
+  model: InkModel,
+  current: () => State,
+  pointing = false
+) {
+  const laser = pointing ? createLaserTrail(el) : undefined;
   let active: ReturnType<typeof begin> | undefined;
   const abort = new AbortController();
   const signal = abort.signal;
@@ -446,12 +498,19 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
     const s = current();
     if (nativePen || s.blocked || !board.captureSubmission()()) return;
     if (e.pointerType === "touch") {
-      if (active?.pen || touches.size >= 2 || isPalm(e)) return;
+      if (
+        active?.pen ||
+        (laser?.pointer !== undefined && !touches.has(laser.pointer)) ||
+        touches.size >= 2 ||
+        isPalm(e)
+      )
+        return;
       if (e.pointerId >= 0) el.setPointerCapture(e.pointerId);
       const point = pos(e);
       startTouch(e.pointerId, point);
       panStart = touches.size === 1 ? point : undefined;
       if (touches.size > 1) {
+        laser?.clear();
         finish("cancel");
         return;
       }
@@ -464,6 +523,10 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
     el.closest<HTMLElement>("[data-whiteboard-root]")?.focus({ preventScroll: true });
     s.dismiss();
     if (e.pointerType !== "touch") el.setPointerCapture(e.pointerId);
+    if (laser) {
+      laser.start(e.pointerId, e.clientX, e.clientY);
+      return;
+    }
     try {
       active = begin(board, model, s, e, world(pos(e)));
     } catch (error) {
@@ -483,6 +546,14 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
   function move(e: InkPointer) {
     if (e.pointerType === "touch" && isPalm(e)) {
       cancel(e.pointerId);
+      return;
+    }
+    if (laser) {
+      e.stopPropagation?.();
+      if (laser.pointer === e.pointerId) {
+        laser.append(e.pointerId, e.clientX, e.clientY);
+        if (touches.has(e.pointerId)) touches.set(e.pointerId, pos(e));
+      } else if (touches.has(e.pointerId)) navigate(e);
       return;
     }
     if (active?.id !== e.pointerId) {
@@ -508,7 +579,7 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
       active.camera.minX !== board.viewPort.minX ||
       active.camera.minY !== board.viewPort.minY
     ) {
-      finish(active.erase ? "cancel" : "commit");
+      finish(active.erase ? "cancel" : "interrupt");
       return;
     }
     const rect = el.getBoundingClientRect();
@@ -538,13 +609,20 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
       }
       active.add(world([x, y]), step, outside);
       if (outside && !active.erase) {
-        finish("commit");
+        finish("interrupt");
         break;
       }
     }
   }
   el.addEventListener("pointermove", move, { signal });
   function up(e: InkPointer) {
+    if (laser?.pointer === e.pointerId) {
+      e.stopPropagation?.();
+      laser.append(e.pointerId, e.clientX, e.clientY);
+      laser.end(e.pointerId);
+      releaseTouch(e.pointerId);
+      return;
+    }
     // 短划可能只有按下和抬起，先按抬起位置结算再减去这个触点。
     if (e.pointerType === "touch") {
       if (isPalm(e)) return cancel(e.pointerId);
@@ -555,6 +633,7 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
     if (active?.id === e.pointerId) finish("commit");
   }
   function cancel(id: number) {
+    laser?.end(id, true);
     releaseTouch(id);
     if (active?.id === id) finish("cancel");
   }
@@ -620,10 +699,14 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
         finish("takeover");
       }
     },
+    get inContact() {
+      return nativePen || !!active;
+    },
     cancelErase() {
       if (active?.erase) finish("cancel");
     },
     dispose() {
+      laser?.dispose();
       abort.abort();
       clearTouches();
       finish("cancel");

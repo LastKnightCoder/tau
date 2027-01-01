@@ -11,6 +11,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 private object InkNative {
+    external fun fitShape(input: FloatArray, len: Int, zoom: Float, out: FloatArray): Int
     external fun shortenedLine(input: FloatArray, len: Int, x: Float, y: Float, diameter: Float): Boolean
     external fun envelope(input: FloatArray, offset: Int, len: Int, previous: Int, mode: Int,
                           out: FloatArray, stable: IntArray): Int
@@ -21,6 +22,7 @@ private object InkNative {
 internal open class InkTrace(val id: Int, val spec: InkLayout, val start: Long) {
     var units = spec.units
     var pageClip: RectF? = null
+    var pageId: String? = null
     val path = Path()
     private val tail = if (spec.refine) Path() else null
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -69,6 +71,22 @@ internal open class InkTrace(val id: Int, val spec: InkLayout, val start: Long) 
         }
         size += input.size
         return true
+    }
+
+    // 原笔仍占用本线程的增量滤波器。候选直接用拟合中心线描边。
+    fun fittedShape(zoom: Float): InkTrace? {
+        val result = FloatArray(257 * 4)
+        val count = InkNative.fitShape(raw, size, zoom, result)
+        if (count <= 0) return null
+        val shape = InkTrace(id, spec, start)
+        shape.units = units
+        shape.pageClip = pageClip
+        shape.pageId = pageId
+        shape.raw = result.copyOf(count)
+        shape.size = count
+        for (i in 2 until count step 4) result[i] = spec.size
+        shape.appendPath(result, 0, count, shape.path)
+        return shape
     }
 
     fun finishLine() {

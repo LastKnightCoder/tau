@@ -1,15 +1,21 @@
 import {
+  createShapeHold,
   createSvgPreview,
   detailLevel,
+  shapeBrush,
+  shapePath,
   svgScale,
   type InkBounds,
   type InkCut,
   type InkEngine,
   type InkPoint,
 } from "@tau/ink";
+import { selectionPng, type InkSelectionSource } from "@tau/ink/selection";
 import { releaseLayer } from "@tau/ink/canvas";
 import type { PdfInkEdit, PdfInkPage } from "./contract";
 import { newId } from "./edits";
+import { selectionDrag, selectionEdit, selectionFrame } from "./selection";
+import { identity, mapBounds, type Similarity } from "./transform";
 import { brushFor, isDrawing, originalStroke, type PageSize, type PdfTools } from "./engine";
 import {
   boundsOf,
@@ -22,7 +28,7 @@ import {
   selectMarks,
   type Mark,
 } from "./geometry";
-import { pageColor } from "./tools";
+import { activePen, pageColor } from "./tools";
 import type { PdfInkSession } from "./session";
 
 interface Nodes {
@@ -30,11 +36,12 @@ interface Nodes {
   preview: SVGPathElement;
   lasso: SVGPolylineElement;
   selection: SVGRectElement;
+  handles: SVGPathElement;
   eraser: SVGCircleElement;
 }
 export interface Contact {
   append(x: number, y: number, pressure: number, time: number): void;
-  finish(commit: boolean): void;
+  finish(commit: boolean, interrupted?: boolean): void;
 }
 
 export function context(canvas: HTMLCanvasElement, read = false) {
@@ -43,9 +50,12 @@ export function context(canvas: HTMLCanvasElement, read = false) {
   return ctx;
 }
 
-type Effect = { shift?: InkPoint; extra?: InkCut | null };
+type Effect = { delta?: Similarity; extra?: InkCut | null };
 
 export class PageDrawing {
+  // 同页缩放沿用这次挂载身份，换书或重新挂载相同页码也不会认领旧输入。
+  readonly nativeId = newId();
+  private shapeHold?: ReturnType<typeof createShapeHold>;
   private marks = new Map<string, Mark>();
   private selected: Mark[] = [];
   private readonly scratch = document.createElement("canvas");
@@ -61,16 +71,20 @@ export class PageDrawing {
     private readonly engine: InkEngine,
     readonly size: PageSize,
     private readonly nodes: Nodes,
-    private readonly night: boolean
+    private readonly night: boolean,
+    private readonly reportSelection?: (drawing: PageDrawing, selected: boolean) => void
   ) {
     this.ctx = context(nodes.canvas);
   }
 
   dispose() {
+    this.shapeHold?.close();
+    this.shapeHold = undefined;
     releaseLayer(this.scratch);
     releaseLayer(this.hit.canvas);
     releaseLayer(this.nodes.canvas);
     this.marks.clear();
+    this.clearSelection();
   }
 
   update(page: PdfInkPage, zoom: number) {
@@ -104,8 +118,9 @@ export class PageDrawing {
         !current ||
         current.original.ink !== mark.original.ink ||
         current.original.placement !== mark.original.placement ||
-        current.stroke.dx !== mark.stroke.dx ||
-        current.stroke.dy !== mark.stroke.dy
+        current.original.transform !== mark.original.transform ||
+        current.original.dx !== mark.original.dx ||
+        current.original.dy !== mark.original.dy
       ) {
         this.effect.clear();
         this.clearSelection();
@@ -113,6 +128,7 @@ export class PageDrawing {
       }
       this.selected[index] = current;
     }
+    if (this.selected.length) this.outline(this.effect.get(this.selected[0].original.id)?.delta);
     if (resized || refreshPreview) {
       this.draw();
       return;
@@ -146,14 +162,14 @@ export class PageDrawing {
       for (const mark of this.marks.values()) {
         const edit = this.effect.get(mark.original.id);
         if (edit?.extra === null) continue;
-        if (region && !edit?.shift && !overlaps(mark.bounds, region)) continue;
+        if (region && !edit?.delta && !overlaps(mark.bounds, region)) continue;
         const cuts = edit?.extra ? [...mark.stroke.cuts, edit.extra] : mark.stroke.cuts;
         drawMark(
           this.engine,
           ctx,
           this.scratch,
           mark,
-          edit?.shift,
+          edit?.delta,
           cuts,
           pageColor(mark.color, this.night)
         );
@@ -163,23 +179,74 @@ export class PageDrawing {
     }
   }
 
-  private outline(shift: InkPoint = [0, 0]) {
-    const rect = this.nodes.selection;
+  private outline(delta: Similarity = identity) {
+    const { selection: rect, handles } = this.nodes;
     if (!this.selected.length) {
       rect.style.display = "none";
+      handles.removeAttribute("d");
       return;
     }
-    const [left, top, right, bottom] = boundsOf(this.selected);
-    const pad = 5 / this.zoom;
-    rect.setAttribute("x", String(left + shift[0] - pad));
-    rect.setAttribute("y", String(top + shift[1] - pad));
-    rect.setAttribute("width", String(right - left + pad * 2));
-    rect.setAttribute("height", String(bottom - top + pad * 2));
+    const { left, top, right, bottom, corners, rotate, stem } = selectionFrame(
+      boundsOf(this.selected),
+      this.size,
+      this.zoom
+    );
+    const { a, b, x, y } = delta;
+    const matrix = `matrix(${a} ${b} ${-b} ${a} ${x} ${y})`;
+    rect.setAttribute("transform", matrix);
+    rect.setAttribute("x", String(left));
+    rect.setAttribute("y", String(top));
+    rect.setAttribute("width", String(right - left));
+    rect.setAttribute("height", String(bottom - top));
     rect.style.display = "";
+    handles.setAttribute("transform", matrix);
+    const circle = ([cx, cy]: InkPoint, radius: number) => {
+      const r = radius / (this.zoom * delta.scale);
+      return `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`;
+    };
+    handles.setAttribute(
+      "d",
+      `M${rotate[0]} ${stem}V${rotate[1]}` +
+        corners.map(p => circle(p, 4)).join("") +
+        circle(rotate, 6)
+    );
+  }
+
+  recognition(): InkSelectionSource {
+    const selection = this.selected;
+    const marks = [...selection];
+    const current = () =>
+      this.selected === selection &&
+      !!marks.length &&
+      !this.effect.size &&
+      marks.every(
+        (mark, i) => this.selected[i] === mark && this.marks.get(mark.original.id) === mark
+      ) &&
+      !!this.session.capture(this.index);
+    return {
+      current,
+      png: () => {
+        if (!current()) throw new Error("INK_SELECTION_CHANGED");
+        const [l, t, r, b] = boundsOf(marks);
+        return selectionPng(
+          [
+            Math.max(l, 0),
+            Math.max(t, 0),
+            Math.min(r, this.size.width),
+            Math.min(b, this.size.height),
+          ],
+          (ctx, scratch) => {
+            for (const mark of marks)
+              drawMark(this.engine, ctx, scratch, mark, identity, mark.stroke.cuts, "#000");
+          }
+        );
+      },
+    };
   }
 
   clearSelection() {
     this.selected = [];
+    this.reportSelection?.(this, false);
     this.outline();
   }
 
@@ -201,7 +268,7 @@ export class PageDrawing {
     const zoom = this.zoom;
     if (isDrawing(tool)) {
       this.clearSelection();
-      const style = tools.pens[tool];
+      const style = activePen(tools, tool);
       const brush = brushFor(tool, style.width, zoom, pen);
       const raw: number[] = [];
       const preview = createSvgPreview(this.engine, tool, brush, detailLevel(zoom));
@@ -209,19 +276,35 @@ export class PageDrawing {
       path.setAttribute("transform", `scale(${svgScale})`);
       path.setAttribute("fill", pageColor(style.color, this.night));
       path.setAttribute("fill-opacity", String(style.opacity));
+      let showingShape = false;
+      const hold =
+        tools.holdToShape && tool !== "high"
+          ? createShapeHold(raw, zoom, this.engine.fitShape, candidate => {
+              showingShape = candidate !== null;
+              if (candidate)
+                path.setAttribute("d", shapePath(candidate, style.width, detailLevel(zoom)));
+            })
+          : undefined;
+      this.shapeHold = hold;
       let frame = 0;
       const paint = () => {
         frame = 0;
+        if (showingShape) return;
         path.setAttribute("d", preview.update(raw).parts.join(""));
       };
       return {
         append(x, y, pressure, time) {
           raw.push(x, y, pen ? pressure : -1, Math.max(raw.at(-1) ?? 0, time));
+          hold?.update();
+          if (showingShape) return;
           if (raw.length === 4) paint();
           else if (!frame) frame = requestAnimationFrame(paint);
         },
-        finish: commit => {
+        finish: (commit, interrupted) => {
           if (frame) cancelAnimationFrame(frame);
+          const fitted = hold?.close();
+          if (this.shapeHold === hold) this.shapeHold = undefined;
+          const candidate = interrupted ? null : fitted;
           preview.close();
           path.removeAttribute("d");
           if (commit && raw.length)
@@ -230,10 +313,10 @@ export class PageDrawing {
               stroke: originalStroke(
                 this.engine,
                 this.size,
-                new Float32Array(raw),
+                candidate ?? new Float32Array(raw),
                 tool,
                 style,
-                brush
+                candidate ? shapeBrush(style.width) : brush
               ),
             });
         },
@@ -244,80 +327,70 @@ export class PageDrawing {
       : this.erase(tools.diameter, tool === "whole", write);
   }
 
-  private lasso([x, y]: InkPoint, write: (edit: PdfInkEdit) => boolean): Contact {
-    const scale = this.zoom;
-    const points: InkPoint[] = [];
-    const [l, t, r, b] = boundsOf(this.selected);
-    const pad = 8 / scale;
-    const moving =
-      this.selected.length && x >= l - pad && x <= r + pad && y >= t - pad && y <= b + pad
-        ? this.selected
-        : [];
-    const candidates = [...this.marks.values()];
-    if (!moving.length) this.clearSelection();
-    let shift: InkPoint = [0, 0],
-      painted: InkPoint = [0, 0],
+  private lasso(start: InkPoint, write: (edit: PdfInkEdit) => boolean): Contact {
+    const zoom = this.zoom;
+    const moving = this.selected;
+    const drag = selectionDrag(moving, start, this.size, zoom);
+    if (!drag) {
+      const candidates = [...this.marks.values()];
+      const points: InkPoint[] = [];
+      this.clearSelection();
+      let frame = 0;
+      return {
+        append: (x, y) => {
+          points.push([x, y]);
+          if (!frame)
+            frame = requestAnimationFrame(() => {
+              frame = 0;
+              this.nodes.lasso.setAttribute("points", points.join(" "));
+            });
+        },
+        finish: commit => {
+          if (frame) cancelAnimationFrame(frame);
+          this.nodes.lasso.removeAttribute("points");
+          if (!commit || !points.length) return;
+          this.selected = selectMarks(this.engine, this.hit, candidates, points, zoom).filter(
+            m => this.marks.get(m.original.id) === m
+          );
+          this.outline();
+          this.reportSelection?.(this, !!this.selected.length);
+        },
+      };
+    }
+    const box = boundsOf(moving);
+    let delta = identity,
+      painted = box,
       frame = 0;
-    const redrawMove = (next: InkPoint) => {
-      const [fromX, fromY] = painted;
-      const [toX, toY] = next;
+    const redraw = (next: InkBounds) => {
       // 拖动只重绘相邻两帧覆盖的纸面。
-      if (fromX !== toX || fromY !== toY)
-        this.draw([
-          l + Math.min(fromX, toX),
-          t + Math.min(fromY, toY),
-          r + Math.max(fromX, toX),
-          b + Math.max(fromY, toY),
-        ]);
+      this.draw([
+        Math.min(painted[0], next[0]),
+        Math.min(painted[1], next[1]),
+        Math.max(painted[2], next[2]),
+        Math.max(painted[3], next[3]),
+      ]);
       painted = next;
     };
     const draw = () => {
       frame = 0;
-      if (!moving.length) {
-        this.nodes.lasso.setAttribute("points", points.join(" "));
-        return;
-      }
       if (this.selected !== moving) return;
-      for (const mark of moving) this.effect.set(mark.original.id, { shift });
-      redrawMove(shift);
-      this.outline(shift);
+      for (const mark of moving) this.effect.set(mark.original.id, { delta });
+      redraw(mapBounds(delta, box));
+      this.outline(delta);
     };
     return {
-      append: (u, v) => {
-        points.push([u, v]);
-        if (moving.length)
-          shift = [
-            Math.min(this.size.width - r, Math.max(-l, u - x)),
-            Math.min(this.size.height - b, Math.max(-t, v - y)),
-          ];
+      append: (x, y) => {
+        delta = drag(x, y);
         if (!frame) frame = requestAnimationFrame(draw);
       },
       finish: commit => {
         if (frame) cancelAnimationFrame(frame);
-        this.nodes.lasso.removeAttribute("points");
-        if (moving.length) {
-          if (this.selected !== moving) return;
-          this.effect.clear();
-          redrawMove([0, 0]);
-          if (commit && Math.hypot(...shift) * scale >= 1) {
-            write({
-              kind: "move",
-              moves: moving.map(({ original }) => ({
-                strokeId: original.id,
-                expected: original.placement,
-                placement: newId(),
-                dx: original.dx + shift[0],
-                dy: original.dy + shift[1],
-              })),
-            });
-            this.clearSelection();
-          }
-        } else if (commit && points.length) {
-          this.selected = selectMarks(this.engine, this.hit, candidates, points, scale).filter(
-            m => this.marks.get(m.original.id) === m
-          );
-        }
-        this.outline();
+        if (this.selected !== moving) return;
+        this.effect.clear();
+        if (painted !== box) redraw(box);
+        const edit = commit && selectionEdit(moving, delta, zoom);
+        if (edit && write(edit)) this.clearSelection();
+        else this.outline();
       },
     };
   }

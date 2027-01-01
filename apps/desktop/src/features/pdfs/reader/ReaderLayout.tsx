@@ -69,6 +69,7 @@ import { useDatabaseCommands } from "@/hooks/useDatabaseCommands";
 import InsertNoteToTreeModal from "@/components/InsertNoteToTreeModal";
 import { openWebInDock } from "@/features/web/openInDock";
 import { openQuickCaptureFlashcard } from "@/services/flashcard-quick-capture";
+import { useInkRecognition } from "@/features/shared/ink/useInkRecognition";
 import { useOverlayDismiss } from "@/page/PageProvider";
 import { useCurrentDockTarget } from "@/services/active-dock-target";
 import { convertMaterialToCard } from "@/services/material-to-card";
@@ -412,6 +413,7 @@ export function ReaderLayout({
   const currentPageRef = useRef(currentPage);
   currentPageRef.current = currentPage;
   const layoutReady = stageState.pageCount > 0;
+  const recognition = useInkRecognition(mainDbName, currentPage);
   const ink = useDesktopPdfInk(
     pdf,
     mainDbName,
@@ -717,7 +719,8 @@ export function ReaderLayout({
     readerInteraction.clearSnapshot();
     setOverlay(null);
   });
-  useOverlayDismiss(() => setInkActive(false), inkActive);
+  const { ready: inkReady, toggleLaser } = ink;
+  useOverlayDismiss(() => (ink.laser ? toggleLaser() : setInkActive(false)), inkActive);
   useOverlayDismiss(() => selection.clear(), hasSelection);
   useOverlayDismiss(() => setContinuousHighlight(false), continuousHighlight);
   useOverlayDismiss(() => readerInteraction.exitSnapshotTool(), areaTool);
@@ -1956,6 +1959,12 @@ export function ReaderLayout({
       }
       if (inkActive) {
         const key = e.key.toLowerCase();
+        if (!mod && !e.altKey && !e.shiftKey && key === "k" && inkReady) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!e.repeat) toggleLaser();
+          return;
+        }
         if (mod && !e.altKey && (key === "z" || key === "y")) {
           e.preventDefault();
           e.stopPropagation();
@@ -2067,6 +2076,8 @@ export function ReaderLayout({
     selection,
     stage,
     inkActive,
+    inkReady,
+    toggleLaser,
     ink.session,
     toggleBookmark,
     toggleHandTool,
@@ -2094,6 +2105,7 @@ export function ReaderLayout({
 
   return (
     <ReaderContext.Provider value={readerValue}>
+      {recognition.dialog}
       <SelectionClipboard target={rootRef} />
       <div ref={rootRef} className="bg-surface flex min-h-0 min-w-0 flex-1">
         <LeftPanel
@@ -2442,7 +2454,14 @@ export function ReaderLayout({
               inkActive={inkActive}
               onToggleInk={toggleInk}
               inkToolbar={
-                inkActive && <PdfInkToolbar ink={ink} runtime={desktopI18n} onDone={toggleInk} />
+                inkActive && (
+                  <PdfInkToolbar
+                    ink={ink}
+                    runtime={desktopI18n}
+                    onDone={toggleInk}
+                    onRecognize={recognition.open}
+                  />
+                )
               }
               handTool={handTool}
               onToggleHand={toggleHandTool}

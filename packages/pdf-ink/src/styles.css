@@ -124,12 +124,20 @@
 }
 .pdf-ink-tip {
   position: absolute;
-  right: 12%;
-  bottom: 9%;
-  width: 10px;
-  height: 10px;
-  border: 1.5px solid var(--tau-bg-surface);
-  border-radius: 50%;
+  bottom: 2px;
+  width: 16px;
+  border-radius: 8px;
+}
+.pdf-ink-toolbar button.pdf-ink-switch {
+  display: flex;
+  width: auto;
+  padding-inline: 12px;
+  gap: 8px;
+  font-size: 13px;
+  border-radius: 12px;
+}
+.pdf-ink-switch[aria-checked="true"] svg {
+  color: var(--tau-accent-text);
 }
 .pdf-ink-options {
   position: absolute;

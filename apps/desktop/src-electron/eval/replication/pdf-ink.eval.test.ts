@@ -355,8 +355,29 @@ it.runIf(process.env.TAU_MOBILE_PDF_INK === "1")(
       ["desktop-move", 11, 22],
       ["mobile-move", 33, 44],
     ]).toContainEqual([winner.placement, winner.dx, winner.dy]);
+    // 两端从同一位置分别转动、平移，不能因其中一组后到而吞掉另一组的修改。
+    const transform = JSON.stringify({
+      version: 1,
+      id: "turn",
+      scale: 2,
+      rotation: 90,
+      tx: 200,
+      ty: 5,
+    });
+    await mobile(
+      packet("rotate", {
+        kind: "transform",
+        transforms: [
+          { strokeId: "line", expected: winner.placement, expectedTransform: null, transform },
+        ],
+      })
+    );
+    write(move("slide", winner.placement, 7, 10));
+    const placed = await compare();
+    expect(placed.strokes[1]).toEqual({ ...winner, placement: "slide", dx: 7, dy: 10, transform });
+    expect(placed.erasures).toEqual(visible.erasures);
     await port.request({ action: "reopen" });
-    expect((await native<PdfInkPage>("read")).strokes[1]).toEqual(winner);
+    expect((await native<PdfInkPage>("read")).strokes[1]).toEqual(placed.strokes[1]);
     expect(await native("delete")).toBe(1);
     await settle();
     for (const connection of [desktopDb, fullDb]) {

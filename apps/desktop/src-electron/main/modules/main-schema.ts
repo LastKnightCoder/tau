@@ -353,6 +353,9 @@ function prepareMainSchema(
         !annotationColumns.some(column => column.name === "annotation_key")
       )
         db.exec("ALTER TABLE pdf_annotations ADD COLUMN annotation_key TEXT");
+      const strokeColumns = db.pragma("table_info(pdf_ink_strokes)") as { name: string }[];
+      if (strokeColumns.length && !strokeColumns.some(column => column.name === "transform"))
+        db.exec("ALTER TABLE pdf_ink_strokes ADD COLUMN transform TEXT");
       const operationColumns = db.pragma("table_info(operation)") as { name: string }[];
       if (operationColumns.length && !operationColumns.some(column => column.name === "subject"))
         db.exec("ALTER TABLE operation ADD COLUMN subject TEXT");

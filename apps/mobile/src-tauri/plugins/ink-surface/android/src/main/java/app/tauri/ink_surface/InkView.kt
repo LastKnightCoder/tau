@@ -12,6 +12,7 @@ import app.tauri.annotation.InvokeArg
 import app.tauri.plugin.Channel
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @InvokeArg
@@ -19,6 +20,8 @@ class InkLayout {
     var epoch = 0
     var occlusion: FloatArray? = null
     var regions: FloatArray? = null
+    var pageIds: Array<String>? = null
+    var viewportWidth = 0f
     var x = 0f
     var y = 0f
     var width = 0f
@@ -33,7 +36,13 @@ class InkLayout {
     var alpha = 1f
     var refine = false
     var checkShortLine = false
+    var holdToShape = false
     var enabled = false
+}
+
+private fun InkTrace.belongsTo(layout: InkLayout): Boolean {
+    val page = pageId ?: return layout.regions == null
+    return layout.pageIds?.contains(page) == true
 }
 
 class InkView(context: Context) : View(context) {
@@ -43,6 +52,10 @@ class InkView(context: Context) : View(context) {
     private var owner = -1
     private var sequence = 0
     private var current: InkTrace? = null
+    private var candidate: InkTrace? = null
+    private var holdX = Float.NaN
+    private var holdY = Float.NaN
+    private var holdWork: Runnable? = null
     private val pending = mutableListOf<InkTrace>()
     private val controls = mutableListOf<RectF>()
 
@@ -68,7 +81,7 @@ class InkView(context: Context) : View(context) {
         val nextY = web.y + web.height * layout.y
         // 缩放回执可能晚于落笔。画布区域不变时，当前笔继续使用落笔时的采样单位。
         if (!layout.enabled || this.parent !== parent || width != nextWidth || height != nextHeight ||
-            x != nextX || y != nextY) interrupt()
+            x != nextX || y != nextY || current?.belongsTo(layout) == false) interrupt()
         if (this.parent !== parent) {
             (this.parent as? ViewGroup)?.removeView(this)
             parent.addView(this)
@@ -107,8 +120,9 @@ class InkView(context: Context) : View(context) {
                 canvas.clipRect(box, android.graphics.Region.Op.DIFFERENCE)
             }
         }
-        for (trace in pending) drawStroke(canvas, trace)
-        current?.let { drawStroke(canvas, it) }
+        val layout = spec ?: return
+        for (trace in pending) if (trace.belongsTo(layout)) drawStroke(canvas, trace)
+        (candidate ?: current)?.let { drawStroke(canvas, it) }
     }
 
     private fun drawStroke(canvas: Canvas, trace: InkTrace) {
@@ -126,21 +140,56 @@ class InkView(context: Context) : View(context) {
     }
 
     private fun interrupt() {
-        if (current?.pageClip != null) finish() else cancel()
+        if (current?.pageClip != null) finish(interrupted = true) else cancel()
+    }
+
+    private fun clearHold() {
+        holdWork?.let { removeCallbacks(it) }
+        holdWork = null
+        holdX = Float.NaN
+        holdY = Float.NaN
+        candidate = null
+    }
+
+    private fun updateHold(trace: InkTrace, rows: FloatArray, used: Int) {
+        if (!trace.spec.holdToShape) return
+        val zoom = trace.spec.viewportWidth * trace.spec.width / trace.units
+        var moved = false
+        for (i in 0 until used step 4) {
+            if (hypot(rows[i] - holdX, rows[i + 1] - holdY) * zoom <= 3f) continue
+            holdX = rows[i]
+            holdY = rows[i + 1]
+            moved = true
+        }
+        if (!moved) return
+        holdWork?.let { removeCallbacks(it) }
+        candidate = null
+        if (trace.size !in 8..4096 * 4) return
+        val work = Runnable {
+            if (current !== trace) return@Runnable
+            candidate = trace.fittedShape(zoom) ?: return@Runnable
+            invalidate()
+        }
+        holdWork = work
+        postDelayed(work, 300L)
     }
 
     private fun cancel() {
         val trace = current ?: return
+        clearHold()
         current = null
         owner = -1
         channel?.sendObject(mapOf("kind" to "cancel", "epoch" to trace.spec.epoch, "id" to trace.id))
         invalidate()
     }
 
-    private fun finish() {
-        val trace = current ?: return
+    private fun finish(interrupted: Boolean = false) {
+        val original = current ?: return
+        val shape = if (interrupted) null else candidate
+        val trace = shape ?: original
+        clearHold()
         if (trace.size == 0) return cancel()
-        trace.finishLine()
+        if (shape == null) trace.finishLine()
         owner = -1
         current = null
         pending.add(trace)
@@ -149,7 +198,7 @@ class InkView(context: Context) : View(context) {
         ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().put(trace.raw, 0, trace.size)
         channel?.sendObject(mapOf(
             "kind" to "stroke", "epoch" to trace.spec.epoch, "id" to trace.id,
-            "rawBytes" to Base64.encodeToString(bytes, Base64.NO_WRAP)
+            "rawBytes" to Base64.encodeToString(bytes, Base64.NO_WRAP), "fitted" to (shape != null)
         ))
     }
 
@@ -187,7 +236,10 @@ class InkView(context: Context) : View(context) {
         }
         collect(event.getX(index), event.getY(index), event.getPressure(index), event.eventTime)
         if (!trace.append(if (used == rows.size) rows else rows.copyOf(used))) cancel()
-        else invalidate()
+        else {
+            updateHold(trace, rows, used)
+            invalidate()
+        }
     }
 
     // 多指按下和抬起时，事件也携带当前笔的位置。指针下标会变，按落笔时的编号取样。
@@ -215,7 +267,8 @@ class InkView(context: Context) : View(context) {
                     val trace = InkTrace(sequence + 1, layout, event.eventTime * 1_000_000L)
                     var region = -1
                     layout.regions?.let { pages ->
-                        if (pages.size % 5 != 0) return false
+                        val ids = layout.pageIds ?: return false
+                        if (pages.size != ids.size * 5) return false
                         for (i in pages.indices step 5) {
                             val page = RectF(
                                 pages[i] * width, pages[i + 1] * height,
@@ -223,6 +276,7 @@ class InkView(context: Context) : View(context) {
                             )
                             if (page.contains(event.getX(index), event.getY(index)) && pages[i + 4] > 0) {
                                 region = i / 5
+                                trace.pageId = ids[region]
                                 trace.pageClip = page
                                 trace.units = pages[i + 4]
                                 break

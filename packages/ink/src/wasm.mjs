@@ -29,6 +29,12 @@ export function bindFilter(instance) {
     new Float32Array(memory.buffer, addr, samples.length).set(samples);
     return Boolean(shortened_line(filtered.at(-4), filtered.at(-3), filtered.at(-2)));
   };
+  filter.fitShape = (samples, zoom) => {
+    if (samples.length < 8 || samples.length % 4 || samples.length > 4096 * 4) return null;
+    loadEdge(samples);
+    const length = engine.fit_shape(zoom);
+    return length ? new Float32Array(memory.buffer, edge_ptr(), length).slice() : null;
+  };
   function loadEdge(rows) {
     const addr = prepare(rows.length / 4, 0);
     if (!addr || rows.length % 4) throw Error("无效的轮廓数据");

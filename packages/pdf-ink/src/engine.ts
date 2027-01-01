@@ -18,9 +18,13 @@ export interface Pen {
   width: number;
   opacity: number;
 }
+export type CustomPen = Pen & { tool: InkTool };
 export interface PdfTools {
   tool: PdfTool;
   pens: Record<InkTool, Pen>;
+  extra: [CustomPen, CustomPen];
+  slot?: 4 | 5;
+  holdToShape: boolean;
   diameter: number;
   finger: boolean;
 }

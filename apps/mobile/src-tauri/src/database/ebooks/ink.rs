@@ -4,7 +4,7 @@ pub(crate) mod tests;
 
 use super::{open_scoped_database, AppHandle, DatabaseCommandContext};
 use crate::database::capture;
-use contract::{read_operation, Edit, Erasure, Operation, Source, Stroke, CHANGED};
+use contract::{read_operation, transform_id, Edit, Erasure, Operation, Source, Stroke, CHANGED};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -16,6 +16,7 @@ struct Placed {
     dx: f64,
     dy: f64,
     placement: String,
+    transform: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -71,7 +72,7 @@ fn read_page(db: &Connection, source: &Source, page_index: i64) -> Result<Page, 
     with_book(db, source, || {
         let mut strokes = db
             .prepare(
-                "SELECT stroke_id,create_time,ink,dx,dy,placement
+                "SELECT stroke_id,create_time,ink,dx,dy,placement,transform
              FROM pdf_ink_strokes WHERE pdf_id=?1 AND source_hash=?2 AND page_num=?3
              ORDER BY create_time,stroke_id",
             )
@@ -87,6 +88,7 @@ fn read_page(db: &Connection, source: &Source, page_index: i64) -> Result<Page, 
                     dx: r.get(3)?,
                     dy: r.get(4)?,
                     placement: r.get(5)?,
+                    transform: r.get(6)?,
                 })
             })
             .map_err(sql_error)?
@@ -213,6 +215,41 @@ fn stage(db: &mut Connection, s: &Source, packet: &str) -> Result<(), String> {
     tx.commit().map_err(sql_error)
 }
 
+fn placements_match<'a>(
+    db: &Connection,
+    s: &Source,
+    page_index: i64,
+    targets: impl Iterator<Item = (&'a str, &'a str, Option<&'a str>)>,
+) -> Result<bool, String> {
+    let mut target = db.prepare(
+        "SELECT transform FROM pdf_ink_strokes s
+         WHERE pdf_id=?1 AND source_hash=?2 AND page_num=?3 AND stroke_id=?4 AND placement=?5
+         AND NOT EXISTS(SELECT 1 FROM pdf_ink_erasures e WHERE e.stroke_id=s.stroke_id AND mask IS NULL)"
+    ).map_err(sql_error)?;
+    for (stroke, placement, expected) in targets {
+        let current = target
+            .query_row(
+                params![s.pdf_id, s.revision, page_index, stroke, placement],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(sql_error)?;
+        let Some(transform) = current else {
+            return Ok(false);
+        };
+        if transform
+            .as_deref()
+            .map(transform_id)
+            .transpose()?
+            .as_deref()
+            != expected
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn apply_edit(db: &Connection, s: &Source, op: &Operation) -> Result<&'static str, String> {
     match &op.edit {
         Edit::Add { stroke } => {
@@ -223,24 +260,15 @@ fn apply_edit(db: &Connection, s: &Source, op: &Operation) -> Result<&'static st
             ).map_err(sql_error)?;
         }
         Edit::Move { moves } => {
-            let mut target=db.prepare(
-                "SELECT 1 FROM pdf_ink_strokes s
-                 WHERE pdf_id=?1 AND source_hash=?2 AND page_num=?3 AND stroke_id=?4 AND placement=?5
-                 AND NOT EXISTS(SELECT 1 FROM pdf_ink_erasures e WHERE e.stroke_id=s.stroke_id AND mask IS NULL)"
-            ).map_err(sql_error)?;
-            for item in moves {
-                if !target
-                    .exists(params![
-                        s.pdf_id,
-                        s.revision,
-                        op.page_index,
-                        item.stroke_id,
-                        item.expected
-                    ])
-                    .map_err(sql_error)?
-                {
-                    return Ok("conflict");
-                }
+            let targets = moves.iter().map(|m| {
+                (
+                    m.stroke_id.as_str(),
+                    m.expected.as_str(),
+                    m.expected_transform.as_deref(),
+                )
+            });
+            if !placements_match(db, s, op.page_index, targets)? {
+                return Ok("conflict");
             }
             let mut update = db
                 .prepare("UPDATE pdf_ink_strokes SET dx=?1,dy=?2,placement=?3 WHERE stroke_id=?4")
@@ -248,6 +276,30 @@ fn apply_edit(db: &Connection, s: &Source, op: &Operation) -> Result<&'static st
             for item in moves {
                 if update
                     .execute(params![item.dx, item.dy, item.placement, item.stroke_id])
+                    .map_err(sql_error)?
+                    != 1
+                {
+                    return Err("PDF_INK_WRITE_FAILED".into());
+                }
+            }
+        }
+        Edit::Transform { transforms } => {
+            let targets = transforms.iter().map(|t| {
+                (
+                    t.stroke_id.as_str(),
+                    t.expected.as_str(),
+                    t.expected_transform.as_deref(),
+                )
+            });
+            if !placements_match(db, s, op.page_index, targets)? {
+                return Ok("conflict");
+            }
+            let mut update = db
+                .prepare("UPDATE pdf_ink_strokes SET transform=?1 WHERE stroke_id=?2")
+                .map_err(sql_error)?;
+            for item in transforms {
+                if update
+                    .execute(params![item.transform, item.stroke_id])
                     .map_err(sql_error)?
                     != 1
                 {
@@ -355,7 +407,7 @@ pub(super) fn deletion_revision(
         digest.update(original);
         let mut stmt = db
             .prepare(
-                "SELECT json_array(s.stroke_id,s.placement,e.erasure_id)
+                "SELECT json_array(s.stroke_id,s.placement,s.transform,e.erasure_id)
              FROM pdf_ink_strokes s LEFT JOIN pdf_ink_erasures e ON e.stroke_id=s.stroke_id
              WHERE s.pdf_id=?1 ORDER BY s.stroke_id,e.erasure_id",
             )

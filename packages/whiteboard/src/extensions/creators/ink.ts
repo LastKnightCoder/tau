@@ -202,6 +202,9 @@ export function createWhiteboardInk(source: WebAssembly.Module | BufferSource | 
 
   return {
     naturalBrush,
+    fitShape: engine.fitShape,
+    outline: ({ stroke }: Shape) =>
+      stroke.kind === "fixed" ? stroke.geometry.outline : engine.geometry(stroke).outline,
     fixedShape,
     preview,
     finish,

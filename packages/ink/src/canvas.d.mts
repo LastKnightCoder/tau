@@ -15,6 +15,8 @@ export interface InkViewport {
   y: number;
   scale: number;
   ratio: number;
+  /** 区域外框内仍不可见的点，如逆变换后的旋转纸边。 */
+  visible?(x: number, y: number): boolean;
 }
 type Layer = HTMLCanvasElement;
 type Context = CanvasRenderingContext2D;

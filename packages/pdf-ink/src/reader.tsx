@@ -17,18 +17,27 @@ export function PdfInkInput({
   night?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const { surface, ready, tools, active, error } = ink;
+  const { surface, ready, tools, active, error, laser } = ink;
   useLayoutEffect(() => {
     if (!active || !ready || !ref.current || !surface) return;
-    return bindInput(ref.current, surface, tools, stage, error, native, night);
-  }, [active, ready, surface, tools, stage, native, error, night]);
+    return bindInput(
+      ref.current,
+      surface,
+      tools,
+      stage,
+      error,
+      laser ? undefined : native,
+      night,
+      laser
+    );
+  }, [active, ready, surface, tools, stage, native, error, night, laser]);
   if (!active) return null;
   return (
     <div
       ref={ref}
       tabIndex={-1}
       className="pdf-ink-input"
-      data-tool={tools.tool}
+      data-tool={laser ? "laser" : tools.tool}
       aria-busy={!ready}
     />
   );
@@ -55,6 +64,7 @@ export function PdfInkLayer(props: {
   const preview = useRef<SVGPathElement>(null);
   const lasso = useRef<SVGPolylineElement>(null);
   const selection = useRef<SVGRectElement>(null);
+  const handles = useRef<SVGPathElement>(null);
   const eraser = useRef<SVGCircleElement>(null);
   const instance = useRef<PageDrawing | null>(null);
   const subscribe = useCallback(
@@ -78,6 +88,7 @@ export function PdfInkLayer(props: {
       !preview.current ||
       !lasso.current ||
       !selection.current ||
+      !handles.current ||
       !eraser.current
     )
       return;
@@ -92,9 +103,11 @@ export function PdfInkLayer(props: {
           preview: preview.current,
           lasso: lasso.current,
           selection: selection.current,
+          handles: handles.current,
           eraser: eraser.current,
         },
-        night
+        night,
+        surface?.select
       );
       instance.current = drawing;
       return () => {
@@ -104,7 +117,7 @@ export function PdfInkLayer(props: {
     } catch {
       error();
     }
-  }, [mount, session, engine, index, width, height, night, error]);
+  }, [mount, session, surface, engine, index, width, height, night, error]);
   useLayoutEffect(() => {
     if (!instance.current || !page) return;
     try {
@@ -137,6 +150,13 @@ export function PdfInkLayer(props: {
         <path ref={preview} />
         <polyline ref={lasso} className="pdf-ink-outline" vectorEffect="non-scaling-stroke" />
         <rect ref={selection} className="pdf-ink-outline" vectorEffect="non-scaling-stroke" />
+        <path
+          ref={handles}
+          fill="var(--tau-bg-surface)"
+          stroke="var(--tau-accent)"
+          strokeWidth={1.5}
+          vectorEffect="non-scaling-stroke"
+        />
         <circle ref={eraser} className="pdf-ink-eraser" vectorEffect="non-scaling-stroke" />
       </svg>
     </div>

@@ -3,6 +3,7 @@ import {
   detailLevel,
   naturalBrush,
   motionBrush,
+  shapeBrush,
   type InkLasso,
   type InkCut,
   type InkEngine,
@@ -75,6 +76,7 @@ export type InkInput = {
   tool: InkTool;
   pen: boolean;
   motionScale?: number;
+  fitted?: boolean;
   style: Pen;
   origin: InkPoint;
   rows: number[];
@@ -679,7 +681,7 @@ export class InkModel {
       pen,
       source: pen ? "笔" : "鼠标",
       color: 0,
-      brush: brushFor(tool, style, input.motionScale),
+      brush: input.fitted ? shapeBrush(style.width) : brushFor(tool, style, input.motionScale),
       preview: live,
     });
     const geometry = {

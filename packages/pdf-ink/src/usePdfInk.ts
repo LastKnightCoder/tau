@@ -13,6 +13,11 @@ export function usePdfInk(
   reloadSource?: () => void
 ) {
   const [tools, setTools] = useState(readTools);
+  const [pointing, setPointing] = useState(false);
+  const toggleLaser = useCallback(() => setPointing(value => !value), []);
+  useEffect(() => {
+    setPointing(false);
+  }, [session, active]);
   const [retryKey, retry] = useState(0);
   const surface = useMemo(() => (session ? new InkSurface(session) : null), [session]);
   const [ready, setReady] = useState<{ surface: InkSurface; engine: InkEngine }>();
@@ -46,6 +51,7 @@ export function usePdfInk(
     };
   }, [surface, error, retryKey]);
   const change = useCallback((next: PdfTools) => {
+    setPointing(false);
     setTools(next);
     rememberTools(next);
   }, []);
@@ -67,6 +73,8 @@ export function usePdfInk(
     surface,
     engine,
     tools,
+    laser: active && pointing,
+    toggleLaser,
     change,
     active,
     error,

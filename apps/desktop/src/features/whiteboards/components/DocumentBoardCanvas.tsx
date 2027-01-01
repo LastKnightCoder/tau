@@ -1,3 +1,4 @@
+import { useInkRecognition } from "@/features/shared/ink/useInkRecognition";
 import { whiteboardDraftScope } from "@tau/collaboration/whiteboard-session";
 import type { BackgroundBoard } from "@/services/whiteboard-documents/background";
 import { useWhiteboardChromeI18n } from "../i18n-chrome";
@@ -228,6 +229,10 @@ function BoundDocumentCanvas({
     const pages = client.model.readPageHeaders();
     return pages.find(page => page.id === requestedPage)?.id ?? pages[0]?.id ?? requestedPage;
   }, [client, requestedPage]);
+  const { open: recognize, dialog: recognition } = useInkRecognition(
+    client.target.databaseName,
+    pageId
+  );
   const initialPage = useRef(pageId);
   const viewportMemory = useMemo(
     () =>
@@ -241,7 +246,7 @@ function BoundDocumentCanvas({
     return createWhiteboardBinding(client.model, {
       pageId: initialPage.current,
       documentId: identity.documentId,
-      ink,
+      ink: canvas => ink(canvas, recognize),
       canWriteInkBlocks: () => !client.doc.share.has("meta") && !hasSharedResources(client),
       inkDrafts: client.inkDrafts,
       inkDraftScope: whiteboardDraftScope(identity),
@@ -293,7 +298,7 @@ function BoundDocumentCanvas({
         !client.getSnapshot().frozen &&
         client.getSnapshot().phase !== "error",
     });
-  }, [client, catalog, builtins, editor, editorPrepared, ink]);
+  }, [client, catalog, builtins, editor, editorPrepared, ink, recognize]);
   useInsertionEffect(
     () => client.registerInputFlush(() => binding.flushInputs()),
     [client, binding]
@@ -386,6 +391,7 @@ function BoundDocumentCanvas({
   ]);
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {recognition}
       {!background && (
         <WhiteboardCollaborationBoundary resetKey={client.viewId}>
           <WhiteboardCollaborationBar client={client} documentId={documentId} />

@@ -38,6 +38,17 @@ mod web {
     }
 
     #[no_mangle]
+    pub extern "C" fn fit_shape(zoom: f32) -> usize {
+        BATCH.with_borrow(|input| {
+            let Some(shape) = tau_ink_core::fit_shape(input, zoom) else {
+                return 0;
+            };
+            EDGE.replace(shape);
+            edge_len()
+        })
+    }
+
+    #[no_mangle]
     pub extern "C" fn envelope(mode: u32) -> usize {
         if envelope_tail(0, mode) == 0 {
             return 0;

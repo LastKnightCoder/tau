@@ -187,9 +187,11 @@ export default class PdfTable {
               ? 1
               : edit.kind === "move"
                 ? edit.moves.length
-                : edit.kind === "erase"
-                  ? edit.erasures.length
-                  : edit.targets.length;
+                : edit.kind === "transform"
+                  ? edit.transforms.length
+                  : edit.kind === "erase"
+                    ? edit.erasures.length
+                    : edit.targets.length;
           const result = await replicaDatabaseBatch(db, count, () => commitPdfInk(db, write));
           // 表级复制通知不含具体页号，本机阅读器需要在下一手势前更新这页。
           if (result === "saved") {

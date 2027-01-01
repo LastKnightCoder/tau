@@ -558,9 +558,12 @@ export class PdfInkSession {
     const pendingMoves = new Map<string, Pending>();
     for (const input of this.queue) {
       const { op, blocked } = input;
-      if (blocked || op.pageIndex !== pageIndex || op.edit.kind !== "move") continue;
+      if (blocked || op.pageIndex !== pageIndex) continue;
+      const { edit } = op;
+      if (edit.kind !== "move" && edit.kind !== "transform") continue;
       // 抬笔前可能已经收到拒绝回执并重试，保留起笔时的结果引用。
-      for (const move of op.edit.moves) pendingMoves.set(move.strokeId, input);
+      for (const move of edit.kind === "move" ? edit.moves : edit.transforms)
+        pendingMoves.set(move.strokeId, input);
     }
     // 原生抬笔可能迟于离页，只能向起笔时的书籍和页面提交。
     return (edit: PdfInkEdit) => this.submitCaptured(page, edit, pendingMoves);
@@ -572,15 +575,31 @@ export class PdfInkSession {
     pendingMoves: ReadonlyMap<string, Pending>
   ) {
     const { pageIndex } = page;
-    const step = undoStep(page, edit);
+    let step: HistoryStep | undefined;
+    try {
+      step = undoStep(page, edit);
+    } catch {
+      // 逆操作需要先解出变换身份，损坏的输入不能进入待存队列。
+      this.publish({ rejected: true });
+      return false;
+    }
     if (!step) {
       this.publish({ issue: "conflict" });
       this.invalidate();
       return false;
     }
     const requires = new Set<Pending>();
-    if (pendingMoves.size && (edit.kind === "move" || edit.kind === "erase")) {
-      for (const { strokeId } of edit.kind === "move" ? edit.moves : edit.erasures) {
+    if (
+      pendingMoves.size &&
+      (edit.kind === "move" || edit.kind === "transform" || edit.kind === "erase")
+    ) {
+      const targets =
+        edit.kind === "erase"
+          ? edit.erasures
+          : edit.kind === "transform"
+            ? edit.transforms
+            : edit.moves;
+      for (const { strokeId } of targets) {
         const dependency = pendingMoves.get(strokeId);
         if (dependency) requires.add(dependency);
       }

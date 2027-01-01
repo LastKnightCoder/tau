@@ -454,6 +454,7 @@ export default {
       ],
       atomicGroups: [
         ["pdf_id", "source_hash", "page_num", "create_time", "ink"],
+        // 旧端平移和新端的相似变换可独立合并，缩放、旋转和中心补偿同存 transform。
         ["dx", "dy", "placement"],
       ],
     },

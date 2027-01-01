@@ -1,5 +1,12 @@
 import type Database from "better-sqlite3";
-import { checkId, coordinate, decodeInk, decodeMask, validRevision } from "@tau/db-schema/pdf-ink";
+import {
+  checkId,
+  coordinate,
+  decodeInk,
+  decodeMask,
+  decodeTransform,
+  validRevision,
+} from "@tau/db-schema/pdf-ink";
 import {
   nativeValue,
   type ReplicaEvent,
@@ -37,6 +44,11 @@ function validateField(name: string, value: NativeScalar) {
     case "ink":
       if (typeof value !== "string") return false;
       decodeInk(value);
+      return true;
+    case "transform":
+      if (value === null) return true;
+      if (typeof value !== "string") return false;
+      decodeTransform(value);
       return true;
     case "mask":
       if (value === null) return true;

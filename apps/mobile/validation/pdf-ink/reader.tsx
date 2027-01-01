@@ -105,7 +105,7 @@ export function Reader({ source }: { source: Uint8Array }) {
         onToolbarPosition={ignore}
         onSnipEnd={ignore}
       />
-      <div ref={setSlot} className="shrink-0" />
+      <div ref={setSlot} className="z-20 shrink-0" />
       <footer className="flex shrink-0 gap-4">
         <button onClick={() => setActive(v => !v)} data-action="write" aria-pressed={active}>
           手写

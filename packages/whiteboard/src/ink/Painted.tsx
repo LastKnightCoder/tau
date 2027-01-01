@@ -1,14 +1,14 @@
 import { memo, useContext, useSyncExternalStore } from "react";
 import { StaticSelectionContext } from "../context";
 import { useStore, type StoreApi } from "zustand";
-import { svgScale, type InkCut } from "@tau/ink";
+import { shapeBrush, svgScale, type InkCut } from "@tau/ink";
 import type { HandwriteElement } from "../plugins/HandwritePlugin";
 import type { StrokeView, InkTarget, InkInput, InkModel } from "./model";
 import { brushFor } from "./model";
 import { flipTransform } from "../utils/tilt";
 import { InkPath, plainInk } from "./InkPath";
 import { colorOf } from "./preferences";
-import { boundsOf, type CutPreview, type Feedback } from "./input";
+import { boundsOf, rotationHandleOffset, type CutPreview, type Feedback } from "./input";
 import useTheme from "../hooks/useTheme";
 
 export function unavailableInk(element: HandwriteElement) {
@@ -142,7 +142,9 @@ export const PendingPreview = memo(function PendingPreview({
       ...draft,
       color: 0,
       source: draft.pen ? "笔" : "鼠标",
-      brush: brushFor(draft.tool, draft.style, draft.motionScale),
+      brush: draft.fitted
+        ? shapeBrush(draft.style.width)
+        : brushFor(draft.tool, draft.style, draft.motionScale),
     }).path;
     return <Live draft={draft} path={[path]} dark={isDark} />;
   } catch {
@@ -167,6 +169,8 @@ export function InkPreview({
   const accent = "var(--tau-accent, #a05236)",
     eraser = whole ? "var(--tau-danger, #b0564d)" : accent;
   const unit = 1 / zoom;
+  const handleX = box ? (box.minX + box.maxX) / 2 : 0;
+  const handleY = box ? box.minY - rotationHandleOffset * unit : 0;
   return (
     <>
       {draft && path && <Live draft={draft} path={path} dark={isDark} />}
@@ -197,7 +201,15 @@ export function InkPreview({
         />
       )}
       {box && (
-        <g transform={move ? `translate(${move.dx} ${move.dy}) scale(${move.scale})` : undefined}>
+        <g
+          transform={
+            move?.angle !== undefined
+              ? `rotate(${move.angle} ${move.dx} ${move.dy})`
+              : move
+                ? `translate(${move.dx} ${move.dy}) scale(${move.scale})`
+                : undefined
+          }
+        >
           {move &&
             selection.map(target => (
               <OverlayStroke key={target.node.id} target={target} dark={isDark} highlight={false} />
@@ -213,6 +225,17 @@ export function InkPreview({
             vectorEffect="non-scaling-stroke"
             strokeDasharray="5 3"
           />
+          {(!move || move.angle !== undefined) && (
+            <g stroke={accent} strokeWidth={1.5 * unit}>
+              <line x1={handleX} y1={box.minY} x2={handleX} y2={handleY} />
+              <circle
+                cx={handleX}
+                cy={handleY}
+                r={6 * unit}
+                fill="var(--tau-bg-surface, #fffdf9)"
+              />
+            </g>
+          )}
           {[box.minX, box.maxX].flatMap(x =>
             [box.minY, box.maxY].map(y => (
               <circle

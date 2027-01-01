@@ -58,7 +58,7 @@ import { configurePluginWindowPackages, revokePluginWindows } from "../windows/p
 import { pluginUploadRelay } from "../services/plugin-upload";
 import { pluginTTSRelay } from "../services/plugin-tts";
 import { pluginImagesRelay } from "../services/plugin-images";
-import { ocrRelay } from "../services/ocr";
+import { ocrRelay, recognizeLocalInk } from "../services/ocr";
 import { pluginEmbeddingsRelay } from "../services/plugin-embeddings";
 import { pluginAudioRelay, pluginVideoRelay } from "../services/plugin-video";
 import {
@@ -384,15 +384,24 @@ export default {
     ipcMain.handle("plugin-local:images-cancel", (event, id: string) =>
       pluginImagesRelay.cancel(event.sender.id, id)
     );
+    const ocrDirectory = () =>
+      app.isPackaged
+        ? path.join(process.resourcesPath, "bin/ocr")
+        : path.join(app.getAppPath(), "build/bin/ocr", process.platform + "-" + process.arch);
+    ipcMain.handle("plugin-local:ink-ocr", (event, png: unknown) => {
+      if (
+        event.senderFrame !== event.sender.mainFrame ||
+        !getMainWindows().some(window => window.webContents === event.sender)
+      )
+        throw new Error("手写识别只能由主窗口执行");
+      return recognizeLocalInk(event.sender, ocrDirectory(), png);
+    });
     ipcMain.handle(
       "plugin-local:ocr-connect",
       (event, session: string, settings: import("../../../shared/ocr").OCRPreferences) => {
         if (!getMainWindows().some(window => window.webContents === event.sender))
           throw new Error("文字识别只能由主窗口执行");
-        const dir = app.isPackaged
-          ? path.join(process.resourcesPath, "bin/ocr")
-          : path.join(app.getAppPath(), "build/bin/ocr", process.platform + "-" + process.arch);
-        ocrRelay.connect(event.sender, session, settings, dir);
+        ocrRelay.connect(event.sender, session, settings, ocrDirectory());
       }
     );
     ipcMain.handle("plugin-local:ocr-release", (event, session: string) =>

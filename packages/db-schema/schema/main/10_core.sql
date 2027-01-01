@@ -158,7 +158,8 @@ CREATE TABLE IF NOT EXISTS pdf_ink_strokes (
         ink TEXT NOT NULL,
         dx REAL NOT NULL DEFAULT 0,
         dy REAL NOT NULL DEFAULT 0,
-        placement TEXT NOT NULL
+        placement TEXT NOT NULL,
+        transform TEXT
       );
 CREATE INDEX IF NOT EXISTS idx_pdf_ink_page ON pdf_ink_strokes(pdf_id, source_hash, page_num, create_time, stroke_id);
 CREATE TABLE IF NOT EXISTS pdf_ink_erasures (

@@ -1,4 +1,5 @@
-import { pageColor } from "./tools";
+import { createLaserTrail } from "@tau/ink/laser";
+import { activePen, pageColor } from "./tools";
 import type { Contact } from "./drawing";
 import { isDrawing, nativeBrush, type PdfTools } from "./engine";
 import { freezePage, type AttachPdfPen, type InkSurface, type PdfFinger } from "./surface";
@@ -36,8 +37,10 @@ export function bindInput(
   stage: Navigation,
   onError: () => void,
   native?: AttachPdfPen,
-  night = false
+  night = false,
+  pointing = false
 ) {
+  const laser = pointing ? createLaserTrail(element) : undefined;
   const abort = new AbortController();
   const { signal } = abort;
   let active: Gesture | undefined;
@@ -51,12 +54,12 @@ export function bindInput(
       if (page.contains(x, y)) return page;
     }
   };
-  function finish(commit: boolean) {
+  function finish(commit: boolean, interrupted = false) {
     const gesture = active;
     active = undefined;
     if (gesture) {
       try {
-        gesture.contact.finish(commit);
+        gesture.contact.finish(commit, interrupted);
       } catch {
         onError();
       } finally {
@@ -81,6 +84,11 @@ export function bindInput(
     stage.stopMotion?.();
     const page = hit(x, y);
     if (!page) return;
+    if (laser) {
+      element.focus({ preventScroll: true });
+      laser.start(id, x, y);
+      return;
+    }
     for (const { drawing } of surface.pages.values()) {
       if (drawing !== page.drawing) drawing.clearSelection();
     }
@@ -111,7 +119,9 @@ export function bindInput(
 
   function finger({ id, phase, x, y, diameter, time }: PdfFinger) {
     if (nativeActive || (active && !active.touch)) return;
+    if (laser?.pointer !== undefined && !fingers.has(laser.pointer)) return;
     if (phase === "cancel" || diameter > 80) {
+      laser?.end(id, true);
       if (id === active?.id) finish(false);
       fingers.delete(id);
       return;
@@ -119,8 +129,10 @@ export function bindInput(
     if (phase === "down") {
       if (fingers.size >= 2) return;
       fingers.set(id, { x, y });
-      if (fingers.size === 2) finish(false);
-      else if (tools.finger) begin(id, x, y, time, "touch", -1);
+      if (fingers.size === 2) {
+        laser?.clear();
+        finish(false);
+      } else if (tools.finger) begin(id, x, y, time, "touch", -1);
       return;
     }
     const previous = fingers.get(id);
@@ -128,7 +140,10 @@ export function bindInput(
     const before = pair(fingers);
     fingers.set(id, { x, y });
     const after = pair(fingers);
-    if (active?.id === id) sample(id, x, y, time, -1);
+    if (laser?.pointer === id) {
+      laser.append(id, x, y);
+      if (phase === "up") laser.end(id);
+    } else if (active?.id === id) sample(id, x, y, time, -1);
     else if (before && after) {
       const rect = element.getBoundingClientRect();
       if (before.distance > 4 && after.distance > 4 && before.distance !== after.distance)
@@ -178,7 +193,8 @@ export function bindInput(
       return;
     }
     if (cancel) {
-      if (active?.id === id) finish(event.type === "lostpointercapture" && active.drawing);
+      laser?.end(id, true);
+      if (active?.id === id) finish(event.type === "lostpointercapture" && active.drawing, true);
     } else if (down) {
       fingers.clear();
       begin(
@@ -190,6 +206,9 @@ export function bindInput(
         pressure,
         kind === "pen" && (event.button === 5 || !!(event.buttons & 32))
       );
+    } else if (laser) {
+      laser.append(id, x, y);
+      if (up) laser.end(id);
     } else if (active?.id === id) {
       // 窗口失焦前可能先收到无按键的悬停。抬键位置仍是短笔的有效末点。
       let last: PointerEvent | undefined;
@@ -257,9 +276,14 @@ export function bindInput(
   );
   // 用户切走或收起笔盒时保留已经采到的真实笔点；双指抢占和明确取消不落笔。
   const interrupt = () => {
-    finish(active?.drawing === true);
+    finish(active?.drawing === true, true);
     fingers.clear();
   };
+  if (laser) {
+    stage.onCameraChanged?.(laser.clear, { signal });
+    stage.onViewportChanged?.(laser.clear, { signal });
+    surface.layout.add(laser.clear);
+  }
   const stopFlushing = surface.session.registerInputFlush(interrupt);
   window.addEventListener("blur", interrupt, { signal });
   window.addEventListener("pagehide", interrupt, { signal });
@@ -279,10 +303,11 @@ export function bindInput(
       ? native({
           element,
           pages,
+          holdToShape: tools.holdToShape && tool !== "high",
           refreshPages: schedule,
           ...nativeBrush(tool, {
-            ...tools.pens[tool],
-            color: pageColor(tools.pens[tool].color, night),
+            ...activePen(tools, tool),
+            color: pageColor(activePen(tools, tool).color, night),
           }),
           contact(active) {
             releaseNativeContact?.();
@@ -313,6 +338,10 @@ export function bindInput(
   }
   return () => {
     abort.abort();
+    if (laser) {
+      surface.layout.delete(laser.clear);
+      laser.dispose();
+    }
     interrupt();
     stopFlushing();
     release?.();

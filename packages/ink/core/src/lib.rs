@@ -1,9 +1,11 @@
 //! 每行四个 f32，输入 x/y/压力/毫秒，输出 x/y/直径/毫秒。
 mod motion;
 mod outline;
+mod shape;
 mod stream;
 pub use motion::MotionNib;
 pub use outline::envelope;
+pub use shape::fit_shape;
 use std::f32::consts::TAU;
 pub use stream::{Brush, StrokeStream};
 

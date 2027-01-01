@@ -99,6 +99,69 @@ pub extern "system" fn Java_app_tauri_ink_1surface_InkNative_filter(
 #[cfg(target_os = "ios")]
 #[no_mangle]
 /// # Safety
+/// 输入与输出分别指向 len 和 capacity 个 Float，调用期间互不重叠。
+pub unsafe extern "C" fn tau_ink_fit_shape(
+    input: *const f32,
+    len: u32,
+    zoom: f32,
+    out: *mut f32,
+    capacity: u32,
+) -> u32 {
+    if input.is_null()
+        || !input.is_aligned()
+        || out.is_null()
+        || !out.is_aligned()
+        || len as usize > MAX_FLOATS
+    {
+        return 0;
+    }
+    let rows = unsafe { std::slice::from_raw_parts(input, len as usize) };
+    let Some(shape) = tau_ink_core::fit_shape(rows, zoom) else {
+        return 0;
+    };
+    if shape.len() > capacity as usize {
+        return 0;
+    }
+    unsafe { out.copy_from_nonoverlapping(shape.as_ptr(), shape.len()) };
+    shape.len() as u32
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_app_tauri_ink_1surface_InkNative_fitShape(
+    env: jni::JNIEnv<'_>,
+    _receiver: jni::objects::JObject<'_>,
+    input: jni::objects::JFloatArray<'_>,
+    len: i32,
+    zoom: f32,
+    output: jni::objects::JFloatArray<'_>,
+) -> i32 {
+    if len <= 0 || len as usize > MAX_FLOATS {
+        return 0;
+    }
+    SAMPLES.with_borrow_mut(|rows| {
+        rows.resize(len as usize, 0.);
+        if env.get_float_array_region(&input, 0, rows).is_err() {
+            return 0;
+        }
+        let Some(shape) = tau_ink_core::fit_shape(rows, zoom) else {
+            return 0;
+        };
+        if env
+            .get_array_length(&output)
+            .is_ok_and(|cap| shape.len() <= cap as usize)
+            && env.set_float_array_region(&output, 0, &shape).is_ok()
+        {
+            shape.len() as i32
+        } else {
+            0
+        }
+    })
+}
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+/// # Safety
 /// 调用期间 input 指向可读取的连续 len 个 Float，单位为元素。
 pub unsafe extern "C" fn tau_ink_shortened_line(
     input: *const f32,

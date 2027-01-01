@@ -23,7 +23,7 @@ const attach: AttachPdfPen = layout => {
     page.height / box.height,
     box.width / page.zoom,
   ]);
-  let finish: ((raw: Float32Array) => boolean) | undefined;
+  let finish: ((raw: Float32Array, fitted?: boolean) => boolean) | undefined;
   const surface = {
     element,
     brush,
@@ -31,8 +31,10 @@ const attach: AttachPdfPen = layout => {
     alpha,
     refine,
     checkShortLine,
+    holdToShape: layout.holdToShape,
     error,
     regions,
+    pageIds: pages.map(page => page.id),
     controls,
     refreshPages: layout.refreshPages,
     zoom: 1,
@@ -50,16 +52,16 @@ const attach: AttachPdfPen = layout => {
       const page = pages[region];
       const save = page?.begin();
       if (!page || !save) return;
-      finish = raw => {
+      finish = (raw, fitted) => {
         for (let i = 0; i < raw.length; i += 4) {
           raw[i] = raw[i] * page.zoom + box.left;
           raw[i + 1] = raw[i + 1] * page.zoom + box.top;
         }
-        return save(raw);
+        return save(raw, fitted);
       };
     },
-    commit(raw: Float32Array) {
-      return finish?.(raw) ?? false;
+    commit(raw: Float32Array, fitted?: boolean) {
+      return finish?.(raw, fitted) ?? false;
     },
   };
   const release = presentPen(surface);

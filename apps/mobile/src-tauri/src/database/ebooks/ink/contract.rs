@@ -75,9 +75,21 @@ pub(super) struct Target {
 pub(super) struct Move {
     pub stroke_id: String,
     pub expected: String,
+    pub expected_transform: Option<String>,
     pub placement: String,
     pub dx: f64,
     pub dy: f64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TransformEdit {
+    pub stroke_id: String,
+    pub expected: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub expected_transform: Option<String>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub transform: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -85,6 +97,7 @@ pub(super) struct Move {
 pub(super) enum Edit {
     Add { stroke: Stroke },
     Move { moves: Vec<Move> },
+    Transform { transforms: Vec<TransformEdit> },
     Erase { erasures: Vec<Erasure> },
     Restore { targets: Vec<Target> },
 }
@@ -138,6 +151,34 @@ struct Mask {
     version: f64,
     radius: f64,
     points: String,
+}
+
+#[derive(Deserialize)]
+struct Transform {
+    version: f64,
+    id: String,
+    scale: f64,
+    rotation: f64,
+    tx: f64,
+    ty: f64,
+}
+
+pub(super) fn transform_id(text: &str) -> Result<String, String> {
+    if text.len() > 512 || !text.trim_start().starts_with('{') {
+        return Err(INVALID.into());
+    }
+    let value: Value = serde_json::from_str(text).map_err(|_| INVALID)?;
+    let t: Transform = serde_json::from_value(value).map_err(|_| INVALID)?;
+    if t.version != 1.
+        || !valid_id(&t.id)
+        || !(0.05..=20.).contains(&t.scale)
+        || t.rotation.abs() > 180.
+        || !coordinate(t.tx)
+        || !coordinate(t.ty)
+    {
+        return Err(INVALID.into());
+    }
+    Ok(t.id)
 }
 
 fn valid_id(id: &str) -> bool {
@@ -249,11 +290,13 @@ pub(super) fn read_operation(source: &Source, packet: &str) -> Result<Operation,
             .get("requires")
             .is_some_and(|list| list.as_array().is_none_or(Vec::is_empty))
         || edit.get("stroke").is_some_and(|stroke| !stroke.is_object())
-        || ["moves", "erasures", "targets"].iter().any(|key| {
-            edit[*key]
-                .as_array()
-                .is_some_and(|items| items.iter().any(|item| !item.is_object()))
-        })
+        || ["moves", "transforms", "erasures", "targets"]
+            .iter()
+            .any(|key| {
+                edit[*key]
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| !item.is_object()))
+            })
     {
         return Err(INVALID.into());
     }
@@ -262,7 +305,10 @@ pub(super) fn read_operation(source: &Source, packet: &str) -> Result<Operation,
     if !op.requires.is_empty()
         && (!unique(&op.requires, |id| id)
             || op.requires.contains(&op.id)
-            || !matches!(&op.edit, Edit::Move { .. } | Edit::Erase { .. }))
+            || !matches!(
+                &op.edit,
+                Edit::Move { .. } | Edit::Transform { .. } | Edit::Erase { .. }
+            ))
     {
         return Err(INVALID.into());
     }
@@ -274,9 +320,22 @@ pub(super) fn read_operation(source: &Source, packet: &str) -> Result<Operation,
             unique(moves, |m| &m.stroke_id)
                 && moves.iter().all(|m| {
                     valid_id(&m.expected)
+                        && m.expected_transform.as_deref().is_none_or(valid_id)
                         && valid_id(&m.placement)
                         && coordinate(m.dx)
                         && coordinate(m.dy)
+                })
+        }
+        Edit::Transform { transforms } => {
+            unique(transforms, |t| &t.stroke_id)
+                && transforms.iter().all(|t| {
+                    valid_id(&t.expected)
+                        && t.expected_transform.as_deref().is_none_or(valid_id)
+                        && match &t.transform {
+                            Some(text) => transform_id(text)
+                                .is_ok_and(|id| Some(&id) != t.expected_transform.as_ref()),
+                            None => t.expected_transform.is_some(),
+                        }
                 })
         }
         Edit::Erase { erasures } => {

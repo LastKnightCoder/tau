@@ -19,6 +19,7 @@ export {
 } from "./brush.mjs";
 export { createLasso, adjustSelection } from "./lasso.mjs";
 export { createSvgPreview, svgPath, detailLevel, svgScale } from "./svg.mjs";
+export { createShapeHold, shapeBrush, shapePath } from "./shape.mjs";
 
 export function createStroke(rows, tool, color, scale, source) {
   if (!rows.length || rows.length % 4) throw Error("空笔或采样批次不完整");
@@ -50,6 +51,7 @@ export async function createInkEngineAsync(module) {
   }
   const geometry = (rows, brush, reset) => filter(rows, brush, reset);
   geometry.shortenedLine = (...args) => filter.shortenedLine(...args);
+  geometry.fitShape = (...args) => filter.fitShape(...args);
   geometry.envelope = (...args) => filter.envelope(...args);
   geometry.fork = () => {
     void refreshGeometry();
@@ -88,6 +90,7 @@ function inkEngine(filter, createPreview) {
   let spare;
   return {
     filter,
+    fitShape: filter.fitShape,
     geometry(stroke) {
       return strokeGeometry(stroke, filter, stroke.brush);
     },

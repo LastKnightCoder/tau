@@ -1209,7 +1209,17 @@
 
 .wb-ink .ink-tray-row {
   display: flex;
+  max-width: 100%;
+  overflow-x: auto;
+  touch-action: pan-x;
+  scrollbar-width: none;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   gap: 3px;
+}
+
+.wb-ink .ink-tray-row > *,
+.wb-ink .ink-tray-bar > *,
+.wb-ink .pen-slot-btn {
+  flex-shrink: 0;
 }

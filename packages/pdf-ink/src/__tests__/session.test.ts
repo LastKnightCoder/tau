@@ -252,7 +252,62 @@ it("同页局擦后套索移动，逐次撤销只回退本人的移动和切口"
   expect(session.getSnapshot().canUndo).toBe(false);
 });
 
-it.each(["连移后局擦", "重试后迟到收笔"])(
+it("缩放旋转与平移交错时，逐次撤销重做应还原两种放置状态并保留原切口", async () => {
+  const a = { ...stroke("a"), placement: "first", dx: 8, dy: 12, transform: null };
+  const b = { ...stroke("b"), transform: null };
+  const peer = cut("peer", 24);
+  const initial = page([a, b], [peer]);
+  const db = library(initial);
+  const session = await db.open();
+  const turn = (tx: number) =>
+    JSON.stringify({ version: 1, id: "pair", scale: 2, rotation: 90, tx, ty: 5 });
+  const rotated = page(
+    [
+      { ...a, transform: turn(112) },
+      { ...b, transform: turn(80) },
+    ],
+    [peer]
+  );
+  const moved = { ...rotated.strokes[0], placement: "slide", dx: 10, dy: 30 };
+  expect(
+    session.submit(6, {
+      kind: "transform",
+      transforms: [
+        { strokeId: "a", expected: "first", expectedTransform: null, transform: turn(112) },
+        { strokeId: "b", expected: "b", expectedTransform: null, transform: turn(80) },
+      ],
+    })
+  ).toBe(true);
+  expect(await session.flush()).toBe(true);
+  expect(session.page(6)).toEqual(rotated);
+  expect(
+    session.submit(6, {
+      kind: "move",
+      moves: [
+        {
+          strokeId: "a",
+          expected: "first",
+          expectedTransform: "pair",
+          placement: "slide",
+          dx: 10,
+          dy: 30,
+        },
+      ],
+    })
+  ).toBe(true);
+  expect(await session.flush()).toBe(true);
+  expect(session.page(6)?.strokes[0]).toEqual(moved);
+  expect(await session.undo()).toBe(true);
+  expect(session.page(6)).toEqual(rotated);
+  expect(await session.undo()).toBe(true);
+  expect(session.page(6)).toEqual(initial);
+  expect(await session.redo()).toBe(true);
+  expect(session.page(6)).toEqual(rotated);
+  expect(await session.redo()).toBe(true);
+  expect(session.page(6)?.strokes[0]).toEqual(moved);
+});
+
+it.each(["连移后局擦", "重试后迟到收笔", "旋转后移动再局擦"])(
   "整组套索被拒，%s都不能把预览切口画到原位置",
   async scenario => {
     const lines = [stroke("a"), stroke("b")];
@@ -265,27 +320,57 @@ it.each(["连移后局擦", "重试后迟到收笔"])(
       return "conflict";
     };
     const session = await db.open();
-    session.submit(6, {
-      kind: "move",
-      moves: lines.map(({ id }) => ({
-        strokeId: id,
-        expected: id,
-        placement: "group",
-        dx: 50,
-        dy: 0,
-      })),
-    });
-    if (scenario === "连移后局擦") {
+    const rotated = scenario === "旋转后移动再局擦";
+    session.submit(
+      6,
+      rotated
+        ? {
+            kind: "transform",
+            transforms: lines.map(({ id }) => ({
+              strokeId: id,
+              expected: id,
+              expectedTransform: null,
+              transform: JSON.stringify({
+                version: 1,
+                id: "turn",
+                scale: 2,
+                rotation: 90,
+                tx: 120,
+                ty: 0,
+              }),
+            })),
+          }
+        : {
+            kind: "move",
+            moves: lines.map(({ id }) => ({
+              strokeId: id,
+              expected: id,
+              placement: "group",
+              dx: 50,
+              dy: 0,
+            })),
+          }
+    );
+    if (scenario !== "重试后迟到收笔") {
       session.submit(6, {
         kind: "move",
-        moves: [{ strokeId: "a", expected: "group", placement: "again", dx: 80, dy: 0 }],
+        moves: [
+          {
+            strokeId: "a",
+            expected: rotated ? "a" : "group",
+            expectedTransform: rotated ? "turn" : null,
+            placement: "again",
+            dx: 80,
+            dy: 0,
+          },
+        ],
       });
     }
-    expect(session.page(6)?.strokes[0].dx).toBe(scenario === "连移后局擦" ? 80 : 50);
+    expect(session.page(6)?.strokes[0].dx).toBe(scenario === "重试后迟到收笔" ? 50 : 80);
     const contact = session.capture(6);
     if (!contact) throw Error("预览位置应能起笔");
     const gesture: PdfInkEdit = { kind: "erase", erasures: [cut("local", 42)] };
-    if (scenario === "连移后局擦") contact(gesture);
+    if (scenario !== "重试后迟到收笔") contact(gesture);
     const remote = page(lines, [{ id: "peer", strokeId: "b", mask: null }]);
     db.receive(remote);
     first.resolve();
@@ -302,6 +387,7 @@ it.each(["连移后局擦", "重试后迟到收笔"])(
     const ops = db.attempts.map(packet => readOperation(packet, book));
     const lastMove = ops.filter(op => op.edit.kind === "move").at(-1);
     const erase = ops.find(op => op.edit.kind === "erase");
+    if (rotated) expect(lastMove?.requires).toContain(ops[0].id);
     expect(erase?.requires).toContain(lastMove?.id);
   }
 );

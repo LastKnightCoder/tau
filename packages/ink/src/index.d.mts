@@ -74,6 +74,7 @@ export interface InkStrokeSession {
 
 export interface InkEngine {
   readonly filter: InkFilter;
+  fitShape(raw: InkRows, zoom: number): Float32Array | null;
   geometry(stroke: FixedInkStroke): FixedInkStroke["geometry"];
   geometry(stroke: InkStroke): InkGeometry;
   warmPreview(): void;
@@ -104,6 +105,14 @@ export function createStroke(
   source: string
 ): Omit<InkStroke, "brush">;
 export function naturalBrush(width: number, response?: number): InkBrush;
+export function shapeBrush(width: number): InkBrush;
+export function shapePath(candidate: Float32Array, width: number, level: number): string;
+export function createShapeHold(
+  raw: number[],
+  zoom: number,
+  fit: InkEngine["fitShape"],
+  preview: (candidate: Float32Array | null) => void
+): { update(): void; close(): Float32Array | null };
 export function motionBrush(width: number, response?: number, motionScale?: number): InkBrush;
 export function brushForTool(brush: InkBrush, tool: InkTool, scale?: number): InkBrush;
 export function usesContour(mode: number, tool: InkTool): boolean;

@@ -1,0 +1,12 @@
+{
+  "title": "Recognize text",
+  "reading": "Recognizing handwriting on this device…",
+  "empty": "No text found. Try selecting a single line.",
+  "failed": "Local recognition failed. Please try again.",
+  "changed": "The selection changed. Select the handwriting again.",
+  "copy": "Copy",
+  "card": "Save as card",
+  "insert": "Insert text box",
+  "retry": "Retry",
+  "actionFailed": "Couldn’t finish the action. Your edits are still here. Please try again."
+}
