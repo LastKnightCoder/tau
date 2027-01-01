@@ -1036,7 +1036,7 @@ export function SearchPalette() {
           </div>
 
           {/* 类型筛选 chips：单行；点击单选 / Ctrl+点击多选 / Shift+←→ 循环 / Tab 更多 */}
-          <div className="flex flex-nowrap items-center gap-1.5 overflow-hidden px-4 pb-2.5">
+          <div className="flex flex-none flex-nowrap items-center gap-1.5 overflow-hidden px-4 pb-2.5">
             <ScopeChip
               label={t("all")}
               active={scopes.size === 0}
