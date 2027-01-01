@@ -220,10 +220,10 @@ export class ExtensionRuntime {
 
   constructor(
     board: Board,
-    extensions: readonly WhiteboardExtension[],
+    private readonly extensions: readonly WhiteboardExtension[],
     onExtensionError?: (error: WhiteboardExtensionError) => void,
     services: ServiceRegistry = createServiceRegistry(),
-    extensionServices?: (id: string, api: WhiteboardAPI) => ServiceRegistry
+    private readonly extensionServices?: (id: string, api: WhiteboardAPI) => ServiceRegistry
   ) {
     if (!Array.isArray(extensions)) throw new TypeError("白板扩展集合必须是数组");
     this.board = board;
@@ -1186,6 +1186,10 @@ export class ExtensionRuntime {
     } catch (error) {
       console.error(`白板扩展 ${owner} 执行失败`, error);
     }
+  }
+
+  installForExport(target: Board) {
+    target.installExtensions(this.extensions, undefined, this.hostServices, this.extensionServices);
   }
 
   setActive(active: boolean) {

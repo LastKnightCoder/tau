@@ -72,6 +72,13 @@ fn size(path: &str) -> Result<u64> {
     }
     Ok(n)
 }
+pub(super) fn owned_snapshots(file: &Path) -> Result<Vec<PathBuf>> {
+    Ok(snapshot_dirs(file)?
+        .into_iter()
+        .filter(|dir| inspect_snapshot_dir(dir, false).is_ok())
+        .collect())
+}
+
 fn snapshot_dirs(file: &Path) -> Result<Vec<PathBuf>> {
     let mut dirs = Vec::new();
     let name = file.file_name().and_then(|s| s.to_str()).ok_or(FAILED)?;

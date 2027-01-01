@@ -79,6 +79,7 @@ export const COMPANION_METHODS = {
   videoInspect: "video.inspect",
   videoImport: "video.import",
   videoOpen: "video.open",
+  videoCaptions: "video.captions",
   pluginsOpen: "plugins.open",
   // 多页面批量送入 Notebook
   notebookList: "notebook.list",
@@ -129,6 +130,7 @@ export const METHOD_SCOPES: Readonly<Record<string, CompanionScope>> = {
   [COMPANION_METHODS.videoInspect]: "notes",
   [COMPANION_METHODS.videoImport]: "notes",
   [COMPANION_METHODS.videoOpen]: "notes",
+  [COMPANION_METHODS.videoCaptions]: "notes",
   [COMPANION_METHODS.pluginsOpen]: "notes",
   [COMPANION_METHODS.notebookList]: "notes",
   [COMPANION_METHODS.notebookBatchImport]: "notes",
@@ -287,11 +289,13 @@ export interface PageToolResult {
 
 // ———————— 标注与笔记 ————————
 
-/** 网页标注的锚点：W3C Web Annotation 的 TextQuote + TextPosition 选择器组合，外加块级提示 */
+/** 网页标注的锚点：W3C Web Annotation 的 TextQuote + TextPosition 选择器组合，外加可选视频时间区间 */
 export interface WebAnchor {
   quote: { exact: string; prefix: string; suffix: string };
   /** 正文纯文本中的字符偏移 */
   position: { start: number; end: number };
+  /** 视频字幕标注对应的播放秒数区间（仅视频页字幕高亮携带） */
+  videoTime?: { start: number; end?: number };
 }
 
 export const HIGHLIGHT_COLORS = ["yellow", "green", "blue", "purple", "red"] as const;
@@ -679,6 +683,30 @@ export interface VideoOpenParams {
   projectId: number;
   itemId: number;
   connectionId?: string;
+}
+
+export interface VideoCaptionCue {
+  /** 相对于视频起点的起始秒数 */
+  start: number;
+  /** 相对于视频起点的结束秒数 */
+  end: number;
+  text: string;
+}
+
+export interface VideoChapter {
+  title: string;
+  /** 章节起始秒数 */
+  start: number;
+}
+
+export interface VideoCaptionsParams {
+  url: string;
+}
+
+export interface VideoCaptionsResult {
+  language?: string;
+  segments: VideoCaptionCue[];
+  chapters?: VideoChapter[];
 }
 
 export interface PluginsOpenParams {

@@ -1,3 +1,6 @@
+use super::super::delete_database::{
+    delete_database_at, inspect_database_delete_at, list_database_sync_states_at,
+};
 use super::super::{capture, replica_library_bootstrap as bootstrap, schema};
 use super::*;
 
@@ -5,6 +8,18 @@ struct Fixture(PathBuf, PublishRequest);
 impl Fixture {
     fn new() -> Self {
         Self::with_tables(vec!["home_panel_layout".into()])
+    }
+    fn published_inactive() -> Self {
+        let fixture = Self::new();
+        crate::setting::mutate_setting_value_at(&fixture.0, |setting| {
+            crate::setting::ensure_database_entry(setting, "working.db");
+            crate::setting::set_active_database_name(setting, "working.db");
+            Ok(())
+        })
+        .unwrap();
+        init_independent_library(&fixture.0.join("working.db"), "working");
+        publish(&fixture.0, &fixture.1).unwrap();
+        fixture
     }
     fn with_tables(tables: Vec<String>) -> Self {
         let root =
@@ -428,10 +443,104 @@ fn missing_or_damaged_published_material_never_recreates_an_empty_library() {
     );
 }
 
+fn init_independent_library(path: &Path, source: &str) {
+    let db = Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE cards(id);
+         CREATE TABLE library_identity(id INTEGER PRIMARY KEY,source_id TEXT);",
+    )
+    .unwrap();
+    db.execute("INSERT INTO library_identity VALUES(1,?1)", [source])
+        .unwrap();
+}
+
+#[test]
+fn deleting_published_database_preserves_same_named_files_and_shared_resources() {
+    // 曾因按库名合并多种布局，连独立原件也一起清理。
+    for managed in [false, true] {
+        let fixture = Fixture::published_inactive();
+        let root = &fixture.0;
+        let record = publication_record_path(root, "paired.db").unwrap();
+        let shadow = if managed {
+            let dir = crate::library_files::library_dir(root, "paired.db");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("name"), "paired.db").unwrap();
+            dir.join("paired.db")
+        } else {
+            root.join("paired.db")
+        };
+        init_independent_library(&shadow, "source");
+        let original = fs::read(&shadow).unwrap();
+        let cache = crate::library_resources::directory(root, "source");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("shared"), b"shared bytes").unwrap();
+        let info = inspect_database_delete_at(root, "paired.db").unwrap();
+        assert!(info.shared_resources);
+        delete_database_at(root, "paired.db", &info.target_id).unwrap();
+        assert!(!record.exists());
+        assert!(!fixture.destination().exists());
+        assert_eq!(fs::read(shadow).unwrap(), original);
+        assert_eq!(fs::read(cache.join("shared")).unwrap(), b"shared bytes");
+    }
+}
+
+#[test]
+fn deleting_published_database_with_retained_generation_blocks_name_reuse() {
+    let fixture = Fixture::published_inactive();
+    let root = &fixture.0;
+    let sibling = fixture.destination().with_file_name("other-installation");
+    fs::create_dir(&sibling).unwrap();
+    let retained = sibling.join("data.db");
+    init_independent_library(&retained, "another-source");
+    let original = fs::read(&retained).unwrap();
+    let info = inspect_database_delete_at(root, "paired.db").unwrap();
+    delete_database_at(root, "paired.db", &info.target_id).unwrap();
+    assert!(!fixture.destination().exists());
+    assert!(reservation(root, "paired.db").unwrap().is_none());
+
+    // 只保留兄弟代，排除同名平铺文件或托管目录先行拦截新建的情况。
+    let created = crate::library_files::create(
+        root,
+        "paired.db",
+        |path| {
+            init_independent_library(path, "replacement");
+            Ok(())
+        },
+        || Ok(()),
+    );
+    assert!(created.is_err());
+    assert!(!crate::library_files::library_dir(root, "paired.db").exists());
+    assert_eq!(fs::read(retained).unwrap(), original);
+}
+
+#[test]
+fn deleting_published_database_keeps_resources_when_other_source_is_unreadable() {
+    let fixture = Fixture::published_inactive();
+    let root = &fixture.0;
+    // 身份查询失败曾被当成来源不同，导致其他库仍在用的原件被删除。
+    Connection::open(root.join("working.db"))
+        .unwrap()
+        .execute_batch(
+            "UPDATE library_identity SET source_id='source';
+             ALTER TABLE library_identity RENAME COLUMN source_id TO old_source_id;",
+        )
+        .unwrap();
+    let cache = crate::library_resources::directory(root, "source");
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("shared"), b"only bytes").unwrap();
+    let info = inspect_database_delete_at(root, "paired.db").unwrap();
+    assert!(info.shared_resources);
+    let result = delete_database_at(root, "paired.db", &info.target_id).unwrap();
+    assert!(result.shared_resources_kept);
+    assert_eq!(fs::read(cache.join("shared")).unwrap(), b"only bytes");
+    assert!(!namespace(root, "paired.db").exists());
+}
+
 #[test]
 fn explicit_exit_keeps_published_location_and_allows_overwrite_only_after_backup() {
-    let fixture = Fixture::new();
-    publish(&fixture.0, &fixture.1).unwrap();
+    let fixture = Fixture::published_inactive();
+    let paired = inspect_database_delete_at(&fixture.0, "paired.db").unwrap();
+    assert!(paired.state.is_incremental_synced && paired.state.is_synced);
     let path = resolve(&fixture.0, "paired.db").unwrap();
     let db = Connection::open(&path).unwrap();
     let request = serde_json::from_value(serde_json::json!({
@@ -446,6 +555,22 @@ fn explicit_exit_keeps_published_location_and_allows_overwrite_only_after_backup
     replica_registration::exit_to_overwrite(&db, &fixture.0, &request).unwrap();
     replica_registration::assert_legacy_sync(&fixture.0, "paired.db").unwrap();
     assert_eq!(resolve(&fixture.0, "paired.db").unwrap(), path);
+    // 退出后沿用配对目录，旧预检不能继续免输名称。
+    let exited = inspect_database_delete_at(&fixture.0, "paired.db").unwrap();
+    assert!(!exited.state.is_incremental_synced);
+    assert!(!exited.state.is_synced);
+    let listed = list_database_sync_states_at(&fixture.0)
+        .unwrap()
+        .into_iter()
+        .find(|item| item.name == "paired.db")
+        .unwrap();
+    assert_eq!(
+        listed.is_incremental_synced,
+        exited.state.is_incremental_synced
+    );
+    assert_eq!(listed.is_synced, exited.state.is_synced);
+    assert!(delete_database_at(&fixture.0, "paired.db", &paired.target_id).is_err());
+    assert!(path.is_file());
     assert_eq!(
         db.query_row("SELECT panel_id FROM home_panel_layout", [], |row| row
             .get::<_, String>(

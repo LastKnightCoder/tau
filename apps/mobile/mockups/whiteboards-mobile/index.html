@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper" data-mode="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>移动端白板列表页 · 交互设计稿（手机 + iPad）</title>
+  <link rel="stylesheet" href="../../../../packages/themes/src/tokens.css" />
+  <link rel="stylesheet" href="./tokens.css" />
+  <link rel="stylesheet" href="./frames.css" />
+  <link rel="stylesheet" href="./board-list.css" />
+</head>
+<body>
+  <header class="doc-head">
+    <div class="doc-head-row">
+      <div class="doc-title-wrap">
+        <h1 class="doc-title">移动端白板列表页 · 交互设计稿（手机 + iPad）</h1>
+        <p class="doc-sub">
+          复用 <code>@tau/whiteboard</code> 实时画布示意图（<code>PageSchematic</code>）与 <code>white_boards</code> 完整元数据 · 暖纸设计语言 · 手机与 iPad 三档宽度自适应
+        </p>
+      </div>
+      <div class="doc-controls">
+        <div class="vp-switch" role="group" aria-label="设备视口切换">
+          <button class="vp-btn on" data-vp="compare" type="button">手机 + iPad 对比</button>
+          <button class="vp-btn" data-vp="phone" type="button">手机 375</button>
+          <button class="vp-btn" data-vp="tablet-port" type="button">iPad 竖屏 820</button>
+          <button class="vp-btn" data-vp="tablet-land" type="button">iPad 横屏 1180</button>
+        </div>
+        <select id="theme-family" class="ctrl-select" aria-label="主题族">
+          <option value="paper">暖纸</option>
+          <option value="ocean">海盐</option>
+          <option value="mint">薄荷</option>
+          <option value="wisteria">紫藤</option>
+          <option value="sakura">樱花</option>
+          <option value="ink">水墨</option>
+        </select>
+        <button id="theme-mode" class="ctrl-btn" type="button">浅色</button>
+        <button id="btn-reset" class="ctrl-btn" type="button">重置演示</button>
+      </div>
+    </div>
+
+    <nav class="scene-bar" aria-label="交互场景切换">
+      <button class="scene-pill" data-scene="entry" type="button">1. 入口定位</button>
+      <button class="scene-pill on" data-scene="gallery" type="button">2. 画廊浏览<span class="badge-dot"></span></button>
+      <button class="scene-pill" data-scene="list" type="button">3. 紧凑列表</button>
+      <button class="scene-pill" data-scene="pages" type="button">4. 多页直达与操作</button>
+      <button class="scene-pill" data-scene="create" type="button">5. 新建与编辑浮层</button>
+      <button class="scene-pill" data-scene="batch" type="button">6. 批量整理</button>
+      <button class="scene-pill" data-scene="recovery" type="button">7. 离线草稿与状态</button>
+    </nav>
+  </header>
+
+  <main class="stage-wrap">
+    <div class="stage-banner">
+      <div id="stage-banner-text"></div>
+      <div id="stage-banner-pills" class="stage-banner-pills"></div>
+    </div>
+    <div id="frames-row" class="frames-row"></div>
+  </main>
+
+  <section class="spec-section" aria-label="设计决策与数据对齐说明">
+    <div class="spec-grid">
+      <article class="spec-card">
+        <h3>三档窗口自适应（对齐 useWindowClass）</h3>
+        <ul>
+          <li><b>手机（&lt;600）：</b>1 列 16:10 大画布卡（343px 宽，看清导图枝干与手写笔迹），不做两列碎瓷砖；支持一键切紧凑列表（82×52 缩略图）检索大量白板。</li>
+          <li><b>iPad 竖屏（600–839）：</b>左 80px <code>AppRail</code> + 整张暖纸 + 页内标签芯片 + 2 列画廊网格；所有表单与菜单升格为 500px 居中卡片。</li>
+          <li><b>iPad 横屏（&ge;840）：</b>左 <code>AppRail</code> + 214px 范围/标签栏（全部 / 共享中 / 未加标签 / 各标签）+ 整张暖纸 3 列画廊，与桌面端 <code>minmax(260px,1fr)</code> 一致。</li>
+        </ul>
+      </article>
+      <article class="spec-card">
+        <h3>卡片干净度与真实画布辨识</h3>
+        <ul>
+          <li>缩略图优先渲染自定义封面（<code>white_boards.snapshot</code>），否则实时渲染 <code>PageSchematic</code>；画布底用暖纸点阵 + 细内描边，不使用 <code>--tau-bg-page</code> 深凹槽。</li>
+          <li>缩略图表面零标签贴纸、常态零勾选占位；元信息收敛在卡片底部单行「N 页 · N 元素 · 更新时间」+ 语义轻标（共享中 / 可演示 / 需桌面端升级）。</li>
+          <li>iPad 支持悬停多页缩略图横向扫页；手机无 hover，点底部「N 页 ▾」弹出可视化页面网格直达任意页。</li>
+        </ul>
+      </article>
+      <article class="spec-card">
+        <h3>交互收口与破坏性保护</h3>
+        <ul>
+          <li><b>单屏单一主按钮：</b>手机顶栏仅「+」为实心陶土橙；iPad 由左导航条顶部「+」承担主实心色，纸内「新建白板」用柔底强调钮，不抢视觉锚点。</li>
+          <li><b>批量整理：</b>对齐移动端 <code>BatchSelectionHeader</code> + <code>BatchActionBar</code>——顶栏原位切换为「完成 / 已选数 / 全选」并收起搜索行，勾选圈落在标题右侧不压缩略图，动作收敛到底部 58px 暖纸浮岛（标签 / 导出 / 删除）。</li>
+          <li><b>删除核验：</b>删除前提示将同步移入最近删除的页数、元素数及受影响的关联项目，并支持 Toast 撤销。</li>
+        </ul>
+      </article>
+      <article class="spec-card">
+        <h3>移动端真实边界与数据对齐</h3>
+        <ul>
+          <li><code>whiteboard_list</code> 扩展投影即可零迁表补齐：<code>description</code>、<code>tags</code>、<code>snapshot</code>、<code>activePageId</code>、各页名称与 <code>PageSchematic</code> 所需轻量元素摘要。</li>
+          <li><b>离线共享草稿：</b>复用 <code>BoardRecovery</code> 数据源，仅在确有离线草稿时于纸顶呈现可操作提醒条，不常驻占位。</li>
+          <li><b>旧版白板（<code>documentId === null</code>）：</b>轻度降饱和并显式标注「需桌面端升级」，点按给出明确引导，不再静默失效。</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <script src="./icons.js"></script>
+  <script src="./schematics.js"></script>
+  <script src="./data.js"></script>
+  <script src="./render-shell.js"></script>
+  <script src="./render-list.js"></script>
+  <script src="./render-overlays.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

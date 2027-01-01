@@ -3,10 +3,38 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { mobilePluginState } from "../../app/plugins/content";
 import type { SyncVersionResponse } from "../../types";
-import { syncCheckVersions } from "../../services/tauri";
+import { listDatabases, syncCheckVersions } from "../../services/tauri";
 import { useBootstrap } from "../useBootstrap";
 
-vi.mock("../../services/tauri", () => ({ syncCheckVersions: vi.fn() }));
+vi.mock("../../services/tauri", () => ({ listDatabases: vi.fn(), syncCheckVersions: vi.fn() }));
+
+it("删除回执立即更新列表，同一活动库的旧查询和后续读取失败都不能让已删库重现", async () => {
+  const root = createRoot(document.createElement("div"));
+  let hook!: ReturnType<typeof useBootstrap>;
+  function Harness() {
+    hook = useBootstrap();
+    return null;
+  }
+  const active = { name: "A.db", version: 3 };
+  const before = { activeDatabase: active.name, databases: [active, { name: "B.db", version: 1 }] };
+  try {
+    await act(async () => root.render(<Harness />));
+    act(() => hook.adoptDatabaseList(before));
+    vi.mocked(listDatabases).mockResolvedValueOnce(before).mockRejectedValueOnce(new Error("busy"));
+    await act(async () => {
+      const old = hook.refreshDatabases();
+      hook.adoptDatabaseList({ activeDatabase: active.name, databases: [active] });
+      await old;
+    });
+    await expect(hook.refreshDatabases()).rejects.toThrow("busy");
+    expect(hook.databases).toEqual({
+      activeDatabase: "A.db",
+      databases: [{ name: "A.db", version: 3 }],
+    });
+  } finally {
+    act(() => root.unmount());
+  }
+});
 
 it("等待目标库宿主就绪，晚到的旧库版本不能覆盖新库", async () => {
   const root = createRoot(document.createElement("div"));

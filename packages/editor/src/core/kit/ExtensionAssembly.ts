@@ -360,6 +360,10 @@ export class ExtensionAssembly {
     return this.owners.get(type);
   }
 
+  getElementSpec(type: string): ElementSpec | undefined {
+    return this.owners.get(type)?.elements?.find(element => element.type === type);
+  }
+
   /** 块菜单条目：每次打开菜单求值；单个扩展出错只丢它自己的条目 */
   getBlockPanelItems(editor: Editor): IBlockPanelListItem[] {
     return this.extensions.flatMap(extension => {

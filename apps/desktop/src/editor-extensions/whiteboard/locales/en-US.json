@@ -6,5 +6,7 @@
   "reference.title": "Reference whiteboard",
   "reference.description": "Reference an existing whiteboard",
   "fullscreen.enter": "Full screen",
-  "fullscreen.exit": "Exit full screen"
+  "fullscreen.exit": "Exit full screen",
+  "toolbar.collapse": "Collapse toolbar",
+  "toolbar.expand": "Expand toolbar"
 }

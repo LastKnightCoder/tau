@@ -399,9 +399,9 @@ function DockDocument({
         <div
           className="min-h-[120px] cursor-text"
           onMouseDown={event => {
-            if (!open || event.target !== event.currentTarget) return;
+            if (!open || event.button !== 0 || event.target !== event.currentTarget) return;
             event.preventDefault();
-            editorRef.current?.focus();
+            editorRef.current?.focus({ ensureTrailingParagraph: true });
           }}
         >
           <ErrorBoundary>

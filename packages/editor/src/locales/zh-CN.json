@@ -161,5 +161,7 @@
   "block.heading3": "标题3",
   "block.heading4": "标题4",
   "block.heading5": "标题5",
-  "block.heading6": "标题6"
+  "block.heading6": "标题6",
+  "columns.placeholder": "输入内容…",
+  "columns.addParagraphBelow": "在下方添加段落"
 }

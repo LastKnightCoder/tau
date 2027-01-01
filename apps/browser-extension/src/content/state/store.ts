@@ -11,6 +11,8 @@ import type {
   ClipTargetsResult,
   HighlightColor,
   ModelOption,
+  VideoCaptionCue,
+  VideoChapter,
   WebAnnotation,
 } from "@tau/shared/browser-companion";
 import type { ConnectionStatus, OpenPageOption } from "../../shared/messages";
@@ -24,7 +26,7 @@ export interface AttachedImage {
   bytes: number;
 }
 
-export type PanelTab = "chat" | "annotations" | "note";
+export type PanelTab = "transcript" | "chat" | "annotations" | "note";
 export type QuickKind = "explain" | "translate" | "summarize";
 
 export interface Rect {
@@ -58,6 +60,7 @@ export interface SelectionTarget {
 export interface QuoteContext {
   text: string;
   block: number | null;
+  videoTime?: number;
 }
 
 export type ChatIssue =
@@ -75,6 +78,7 @@ export interface QuickBubble {
 }
 
 export interface ChatState {
+  draft: string;
   loaded: boolean;
   sessionId: string;
   sessionSaved: boolean;
@@ -118,6 +122,40 @@ export interface ClipState {
   lastArchive: ClipArchiveRecord | null;
 }
 
+export interface TranscriptTrackOption {
+  id: string;
+  label: string;
+  language: string;
+  isAuto?: boolean;
+}
+
+export interface TranscriptState {
+  hasVideo: boolean;
+  status: "idle" | "loading" | "ready" | "empty" | "error";
+  source: "page" | "desktop" | null;
+  language: string;
+  cues: VideoCaptionCue[];
+  chapters: VideoChapter[];
+  tracks: TranscriptTrackOption[];
+  selectedTrackIndex: number;
+  currentTime: number;
+  duration: number;
+  error: string | null;
+}
+
+export const initialTranscript = (): TranscriptState => ({
+  hasVideo: false,
+  status: "idle",
+  source: null,
+  language: "",
+  cues: [],
+  chapters: [],
+  tracks: [],
+  selectedTrackIndex: -1,
+  currentTime: 0,
+  duration: 0,
+  error: null,
+});
 export interface ToastAction {
   label: string;
   onClick: () => void;
@@ -155,6 +193,7 @@ export interface CompanionState {
   bubble: QuickBubble | null;
   chat: ChatState;
   clip: ClipState;
+  transcript: TranscriptState;
   handoffView: "pdf" | "video" | null;
   toast: ToastNotice | null;
   /** 滚动 / 尺寸 / DOM 变化后递增，页边标记据此重算位置 */
@@ -180,6 +219,7 @@ export const initialClip = (): ClipState => ({
 });
 
 export const initialChat = (sessionId: string): ChatState => ({
+  draft: "",
   loaded: false,
   sessionId,
   sessionSaved: false,
@@ -222,6 +262,7 @@ export const useCompanion = create<CompanionState>()(() => ({
   bubble: null,
   chat: initialChat(""),
   clip: initialClip(),
+  transcript: initialTranscript(),
   handoffView: null,
   toast: null,
   layoutVersion: 0,
@@ -238,6 +279,16 @@ export const patchChat = (patch: Partial<ChatState> | ((chat: ChatState) => Part
 export const patchClip = (patch: Partial<ClipState> | ((clip: ClipState) => Partial<ClipState>)) =>
   setState(state => ({
     clip: { ...state.clip, ...(typeof patch === "function" ? patch(state.clip) : patch) },
+  }));
+
+export const patchTranscript = (
+  patch: Partial<TranscriptState> | ((transcript: TranscriptState) => Partial<TranscriptState>)
+) =>
+  setState(state => ({
+    transcript: {
+      ...state.transcript,
+      ...(typeof patch === "function" ? patch(state.transcript) : patch),
+    },
   }));
 
 export const showToast = (message: string, action?: ToastAction) =>

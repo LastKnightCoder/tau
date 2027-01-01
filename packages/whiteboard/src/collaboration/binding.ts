@@ -174,6 +174,7 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
   readonly documents = new Map<string, EditorDocument>();
   readonly editors = new Set<NodeTreeEditor>();
   readonly fields = new Set<EditorTextField>();
+  exportEntityReads?: Promise<void>[];
   readonly localEntities = new Map<string, { key: string; id: number | null }>();
   readonly measurements = new Map<
     string,
@@ -553,6 +554,33 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
   }
   exportTransfer(ids?: readonly string[]) {
     return exportTransfer(this, ids);
+  }
+  createPageExport() {
+    const epoch = this.snapshotEpoch;
+    const check = () => {
+      if (this.closed || this.snapshotEpoch !== epoch) throw new Error("导出期间白板已变化");
+    };
+    const pageIds = this.readSnapshot().pages.map(page => page.id);
+    if (!pageIds.length) throw new Error("没有可导出的白板页");
+    const binding = new CanvasBinding(this.model, {
+      ...this.options,
+      pageId: pageIds[0],
+      canWrite: () => false,
+      coalesceLocalGesture: undefined,
+    });
+    const reads: Promise<void>[] = [];
+    binding.exportEntityReads = reads;
+    return {
+      binding,
+      pageIds,
+      check,
+      async showPage(id: string) {
+        check();
+        if (binding.page !== id) binding.switchPage(id);
+        await Promise.all(reads.splice(0));
+        check();
+      },
+    };
   }
   exportFile(ids?: readonly string[]): Promise<Blob> {
     return exportFile(this, ids);

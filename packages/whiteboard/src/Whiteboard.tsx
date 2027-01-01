@@ -82,7 +82,7 @@ import {
   usePreventTextSelection,
   useCreateToolCursor,
 } from "./hooks";
-import { RICHTEXT_TOOL_ID } from "./constants/tools";
+import { RICHTEXT_TOOL_ID, SELECT_TOOL_ID } from "./constants/tools";
 import { installTouchNavigation } from "./interactions/touchNavigation";
 import ContextMenuLayer, {
   type ContextMenuItem,
@@ -136,6 +136,7 @@ export interface WhiteboardProps {
   onChange?: (data: WhiteboardSnapshot) => void;
   showSidebar?: boolean;
   showToolbar?: boolean;
+  toolbarRightInset?: number;
   showAttributeSetter?: boolean;
   showInspectorDock?: boolean;
   onCloseInspectorDock?: () => void;
@@ -285,6 +286,7 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
       onChange,
       showSidebar = false,
       showToolbar,
+      toolbarRightInset,
       showAttributeSetter,
       showInspectorDock = false,
       onCloseInspectorDock,
@@ -300,6 +302,16 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
     const ink = props.document?.ink;
     const toolbarVisible = !documentTooNew && (showToolbar ?? !readonly);
     const attributeSetterVisible = !documentTooNew && (showAttributeSetter ?? !readonly);
+    // 后台画布显式关闭两组控件。只读造成的隐藏仍需保留笔迹草稿与离开保护。
+    const hideInkLayer = showToolbar === false && showAttributeSetter === false;
+    const prevToolbarVisibleRef = useRef(toolbarVisible);
+    useEffect(() => {
+      const wasVisible = prevToolbarVisibleRef.current;
+      prevToolbarVisibleRef.current = toolbarVisible;
+      if (!wasVisible || toolbarVisible) return;
+      board.releaseTemporaryHand();
+      if (board.isCreating()) board.setActiveTool(SELECT_TOOL_ID);
+    }, [board, toolbarVisible]);
 
     // 引用
     const containerRef = useRef<HTMLDivElement>(null);
@@ -968,7 +980,7 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
                       >
                         <div className="relative h-full w-full">
                           {toolbarVisible && !ink ? (
-                            <Toolbar />
+                            <Toolbar rightInset={toolbarRightInset} />
                           ) : documentTooNew ? (
                             <ReadonlyNotice onUpgradeApp={props.onUpgradeApp} />
                           ) : null}
@@ -976,10 +988,13 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
                             <CreateToolHint visible={toolbarVisible} avoidRef={statusBarRef} />
                           )}
                           {toolbarVisible && !ink && <HandwriteToolBar />}
-                          {ink &&
-                            !isPresentationMode &&
-                            !documentTooNew &&
-                            showToolbar !== false && <ink.Layer readonly={!!readonly} />}
+                          {ink && !isPresentationMode && !documentTooNew && !hideInkLayer && (
+                            <ink.Layer
+                              readonly={!!readonly}
+                              showToolbar={toolbarVisible}
+                              toolbarRightInset={toolbarRightInset}
+                            />
+                          )}
 
                           {/* 只裁剪平移余量，避免浏览器为显示文字光标滚动舞台，导致指针与画面错位。 */}
                           <div

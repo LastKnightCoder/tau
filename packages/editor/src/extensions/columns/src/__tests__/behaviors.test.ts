@@ -1,14 +1,27 @@
+import { act, createElement, createRef } from "react";
+import { createRoot } from "react-dom/client";
 import { createEditor, Editor, Node, Transforms, type Descendant, type Element } from "slate";
-import { describe, expect, it } from "vitest";
-import { consoleErrorReporter } from "@tau/editor";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  Editor as TauEditor,
+  consoleErrorReporter,
+  createEditorKit,
+  type EditorProps,
+  type EditorRef,
+} from "@tau/editor";
 
 import { createCircuitBreaker, withElementBehaviors } from "../../../../core/kit/extensionGuard";
+import columnsExtension, { columnExtension } from "../index";
 import { withColumnEditing } from "../editing";
 import { columnBehaviors, columnsBehaviors } from "../behaviors";
 import {
   addColumn,
   columnsSideDropHandler,
   equalizeColumns,
+  exitColumnsDown,
+  focusAdjacentColumn,
+  insertParagraphAfterColumns,
+  isColumnEmpty,
   removeColumn,
   resizeAdjacentColumns,
   splitBlockIntoColumns,
@@ -230,4 +243,164 @@ it("直接落入布局的正文和行内链接规范化后仍可读", () => {
   const group = editor.children[0] as ColumnsElement;
   expect(group.children.map(n => Node.string(n))).toEqual(["甲", "乙"]);
   expect([...Node.elements(group)].some(([n]) => n.type === "link")).toBe(true);
+});
+
+describe("分栏空态判定与底部/列间导航", () => {
+  it("isColumnEmpty 仅在列内只有单个空段落时返回 true", () => {
+    const editor = createColumnsTestEditor([
+      cols([col([p("")]), col([p("有字")]), col([p(""), p("")])]),
+    ]);
+    const group = editor.children[0] as ColumnsElement;
+    expect(isColumnEmpty(editor, group.children[0])).toBe(true);
+    expect(isColumnEmpty(editor, group.children[1])).toBe(false);
+    expect(isColumnEmpty(editor, group.children[2])).toBe(false);
+  });
+
+  it("insertParagraphAfterColumns 在末块或非空块前插入新段，并复用紧邻的空段落", () => {
+    const editor = createColumnsTestEditor([cols([col([p("左")]), col([p("右")])])]);
+    expect(insertParagraphAfterColumns(editor, [0])).toEqual([1]);
+    expect(editor.children).toHaveLength(2);
+    expect(editor.children[1]).toMatchObject({ type: "paragraph" });
+    expect(editor.selection?.anchor).toEqual({ path: [1, 0], offset: 0 });
+
+    // 紧邻已有空段落时直接聚焦复用，不重复堆叠空行
+    Transforms.select(editor, Editor.start(editor, [0, 0]));
+    expect(insertParagraphAfterColumns(editor, [0])).toEqual([1]);
+    expect(editor.children).toHaveLength(2);
+    expect(editor.selection?.anchor).toEqual({ path: [1, 0], offset: 0 });
+
+    // 紧邻为非空段落时在中间插入新空段落
+    Transforms.insertText(editor, "下文", { at: [1, 0] });
+    expect(insertParagraphAfterColumns(editor, [0])).toEqual([1]);
+    expect(editor.children).toHaveLength(3);
+    expect(Node.string(editor.children[1])).toBe("");
+    expect(Node.string(editor.children[2])).toBe("下文");
+  });
+
+  it("exitColumnsDown 有后续块时直接跳入后续块，末块时追加新段", () => {
+    const withNext = createColumnsTestEditor([cols([col([p("左")]), col([p("右")])]), p("后续")]);
+    expect(exitColumnsDown(withNext, [0])).toBe(true);
+    expect(withNext.children).toHaveLength(2);
+    expect(withNext.selection?.anchor).toEqual({ path: [1, 0], offset: 0 });
+
+    const atEnd = createColumnsTestEditor([cols([col([p("左")]), col([p("右")])])]);
+    expect(exitColumnsDown(atEnd, [0])).toBe(true);
+    expect(atEnd.children).toHaveLength(2);
+    expect(Node.string(atEnd.children[1])).toBe("");
+    expect(atEnd.selection?.anchor).toEqual({ path: [1, 0], offset: 0 });
+  });
+
+  it("focusAdjacentColumn 在相邻列间切换并在首尾边界返回 false", () => {
+    const editor = createColumnsTestEditor([cols([col([p("")]), col([p("")]), col([p("")])])]);
+    expect(focusAdjacentColumn(editor, [0, 0], -1)).toBe(false);
+    expect(focusAdjacentColumn(editor, [0, 0], 1)).toBe(true);
+    expect(editor.selection?.anchor).toEqual({ path: [0, 1, 0, 0], offset: 0 });
+    expect(focusAdjacentColumn(editor, [0, 1], 1)).toBe(true);
+    expect(editor.selection?.anchor).toEqual({ path: [0, 2, 0, 0], offset: 0 });
+    expect(focusAdjacentColumn(editor, [0, 2], 1)).toBe(false);
+    expect(focusAdjacentColumn(editor, [0, 2], -1)).toBe(true);
+    expect(editor.selection?.anchor).toEqual({ path: [0, 1, 0, 0], offset: 0 });
+  });
+});
+
+describe("分栏编辑器交互", () => {
+  let dispose: () => Promise<void>;
+  afterEach(async () => dispose());
+
+  async function mount(initValue: Descendant[], hotkeyConfigs?: EditorProps["hotkeyConfigs"]) {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const ref = createRef<EditorRef>();
+    const kit = createEditorKit({ extensions: [columnsExtension, columnExtension] });
+    dispose = async () => {
+      await act(async () => root.unmount());
+      host.remove();
+    };
+    await act(async () => {
+      root.render(
+        createElement(TauEditor, { ref, kit, readonly: false, initValue, hotkeyConfigs })
+      );
+    });
+    if (!ref.current) throw new Error("分栏编辑器未挂载");
+    return ref.current;
+  }
+
+  it("columnsExtension 自带全部热键对应命令，且 focus 仅在显式请求时追加末尾段落", async () => {
+    const view = await mount([cols([col([p("左")]), col([p("右")])])]);
+    const commandIds = new Set((columnsExtension.commands ?? []).map(command => command.id));
+    for (const hotkey of columnsExtension.hotkeys ?? []) {
+      expect(commandIds.has(hotkey.command)).toBe(true);
+    }
+    const editor = view.getEditor();
+    await act(async () => view.focus());
+    expect(editor.children).toHaveLength(1);
+
+    await act(async () => view.focus({ ensureTrailingParagraph: true }));
+    expect(editor.children).toHaveLength(2);
+    expect(editor.children[1]).toMatchObject({ type: "paragraph" });
+    expect(editor.selection?.anchor).toEqual({ path: [1, 0], offset: 0 });
+  });
+
+  // 跨栏复制时，Slate 曾把空栏占位符和底部按钮一起写入对外剪贴板。
+  it("跨过空栏复制时纯文本与 HTML 正文只含选中的内容", async () => {
+    const view = await mount([p("甲"), cols([col([p("乙")]), col([p("")])]), p("丙")]);
+    const editor = view.getEditor();
+    await act(async () => Transforms.select(editor, Editor.range(editor, [])));
+    const data = new Map<string, string>();
+    editor.setFragmentData(
+      {
+        setData: (key, value) => {
+          data.set(key, value);
+        },
+        getData: key => data.get(key) ?? "",
+      } as DataTransfer,
+      "copy"
+    );
+    const html = new DOMParser().parseFromString(data.get("text/html") ?? "", "text/html");
+    expect(data.get("text/plain")?.replace(/\s/g, "")).toBe("甲乙丙");
+    expect(html.body.textContent?.replace(/\s/g, "")).toBe("甲乙丙");
+  });
+
+  // 日记和聊天输入框的发送快捷键曾被分栏提前消费。
+  it("Mod+Enter 先交给宿主发送，宿主放行时才在分栏下方插入段落", async () => {
+    let send = true;
+    const view = await mount(
+      [cols([col([p("左")]), col([p("右")])])],
+      [
+        {
+          hotKey: ["enter", "mod+enter"],
+          action: (_, event) => {
+            if (send) event.preventDefault();
+          },
+        },
+      ]
+    );
+    const editor = view.getEditor();
+    const target = view.getEditableElement();
+    if (!target) throw new Error("编辑区未挂载");
+    Object.defineProperty(target, "isContentEditable", { value: true });
+    const press = () =>
+      act(async () => {
+        const allowed = target.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            keyCode: 13,
+            which: 13,
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+        expect(allowed).toBe(false);
+      });
+    await act(async () => view.focus());
+    await press();
+    expect(editor.selection?.anchor.path).toEqual([0, 1, 0, 0]);
+    expect(editor.children).toHaveLength(1);
+    send = false;
+    await press();
+    expect(editor.selection?.anchor.path).toEqual([1, 0]);
+    expect(editor.children[1]).toMatchObject({ type: "paragraph" });
+  });
 });

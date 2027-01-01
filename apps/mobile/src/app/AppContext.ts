@@ -4,6 +4,7 @@
 import { createContext, useContext } from "react";
 import type {
   CardsOverviewResponse,
+  DeleteDatabaseResponse,
   ResourceSyncActionResponse,
   ResourceSyncStartOptions,
   SyncActionResponse,
@@ -27,6 +28,7 @@ export type AppContextValue = {
   }) => Promise<CardsOverviewResponse | null>;
   handleDeleteCard: (cardId: number) => Promise<void>;
   handleCreateDatabase: (name: string) => Promise<void>;
+  handleDeleteDatabase: (name: string, targetId: string) => Promise<DeleteDatabaseResponse>;
   handleRecoverDatabase: (database: string, detail: string) => Promise<void>;
   handleSwitchDatabase: (name: string, options?: { report?: boolean }) => Promise<void>;
   handleSaveSetting: () => Promise<void>;

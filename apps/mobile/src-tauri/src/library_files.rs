@@ -3,7 +3,7 @@ use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn library_dir(root: &Path, name: &str) -> PathBuf {
+pub(crate) fn library_dir(root: &Path, name: &str) -> PathBuf {
     root.join("libraries")
         .join(crate::chunked_sync::hash(name.as_bytes()))
 }
@@ -134,7 +134,9 @@ pub fn create(
 ) -> Result<(), String> {
     let destination = library_dir(root, name);
     let legacy = root.join(name);
-    if destination.exists()
+    crate::database::delete_database::check_available(root, name)?;
+    if crate::setting::resolve_database_path_at(root, name)? != legacy
+        || destination.exists()
         || (legacy.exists()
             && (!name.ends_with(".index.db") || database_kind(&legacy)? != DatabaseKind::Index))
     {

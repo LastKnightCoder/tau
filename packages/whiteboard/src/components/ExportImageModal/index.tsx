@@ -1,4 +1,5 @@
 import { useImageExportI18n, type ImageExportTranslate } from "../../export-i18n";
+import { exportBoardPdf } from "../../utils/exportPdf";
 import { missingExportElements } from "../../utils/visualExport";
 /**
  * 导出为图片：预览 + 背景 / 放大倍数 / 边距。
@@ -19,6 +20,9 @@ import { useBoardCapture } from "../../hooks/useBoardCapture";
 import type { BoardElement } from "../../types";
 import { Field, Seg, Slider } from "../../chrome";
 import {
+  DEFAULT_EXPORT_PADDING,
+  defaultExportScale,
+  type ExportFormat,
   ExportImageAction,
   ExportImageBackgroundMode,
   createExportFilename,
@@ -28,6 +32,7 @@ import {
 } from "../../utils";
 
 interface ExportImageModalProps {
+  desktop: boolean;
   captureBlob: import("../../hooks/useBoardCapture").CaptureBlob;
   open: boolean;
   onClose: () => void;
@@ -64,11 +69,12 @@ const ExportImageModal = (props: ExportImageModalProps) => {
   const themeKey = useThemeStore(s => s.theme);
   const { capture, layer } = useBoardCapture(board, props.captureBlob);
 
+  const [selectedFormat, setFormat] = useState<ExportFormat>("png");
   const [background, setBackground] = useState<ExportImageBackgroundMode>(
     isDark ? "dark" : "light"
   );
-  const [scale, setScale] = useState<number>(window.devicePixelRatio || 1);
-  const [padding, setPadding] = useState<number>(30);
+  const [scale, setScale] = useState(defaultExportScale);
+  const [padding, setPadding] = useState(DEFAULT_EXPORT_PADDING);
   const [exporting, setExporting] = useState(false);
   const [allowPlaceholders, setAllowPlaceholders] = useState(false);
 
@@ -76,9 +82,10 @@ const ExportImageModal = (props: ExportImageModalProps) => {
 
   useEffect(() => {
     if (!open) return;
+    setFormat("png");
     setBackground(isDark ? "dark" : "light");
-    setScale(window.devicePixelRatio || 1);
-    setPadding(30);
+    setScale(defaultExportScale());
+    setPadding(DEFAULT_EXPORT_PADDING);
     setAllowPlaceholders(false);
   }, [open, isDark]);
 
@@ -95,6 +102,10 @@ const ExportImageModal = (props: ExportImageModalProps) => {
     return lastPreviewRef.current;
   }, [open, board, exportAction, selectedElementIds]);
 
+  const format = exportAction === "selection" && selectedFormat === "pdf" ? "png" : selectedFormat;
+  const pdf = format === "pdf";
+  const formats: ExportFormat[] =
+    exportAction === "selection" ? ["png", "svg"] : ["png", "svg", "pdf"];
   const modalTitle = useMemo(() => {
     return exportAction === "selection"
       ? t("imageExport.selectionTitle")
@@ -104,41 +115,50 @@ const ExportImageModal = (props: ExportImageModalProps) => {
   const handleExport = useMemoizedFn(async () => {
     if (exporting) return;
 
-    const sourceElements = resolveExportElements({
+    const elements = resolveExportElements({
       board,
       action: exportAction,
       selectedElementIds,
     });
-    const elements = sourceElements;
 
-    if (elements.length === 0) {
+    if (!pdf && elements.length === 0) {
       const key =
         exportAction === "selection" ? "imageExport.emptySelection" : "imageExport.emptyBoard";
       toast.warning(() => t(key));
       return;
     }
 
+    const valid = board.captureSubmission();
     setExporting(true);
     try {
       const themeMode = background === "transparent" ? undefined : background;
-      const blob = await capture({
+      const options = {
         allowPlaceholders,
-        elements,
+        requireImages: format !== "png",
         padding,
         backgroundColor: resolveExportBackgroundColor(background),
         themeMode,
-        isolateSelection: true,
-        dpr: scale,
-        type: "png",
-        quality: 0.95,
-      });
+      };
+      const blob =
+        format === "pdf"
+          ? await exportBoardPdf(board, capture, options)
+          : await capture({
+              ...options,
+              elements,
+              isolateSelection: true,
+              dpr: format === "svg" ? 1 : scale,
+              type: format,
+              quality: 0.95,
+            });
       if (!blob) {
         toast.error(() => t("imageExport.rangeFailed"));
         return;
       }
 
-      downloadBlobAsFile(blob, createExportFilename(exportAction));
-      toast.success(() => t("imageExport.success"));
+      if (format === "svg" && (!valid() || !blob.size || blob.type !== "image/svg+xml"))
+        throw new Error("SVG 导出失败");
+      downloadBlobAsFile(blob, createExportFilename(exportAction, format));
+      toast.success(() => t(pdf ? "imageExport.pdfSuccess" : "imageExport.success"));
       onClose();
     } catch (error) {
       console.error("Export whiteboard image failed:", error);
@@ -162,22 +182,25 @@ const ExportImageModal = (props: ExportImageModalProps) => {
         onAfterClose={props.onAfterClose}
         title={modalTitle}
         subtitle={
-          exportAction === "selection"
-            ? t("imageExport.selected", { count: previewElements.length })
-            : t("imageExport.all")
+          pdf
+            ? t("imageExport.pages")
+            : exportAction === "selection"
+              ? t("imageExport.selected", { count: previewElements.length })
+              : t("imageExport.all")
         }
         width={440}
         locked={exporting}
         footer={
           <>
-            {missingExportElements(board, previewElements).length > 0 && (
+            {(pdf || missingExportElements(board, previewElements).length > 0) && (
               <label className="text-tau-sm text-ink-2 flex items-center gap-2">
                 <input
                   type="checkbox"
+                  disabled={exporting}
                   checked={allowPlaceholders}
                   onChange={event => setAllowPlaceholders(event.target.checked)}
                 />
-                {t("imageExport.placeholders")}
+                {t(pdf ? "imageExport.pdfPlaceholders" : "imageExport.placeholders")}
               </label>
             )}
             <Button variant="secondary" size="sm" disabled={exporting} onClick={onClose}>
@@ -197,53 +220,67 @@ const ExportImageModal = (props: ExportImageModalProps) => {
         }
       >
         <DialogBody>
-          <div className="flex flex-col gap-4">
-            {/* 预览：透明背景用棋盘格示意 */}
-            <div
-              className="bg-page ring-line-1 rounded-tau-md grid h-[170px] place-items-center overflow-hidden ring-1 ring-inset"
-              style={previewBackground ? undefined : CHECKER_STYLE}
-            >
+          <fieldset disabled={exporting} className="flex flex-col gap-4">
+            {props.desktop && (
+              <Field label={t("imageExport.format")}>
+                <Seg
+                  label={t("imageExport.format")}
+                  options={formats.map(value => ({ value, label: value.toUpperCase() }))}
+                  value={format}
+                  onChange={value => {
+                    setFormat(value);
+                    setAllowPlaceholders(false);
+                  }}
+                />
+              </Field>
+            )}
+            {!pdf && (
               <div
-                data-theme={previewThemeMode ? themeKey : undefined}
-                data-mode={previewThemeMode ?? undefined}
-                className={cn(
-                  "relative rounded-[6px] transition-[padding] duration-150",
-                  previewBackground && "shadow-lift",
-                  previewThemeMode === "dark" && "dark"
-                )}
-                style={{
-                  width: PREVIEW_W,
-                  height: PREVIEW_H,
-                  padding: previewInset,
-                  background: previewBackground ?? "transparent",
-                }}
+                className="bg-page ring-line-1 rounded-tau-md grid h-[170px] place-items-center overflow-hidden ring-1 ring-inset"
+                style={previewBackground ? undefined : CHECKER_STYLE}
               >
-                {previewElements.length > 0 ? (
-                  <ThemeOverrideContext.Provider value={previewThemeMode}>
-                    <PageSchematic
-                      definitions={board.extensions?.getElementDefinitions()}
-                      isBuiltin={element =>
-                        board.extensions?.isHostElement(element.type) === true &&
-                        !board.extensions.unknownElementReason(element)
-                      }
-                      resolveDefinition={element => {
-                        const entry = board.document?.resolveElementDefinition?.(
-                          element.contractId
-                        );
-                        return entry?.access !== "none" ? entry?.element : undefined;
-                      }}
-                      elements={previewElements}
-                      aspect={previewAspect}
-                      className="size-full"
-                    />
-                  </ThemeOverrideContext.Provider>
-                ) : (
-                  <span className="text-ink-3 grid size-full place-items-center text-[12px]">
-                    {t("imageExport.emptySelection")}
-                  </span>
-                )}
+                <div
+                  data-theme={previewThemeMode ? themeKey : undefined}
+                  data-mode={previewThemeMode ?? undefined}
+                  className={cn(
+                    "relative rounded-[6px] transition-[padding] duration-150",
+                    previewBackground && "shadow-lift",
+                    previewThemeMode === "dark" && "dark"
+                  )}
+                  style={{
+                    width: PREVIEW_W,
+                    height: PREVIEW_H,
+                    padding: previewInset,
+                    background: previewBackground ?? "transparent",
+                  }}
+                >
+                  {previewElements.length > 0 ? (
+                    <ThemeOverrideContext.Provider value={previewThemeMode}>
+                      <PageSchematic
+                        definitions={board.extensions?.getElementDefinitions()}
+                        isBuiltin={element =>
+                          board.extensions?.isHostElement(element.type) === true &&
+                          !board.extensions.unknownElementReason(element)
+                        }
+                        resolveDefinition={element => {
+                          const entry = board.document?.resolveElementDefinition?.(
+                            element.contractId
+                          );
+                          return entry?.access !== "none" ? entry?.element : undefined;
+                        }}
+                        elements={previewElements}
+                        aspect={previewAspect}
+                        className="size-full"
+                      />
+                    </ThemeOverrideContext.Provider>
+                  ) : (
+                    <span className="text-ink-3 grid size-full place-items-center text-[12px]">
+                      {t("imageExport.emptySelection")}
+                    </span>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
 
             <div>
               <Field label={t("imageExport.background")}>
@@ -254,17 +291,19 @@ const ExportImageModal = (props: ExportImageModalProps) => {
                   onChange={value => setBackground(value)}
                 />
               </Field>
-              <Field label={t("imageExport.scale")}>
-                <Slider
-                  label={t("imageExport.scale")}
-                  value={scale}
-                  min={0.5}
-                  max={4}
-                  step={0.25}
-                  format={v => `${Number(v.toFixed(2))}×`}
-                  onChange={value => setScale(Number(value) || 1)}
-                />
-              </Field>
+              {format === "png" && (
+                <Field label={t("imageExport.scale")}>
+                  <Slider
+                    label={t("imageExport.scale")}
+                    value={scale}
+                    min={0.5}
+                    max={4}
+                    step={0.25}
+                    format={v => `${Number(v.toFixed(2))}×`}
+                    onChange={value => setScale(Number(value) || 1)}
+                  />
+                </Field>
+              )}
               <Field label={t("imageExport.padding")}>
                 <Slider
                   label={t("imageExport.padding")}
@@ -276,7 +315,7 @@ const ExportImageModal = (props: ExportImageModalProps) => {
                 />
               </Field>
             </div>
-          </div>
+          </fieldset>
         </DialogBody>
       </Dialog>
 

@@ -550,6 +550,19 @@ pub fn ensure_database_entry(setting: &mut Value, db_name: &str) -> bool {
     !exists
 }
 
+pub fn remove_database_entry(setting: &mut Value, db_name: &str) -> bool {
+    let items = get_database_items(setting);
+    let original_len = items.len();
+    let kept: Vec<DatabaseItem> = items.into_iter().filter(|db| db.name != db_name).collect();
+    let removed = kept.len() != original_len;
+    if removed {
+        if let Some(database) = setting.get_mut("database") {
+            database["databases"] = serde_json::to_value(kept).unwrap_or_else(|_| json!([]));
+        }
+    }
+    removed
+}
+
 pub fn set_database_version(setting: &mut Value, db_name: &str, version: u64) {
     let mut items = get_database_items(setting);
     if let Some(db) = items.iter_mut().find(|db| db.name == db_name) {
@@ -626,6 +639,8 @@ pub fn write_setting_json(app: AppHandle, payload: String) -> SettingWriteRespon
         };
     }
 
+    // 删除持有索引调度锁时会写设置，提交后先释放设置锁再通知索引。
+    drop(_guard);
     let next_fingerprint = resolve_embedding_fingerprint_for_setting(&normalized);
     if previous_fingerprint != next_fingerprint {
         let db_name = get_active_database_name(&normalized);
@@ -648,6 +663,8 @@ pub fn write_setting_json(app: AppHandle, payload: String) -> SettingWriteRespon
 #[tauri::command]
 pub fn bootstrap_app(app: AppHandle) -> Result<BootstrapResponse, String> {
     let app_dir = resolve_app_dir(&app)?;
+    let catalog = crate::database::delete_database::lock_catalog()?;
+    crate::database::delete_database::recover_pending(&app_dir)?;
     let setting_path = resolve_setting_path(&app)?;
     let mut setting = load_or_init_setting(&app)?;
     let mut active_database = get_active_database_name(&setting);
@@ -683,6 +700,10 @@ pub fn bootstrap_app(app: AppHandle) -> Result<BootstrapResponse, String> {
     let missing: Vec<_> = crate::library_files::managed_names(&app_dir)?
         .into_iter()
         .filter(|name| !items.iter().any(|db| &db.name == name))
+        .filter(|name| {
+            resolve_database_path_at(&app_dir, name)
+                .is_ok_and(|path| path == crate::library_files::main_path(&app_dir, name))
+        })
         .collect();
     if !missing.is_empty() {
         setting = mutate_setting_value(&app, |current| {
@@ -692,6 +713,7 @@ pub fn bootstrap_app(app: AppHandle) -> Result<BootstrapResponse, String> {
             Ok(current.clone())
         })?;
     }
+    drop(catalog);
     crate::logger::init(&app);
     crate::database::ensure_database_file(&app, &active_database)?;
     crate::database::trigger_reconcile_for_database(&app, &active_database);

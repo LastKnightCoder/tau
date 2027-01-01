@@ -58,6 +58,7 @@ const RPC_PASSTHROUGH = new Set<string>([
   COMPANION_METHODS.videoInspect,
   COMPANION_METHODS.videoImport,
   COMPANION_METHODS.videoOpen,
+  COMPANION_METHODS.videoCaptions,
   COMPANION_METHODS.pluginsOpen,
   COMPANION_METHODS.notebookList,
   COMPANION_METHODS.notebookBatchImport,
@@ -129,6 +130,8 @@ export interface LibraryOpener {
 const PAGE_TOOL_TIMEOUT_MS = 90_000;
 const PAGE_EXCERPT_TIMEOUT_MS = 12_000;
 const IMAGE_FETCH_TIMEOUT_MS = 120_000;
+const TEXT_FETCH_TIMEOUT_MS = 15_000;
+const TEXT_FETCH_MAX_BYTES = 4 * 1024 * 1024;
 const ALLOWED_IMAGE_MIME = /^image\/(?:png|jpeg|jpg|webp|gif)$/i;
 /** 对话可能很长（模型思考 + 工具），start 只等受理，不等回答 */
 const RPC_TIMEOUT_MS = 60_000;
@@ -206,6 +209,89 @@ async function fetchImageDataUrl(rawUrl: string): Promise<FetchedImageResult> {
     clearTimeout(timer);
     await reader?.cancel().catch(() => undefined);
     reader?.releaseLock();
+  }
+}
+
+async function fetchRemoteText(rawUrl: string): Promise<string> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("字幕地址无效");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("只支持 http(s) 地址");
+  }
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, TEXT_FETCH_TIMEOUT_MS);
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  try {
+    const response = await fetch(parsed.href, {
+      credentials: "include",
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`拉取失败（HTTP ${response.status}）`);
+    if (Number(response.headers.get("content-length")) > TEXT_FETCH_MAX_BYTES) {
+      throw new Error("内容超出读取上限");
+    }
+    if (!response.body) return "";
+    reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > TEXT_FETCH_MAX_BYTES) throw new Error("内容超出读取上限");
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder("utf-8").decode(bytes);
+  } catch (error) {
+    controller.abort();
+    if (timedOut) throw new Error("拉取超时");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    await reader?.cancel().catch(() => undefined);
+    reader?.releaseLock();
+  }
+}
+
+async function captureVisibleTabFor(tabId: number | undefined): Promise<string> {
+  if (
+    typeof tabId !== "number" ||
+    typeof chrome === "undefined" ||
+    !chrome.tabs?.captureVisibleTab
+  ) {
+    throw new Error("当前浏览器环境不支持截屏");
+  }
+  // captureVisibleTab 只能指定窗口，截取期间即使切走又切回也必须丢弃。
+  const { windowId, active } = await chrome.tabs.get(tabId);
+  if (!active || typeof windowId !== "number") throw new Error("标签页已切换");
+  let changed = false;
+  const onActivated = (info: chrome.tabs.OnActivatedInfo) => {
+    if (info.windowId === windowId || info.tabId === tabId) changed = true;
+  };
+  chrome.tabs.onActivated.addListener(onActivated);
+  try {
+    const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: "jpeg", quality: 88 });
+    const current = await chrome.tabs.get(tabId);
+    if (changed || !current.active || current.windowId !== windowId)
+      throw new Error("标签页已切换");
+    if (!dataUrl) throw new Error("未能截取当前标签页画面");
+    return dataUrl;
+  } finally {
+    chrome.tabs.onActivated.removeListener(onActivated);
   }
 }
 
@@ -573,6 +659,10 @@ export class CompanionHub {
         return this.listOpenPages(port, params);
       case "pages.readExcerpt":
         return this.readPageExcerpt(params);
+      case "video.fetchText":
+        return fetchRemoteText((params as { url: string }).url);
+      case "video.captureVisibleTab":
+        return captureVisibleTabFor(this.ports.get(port)?.tabId);
       case "rpc": {
         const request = params as { method: string; params?: unknown };
         if (!RPC_PASSTHROUGH.has(request.method))

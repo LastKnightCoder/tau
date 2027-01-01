@@ -178,6 +178,10 @@ Board（数据内核：Operation / undo / 事件总线；阶段 A 未改动，�
 
 文件与剪贴板共用[导入预检](/packages/whiteboard/src/collaboration/transfer.ts)。需要登记附件时先以临时引用校验候选，再用目标文档的实际引用重新规划。每次读写之间和提交前核对画布、页面和权限。手写适配器只解释已知契约，按[显示时的规则](/packages/whiteboard/src/ink/stroke-data.ts)核对压感分段和块内笔。托管原件按目标引用逐件核对摘要、采样行与索引，未提交的文件不进入视口缓存。正常开板仍按需解码。
 
+### 图片与多页 PDF
+
+桌面宿主在 `createExportExtension` 中开启选区 PNG 复制、SVG 和整板 PDF。复制命令与图片窗口按画布层序解析目标子树，共用 [离屏渲染](/packages/whiteboard/src/hooks/useBoardCapture.tsx)，不挂载辅助层。SVG 保留内嵌网页内容。PDF 通过文档绑定取得当前可见页序，在同一模型上单独建立只读绑定与画布，沿用源画布的扩展声明和宿主服务，不激活交互扩展。逐页解析引用、准备原笔和媒体，按内容比例将位图写入 PDF，保留空页。文档修订变化或来源失效时停止，全部生成后才发起下载。无文档绑定的画布只导出一页。
+
 ### 可编辑文件包
 
 `exportFile` 生成 `.tau-board.zip`，包含当前 transfer 数据 `board.json`、带格式身份与版本的 `manifest.json` 和 `assets/` 原始文件；ZIP 编解码仅在文件操作时加载。资源按不透明引用去重，清单记录引用到包内路径、原始名称、MIME 和字节数的映射，公网 URL 和外部实体仍保留引用。白板数据上限 32 MiB，清单上限 4 MiB，单个附件上限 1 GiB、合计 4 GiB，文件数至多 4096；预算由 `WHITEBOARD_FILE_LIMITS` 声明，与协作服务器附件配额分开。

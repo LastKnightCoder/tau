@@ -173,6 +173,93 @@ it("进入和退出全屏保留同一画布实例，退出后返回原嵌入位�
   }
 });
 
+it("可编辑嵌入白板支持收起与展开工具栏并持久化状态，全屏期间自动展开", async () => {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container),
+    ref = createRef<EditorRef>();
+  const kit = createEditorKit({ extensions: [whiteboardExtension] });
+  io.renders.mockClear();
+  try {
+    await act(async () =>
+      root.render(
+        <I18nRuntimeProvider runtime={desktopI18n}>
+          <DndProvider backend={HTML5Backend}>
+            <Editor
+              ref={ref}
+              kit={kit}
+              readonly={false}
+              initValue={[
+                {
+                  type: "whiteboard",
+                  id: "toggle-toolbar-embed",
+                  height: 400,
+                  whiteboardContentId: 15,
+                  children: [{ type: "formatted", text: "" }],
+                },
+              ]}
+            />
+          </DndProvider>
+        </I18nRuntimeProvider>
+      )
+    );
+    const editor = ref.current?.getEditor();
+    const canvas = container.querySelector("[data-embedded-canvas]");
+    if (!editor || !canvas) throw new Error("Embedded canvas unavailable");
+
+    const latestProps = () => io.renders.mock.calls.at(-1)?.[0];
+    const toolbarButton = () =>
+      canvas.parentElement?.querySelector<HTMLButtonElement>("button[aria-pressed]") ?? null;
+    const fullscreenButton = () =>
+      canvas.parentElement?.querySelector<HTMLButtonElement>("button:not([aria-pressed])") ?? null;
+
+    // 默认完整展开，避让右上角胶囊后在剩余空间内居中
+    expect(latestProps()?.showToolbar).not.toBe(false);
+    expect(latestProps()?.showStatusBar).toBe(true);
+    expect(latestProps()?.toolbarRightInset).toBeGreaterThan(0);
+    expect(toolbarButton()?.getAttribute("aria-pressed")).toBe("true");
+
+    // 点击收起工具栏并持久化到节点
+    await act(async () => toolbarButton()?.click());
+    expect(editor.children[0]).toMatchObject({ type: "whiteboard", toolbarCollapsed: true });
+    expect(latestProps()?.showToolbar).toBe(false);
+    expect(latestProps()?.showStatusBar).toBe(false);
+    expect(toolbarButton()?.getAttribute("aria-pressed")).toBe("false");
+
+    // 收起态进入全屏仍自动居中展开完整工具栏与状态栏
+    await act(async () => fullscreenButton()?.click());
+    expect(latestProps()?.showToolbar).not.toBe(false);
+    expect(latestProps()?.showStatusBar).toBe(true);
+    expect(latestProps()?.toolbarRightInset).toBeUndefined();
+    expect(toolbarButton()).toBeNull();
+
+    // 退出全屏恢复内嵌收起状态
+    await act(async () => fullscreenButton()?.click());
+    expect(latestProps()?.showToolbar).toBe(false);
+    expect(latestProps()?.showStatusBar).toBe(false);
+    expect(latestProps()?.toolbarRightInset).toBeGreaterThan(0);
+    expect(toolbarButton()?.getAttribute("aria-pressed")).toBe("false");
+
+    // 再次点击展开恢复完整工具栏与状态栏
+    await act(async () => toolbarButton()?.click());
+    expect(editor.children[0]).toMatchObject({ type: "whiteboard", toolbarCollapsed: false });
+    expect(latestProps()?.showToolbar).not.toBe(false);
+    expect(latestProps()?.showStatusBar).toBe(true);
+    expect(toolbarButton()?.getAttribute("aria-pressed")).toBe("true");
+
+    // 演示模式期间隐藏右上角胶囊，退出后恢复
+    await act(async () => latestProps()?.onPresentationModeChange?.(true));
+    expect(toolbarButton()).toBeNull();
+    expect(fullscreenButton()).toBeNull();
+    await act(async () => latestProps()?.onPresentationModeChange?.(false));
+    expect(toolbarButton()?.getAttribute("aria-pressed")).toBe("true");
+    expect(fullscreenButton()).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it("从块菜单引用带缩略图的白板时可选中白板并插入当前页", async () => {
   // 无封面且首页有内容时，选择器会在独立弹窗中查询缩略图所需的元素定义。
   const preview = { ...page, data: { ...page.data, children: [{ id: "box", type: "rect" }] } };

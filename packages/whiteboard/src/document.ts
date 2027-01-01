@@ -27,6 +27,12 @@ export interface WhiteboardDocumentBinding {
     style: import("./utils/HandwriteUtil").HandwriteStyle
   ): void;
   cancelStroke?(id: string): void;
+  createPageExport?(): {
+    binding: WhiteboardDocumentBinding;
+    pageIds: readonly string[];
+    showPage(id: string): Promise<void>;
+    check(): void;
+  };
   exportFile?(ids?: readonly string[]): Promise<Blob>;
   importFile?(file: Blob, allPages?: boolean): Promise<readonly string[]>;
   exportTransfer?(

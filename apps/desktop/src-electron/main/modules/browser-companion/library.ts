@@ -43,6 +43,7 @@ import { contentExecutor } from "../../services/content-execution";
 import { assertContentNodes } from "@tau/plugins/content-input";
 import { listArchivesForUrls } from "./clip-archives";
 import { topRecentTags } from "./clip-targets";
+import { materializeInlineNoteImages } from "./note-images";
 import { ensureNormalizedWebPageUrls } from "./url-migration";
 
 /** 笔记节点序列化后的上限 */
@@ -335,15 +336,20 @@ export async function saveNote(raw: unknown): Promise<NoteSaveResult> {
   const db = currentDatabase();
   const title = WebPageTable.previewTouchTitle(db, url, pageTitle) || url;
 
+  const checkDb = () => {
+    if (!db.open || databaseModule.getCurrentDatabase() !== db)
+      throw new Error("准备笔记期间资料库已切换，请重新保存");
+  };
+  const materialized = await materializeInlineNoteImages(db, content, checkDb);
   const document = await prepareReplicaContentInput(
     db,
     (await contentExecutor.execute({
       operation: "prepare-content",
-      input: { nodes: [...structuredClone(content), sourceParagraph(title, url)] as never },
-    })) as Pick<IContent, "content" | "contracts">
+      input: { nodes: [...materialized, sourceParagraph(title, url)] as never },
+    })) as Pick<IContent, "content" | "contracts">,
+    checkDb
   );
-  if (!db.open || databaseModule.getCurrentDatabase() !== db)
-    throw new Error("准备笔记期间资料库已切换，请重新保存");
+  checkDb();
   const card = db.transaction(() => {
     WebPageTable.touch(db, url, pageTitle);
     const created = CardTable.createCard(db, { ...document, count: 0, tags, isTop });

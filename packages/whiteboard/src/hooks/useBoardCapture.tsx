@@ -22,6 +22,7 @@ import { useThemeStore } from "@tau/themes/react";
 import Board from "../Board";
 import BoardContent from "../components/BoardContent";
 import {
+  BoardContext,
   BoardStateContext,
   SelectionContext,
   StaticSelectionContext,
@@ -35,10 +36,13 @@ import {
   type CaptureRegion,
   type CaptureTarget,
 } from "../utils/ExportImageUtil";
+import { WhiteboardAPIProvider } from "../extensions/context";
 import useTheme from "./useTheme";
 import { isInteriorConnectElement } from "../utils/ConnectPointUtil";
 
 export interface BoardCaptureOptions {
+  sourceBoard?: Board;
+  requireImages?: boolean;
   frame?: ReturnType<typeof resolveCaptureFrame>;
   signal?: AbortSignal;
   allowPlaceholders?: boolean;
@@ -47,7 +51,7 @@ export interface BoardCaptureOptions {
   backgroundColor: string | null;
   /** 输出像素比；传函数时按导出视口计算（缩略图按目标宽度缩放） */
   dpr: number | ((viewPort: ViewPort) => number);
-  type?: "png" | "webp" | "jpeg";
+  type?: "png" | "webp" | "jpeg" | "svg";
   quality?: number;
   /** 把导出视口扩成该宽高比（内容居中），缩略图用来对齐卡片比例 */
   aspect?: number;
@@ -61,6 +65,7 @@ export interface BoardCaptureOptions {
 }
 
 interface CaptureRenderState {
+  board: Board;
   frame?: BoardCaptureOptions["frame"];
   viewPort: ViewPort;
   backgroundColor: string | null;
@@ -139,28 +144,43 @@ const markNodeIgnored = (element: Element) => {
  * - img 标签不存在 → 无法等待图片数据加载完成
  * - video / audio 标签不存在 → 无法标记为 exportIgnore，可能意外出现在导出图中
  */
-const waitForMediaRender = async (captureTarget: Element, maxWaitMs = 15000): Promise<void> => {
+const waitForMediaRender = async (
+  captureTarget: Element,
+  required: Set<string>,
+  check: () => void,
+  maxWaitMs = 15000
+): Promise<void> => {
   const POLL_INTERVAL = 200;
   const STABLE_THRESHOLD = 3;
   const startTime = Date.now();
   let previousCount = -1;
   let stableChecks = 0;
 
+  // 只检查实际挂载的图片，折叠子树不需要等待。
+  const pendingImage = () =>
+    required.size > 0 &&
+    Array.from(captureTarget.querySelectorAll("[data-whiteboard-element-id]")).some(
+      node =>
+        required.has(node.getAttribute("data-whiteboard-element-id") ?? "") &&
+        !node.querySelector("img")
+    );
   const countMediaElements = () => captureTarget.querySelectorAll("img, video, audio").length;
 
   while (Date.now() - startTime < maxWaitMs) {
     await new Promise(resolve => setTimeout(resolve, POLL_INTERVAL));
 
+    check();
     const currentCount = countMediaElements();
 
     if (currentCount === previousCount) {
       stableChecks++;
-      if (stableChecks >= STABLE_THRESHOLD) return;
+      if (stableChecks >= STABLE_THRESHOLD && !pendingImage()) return;
     } else {
       stableChecks = 0;
       previousCount = currentCount;
     }
   }
+  if (pendingImage()) throw new Error("白板图片未能加载");
 };
 
 const waitImageReady = async (image: HTMLImageElement): Promise<void> => {
@@ -246,10 +266,12 @@ const prepareCaptureNode = async (captureTarget: Element, allowPlaceholders = fa
   );
 };
 
+export class CaptureLayoutChanged extends Error {}
+
 export type CaptureBlob = (element: Element, options: Record<string, unknown>) => Promise<Blob>;
 
 export function useBoardCapture(
-  board: Board,
+  host: Board,
   captureBlob: CaptureBlob
 ): {
   /** 元素为空或无法计算范围时返回 null；同一时刻只跑一次，重入返回 null */
@@ -267,6 +289,7 @@ export function useBoardCapture(
   );
 
   const capture = useMemoizedFn(async (options: BoardCaptureOptions): Promise<Blob | null> => {
+    const board = options.sourceBoard ?? host;
     const { elements, padding, backgroundColor, dpr, type = "png", quality = 0.95 } = options;
     options.signal?.throwIfAborted();
     if (runningRef.current || (!options.frame && elements.length === 0)) return null;
@@ -282,8 +305,9 @@ export function useBoardCapture(
     const version = board.getElementVersion();
     const check = () => {
       options.signal?.throwIfAborted();
-      if (board.isDestroyed || board.getElementVersion() !== version)
-        throw new Error("导出期间画布已变化，请重试");
+      if (board.isDestroyed || host.isDestroyed) throw new Error("白板已关闭");
+      if (board.getElementVersion() !== version)
+        throw new CaptureLayoutChanged("导出期间画布已变化，请重试");
     };
     let release: (() => void) | undefined;
     runningRef.current = true;
@@ -296,6 +320,7 @@ export function useBoardCapture(
         ? new Set<string>()
         : new Set((board.selection.selectedElements || []).map(element => element.id));
       setState({
+        board,
         frame: options.frame,
         viewPort,
         backgroundColor,
@@ -314,8 +339,20 @@ export function useBoardCapture(
       }
 
       // 如果存在使用异步媒体组件的元素（含容器内嵌套子元素），等待它们完成 URL 解析并渲染到 DOM
-      if (hasAsyncMediaElement(elements)) {
-        await waitForMediaRender(captureTarget);
+      const required = new Set<string>();
+      const collectImages = (nodes: BoardElement[]) => {
+        for (const node of nodes) {
+          if (
+            node.type === "image" ||
+            (node.type === "excerpt" && "imageUrl" in node && node.imageUrl)
+          )
+            required.add(node.id);
+          if (node.children) collectImages(node.children);
+        }
+      };
+      if (options.requireImages) collectImages(elements);
+      if (required.size || hasAsyncMediaElement(elements)) {
+        await waitForMediaRender(captureTarget, required, check);
       }
 
       check();
@@ -323,7 +360,7 @@ export function useBoardCapture(
         throw new Error("手写原件未能完整读取，已停止导出");
       if (!options.allowPlaceholders && captureTarget.querySelector("[data-unknown-element]"))
         throw new Error("存在无法完整渲染的元素，未生成不完整图片");
-      await prepareCaptureNode(captureTarget, options.allowPlaceholders);
+      await prepareCaptureNode(captureTarget, !options.requireImages && options.allowPlaceholders);
       await waitDoubleRaf();
 
       check();
@@ -336,7 +373,7 @@ export function useBoardCapture(
         filter: (element: Element) => {
           return !(element as HTMLElement)?.dataset?.exportIgnore;
         },
-        filterMode: "hide",
+        filterMode: type === "svg" ? "remove" : "hide",
       });
       check();
       return blob;
@@ -349,6 +386,7 @@ export function useBoardCapture(
 
   const layer = useMemo(() => {
     if (!state) return null;
+    const { board } = state;
     const content = (
       // 截图静态树强制无选区并禁用低缩放 LOD，确保即使在低缩放下导出也是全保真内容
       <BoardStateContext.Provider value={exportBoardState}>
@@ -369,14 +407,22 @@ export function useBoardCapture(
         </StaticSelectionContext.Provider>
       </BoardStateContext.Provider>
     );
+    const isolated =
+      board !== host && board.extensions ? (
+        <WhiteboardAPIProvider value={board.extensions.api}>
+          <BoardContext.Provider value={board}>{content}</BoardContext.Provider>
+        </WhiteboardAPIProvider>
+      ) : (
+        content
+      );
     const wrappedContent = state.themeMode ? (
       <ThemeOverrideContext.Provider value={state.themeMode}>
         <EditorThemeOverride mode={state.themeMode} themeKey={themeKey}>
-          {content}
+          {isolated}
         </EditorThemeOverride>
       </ThemeOverrideContext.Provider>
     ) : (
-      content
+      isolated
     );
     // 只隐藏抓取目标的父层。透明画布能透出负 z-index 的副本，直接隐藏目标又会导出空图。
     return (
@@ -419,7 +465,7 @@ export function useBoardCapture(
         </div>
       </div>
     );
-  }, [board, state, themeKey, exportBoardState]);
+  }, [host, state, themeKey, exportBoardState]);
 
   return { capture, layer };
 }

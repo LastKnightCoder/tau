@@ -1,12 +1,17 @@
-/* 平行布局（多列）：常态无背景、无边框、无列头，仅悬停列间缝隙显现 2px 调宽线 */
+/* 平行布局（多列）：极简按需显影——仅空列/编辑态给出细虚线槽位与微弱参考线，填满失焦后回归纯净纸面 */
+.ed-columns-block {
+  position: relative;
+  margin: 0.25em 0;
+}
+
 .ed-columns {
   display: flex;
   align-items: stretch;
-  --ed-column-gap: max(32px, calc(1.25em + 12px));
+  --ed-column-gap: max(36px, calc(1.25em + 16px));
   gap: var(--ed-column-gap);
   width: 100%;
   min-width: 0;
-  margin: 0.25em 0;
+  margin: 0;
 }
 
 .ed-column {
@@ -14,14 +19,70 @@
   min-width: 0;
 }
 
-/* 第一列左侧无列间缝隙；其余列在 32px 缝隙左半区放 12px 静默调宽热区，右半区留给块 ⋮⋮ 手柄避让 */
+/* 槽位描边与底色用 ::after 负 inset 叠放，不改变文本基线与布局尺寸 */
+.ed-column::after {
+  content: "";
+  position: absolute;
+  inset: -4px -5px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  pointer-events: none;
+  transition:
+    border-color var(--tau-dur-fast, 160ms) var(--tau-ease-out, ease),
+    background-color var(--tau-dur-fast, 160ms) var(--tau-ease-out, ease);
+}
+
+.ed-column[data-empty="true"] {
+  min-height: 2.75em;
+  cursor: text;
+}
+
+.ed-column[data-empty="true"]::after {
+  border: 1px dashed var(--ed-border);
+  background-color: color-mix(in srgb, var(--ed-bg-hover) 45%, transparent);
+}
+
+.ed-column[data-empty="true"]:hover::after {
+  border-color: var(--ed-text-tertiary);
+  background-color: var(--ed-bg-hover);
+}
+
+.ed-column[data-empty="true"][data-focused="true"]::after {
+  border: 1px solid color-mix(in srgb, var(--ed-accent) 42%, transparent);
+  background-color: color-mix(in srgb, var(--ed-accent-soft) 28%, transparent);
+}
+
+/* Slate 从选区 DOM 提取剪贴板正文，辅助文字只用伪元素呈现。 */
+.ed-column-placeholder::before {
+  content: attr(data-placeholder);
+}
+
+.ed-column-placeholder {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  user-select: none;
+  color: var(--ed-text-tertiary);
+  line-height: inherit;
+  font-size: inherit;
+  opacity: 0.72;
+  transition: opacity var(--tau-dur-fast, 160ms) var(--tau-ease-out, ease);
+}
+
+.ed-column[data-focused="true"] > .ed-column-placeholder {
+  opacity: 0.9;
+}
+
+/* 列间缝隙左半区用于调宽，右半区留给块手柄。 */
 .ed-column:first-child > .ed-column-gutter {
   display: none;
 }
 
 .ed-column-gutter {
   position: absolute;
-  left: calc(-1 * var(--ed-column-gap));
+  left: calc(-1 * var(--ed-column-gap) + 4px);
   top: 0;
   bottom: 0;
   width: 12px;
@@ -43,7 +104,13 @@
     width var(--tau-dur-fast, 160ms) var(--tau-ease-out, ease);
 }
 
+:where([data-columns-empty], [data-columns-focused]) .ed-column-gutter::before {
+  width: 1px;
+  background-color: var(--ed-border-soft);
+}
+
 .ed-column-gutter:hover::before {
+  width: 2px;
   background-color: var(--ed-border);
 }
 
@@ -52,6 +119,7 @@ body:has(.ed-column-gutter[data-resizing="true"]) {
 }
 
 .ed-column-gutter[data-resizing="true"]::before {
+  width: 2px;
   background-color: var(--ed-text-secondary);
 }
 
@@ -60,10 +128,104 @@ body:has(.ed-column-gutter[data-resizing="true"]) {
   background-color: var(--ed-accent);
 }
 
+.ed-column-ratio {
+  position: absolute;
+  top: -22px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background-color: var(--ed-bg-surface);
+  border: 1px solid var(--ed-border);
+  color: var(--ed-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--tau-dur-fast, 160ms) var(--tau-ease-out, ease);
+  z-index: 10;
+}
+
+.ed-column-ratio::before {
+  content: attr(data-ratio);
+}
+
+.ed-column-gutter[data-resizing="true"] > .ed-column-ratio {
+  opacity: 1;
+}
+
+.ed-column-gutter[data-snapped="true"] > .ed-column-ratio {
+  border-color: color-mix(in srgb, var(--ed-accent) 45%, transparent);
+  color: var(--ed-accent);
+}
+
+/* 底缘「+ 添加段落」触发条：固定槽位避免布局跳动，末块编辑/含空列时淡显，悬停显影 */
+.ed-columns-after {
+  height: var(--block-distance, 1.25em);
+  margin-top: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  user-select: none;
+  opacity: 0;
+  transition: opacity var(--tau-dur-fast, 160ms) var(--tau-ease-out, ease);
+}
+
+.ed-columns-block[data-columns-last="true"] > .ed-columns-after:not(.ed-columns-after-spacer) {
+  height: auto;
+  min-height: max(22px, var(--block-distance, 1.25em));
+  margin-top: 6px;
+}
+
+.ed-columns-after-spacer {
+  pointer-events: none;
+  cursor: default;
+  opacity: 0;
+}
+
+:where([data-columns-last]):where([data-columns-focused], [data-columns-empty])
+  > .ed-columns-after {
+  opacity: 0.65;
+}
+
+.ed-columns-after:hover {
+  opacity: 1;
+}
+
+.ed-columns-after-line {
+  flex: 1;
+  height: 1px;
+  background-color: var(--ed-border-soft);
+  transition: background-color var(--tau-dur-fast, 160ms) var(--tau-ease-out, ease);
+}
+
+.ed-columns-after-label::before {
+  content: "+ " attr(data-label);
+}
+
+.ed-columns-after-label {
+  font-size: 12px;
+  line-height: 1;
+  color: var(--ed-text-tertiary);
+  white-space: nowrap;
+  transition: color var(--tau-dur-fast, 160ms) var(--tau-ease-out, ease);
+}
+
+.ed-columns-after:hover > .ed-columns-after-line {
+  background-color: color-mix(in srgb, var(--ed-accent) 45%, transparent);
+}
+
+.ed-columns-after:hover > .ed-columns-after-label {
+  color: var(--ed-accent);
+}
+
 /* 触屏端与窄屏视口自动纵向堆叠，不修改底层列宽权重 */
 .ed-columns[data-touch="true"] {
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
 }
 
 .ed-columns[data-touch="true"] > .ed-column {
@@ -74,7 +236,7 @@ body:has(.ed-column-gutter[data-resizing="true"]) {
 @media (max-width: 640px) {
   .ed-columns {
     flex-direction: column;
-    gap: 12px;
+    gap: 16px;
   }
 
   .ed-columns > .ed-column {

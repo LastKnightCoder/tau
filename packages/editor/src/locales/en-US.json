@@ -161,5 +161,7 @@
   "block.heading3": "Heading 3",
   "block.heading4": "Heading 4",
   "block.heading5": "Heading 5",
-  "block.heading6": "Heading 6"
+  "block.heading6": "Heading 6",
+  "columns.placeholder": "Type something…",
+  "columns.addParagraphBelow": "Add paragraph below"
 }

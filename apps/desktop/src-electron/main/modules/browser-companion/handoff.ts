@@ -16,6 +16,8 @@ import {
   type PdfInspectResult,
   type PdfOpenParams,
   type PluginsOpenParams,
+  type VideoCaptionsParams,
+  type VideoCaptionsResult,
   type VideoExistingRecord,
   type VideoImportParams,
   type VideoImportResult,
@@ -48,6 +50,7 @@ import WebPageTable from "../tables/web-page";
 import { broadcastDatabaseChange } from "../database-notifications";
 import { listClipProjects, parseIntArray, topRecentTags } from "./clip-targets";
 import { enqueueHandoff } from "./handoff-navigation";
+import { materializeInlineNoteImages } from "./note-images";
 
 const PDF_MAX_TAGS = 20;
 const PDF_TAG_MAX_CHARS = 50;
@@ -540,14 +543,16 @@ export async function importVideo(raw: unknown): Promise<VideoImportResult> {
         node => (node as { type?: string }).type === "paragraph" && isBlankNode(node)
       );
       if (nonEmpty) {
-        const document = (await contentExecutor.execute({
-          operation: "prepare-content",
-          input: { nodes: structuredClone(params.noteNodes) as never },
-        })) as Pick<IContent, "content" | "contracts">;
-        preparedNote = await prepareReplicaContentInput(db, document, () => {
+        const checkNote = () => {
           assertConnection(db, connectionId);
           libraryRegistry.location(basename(db.name), location.locationId);
-        });
+        };
+        const materialized = await materializeInlineNoteImages(db, params.noteNodes, checkNote);
+        const document = (await contentExecutor.execute({
+          operation: "prepare-content",
+          input: { nodes: materialized as never },
+        })) as Pick<IContent, "content" | "contracts">;
+        preparedNote = await prepareReplicaContentInput(db, document, checkNote);
       }
     }
 
@@ -648,6 +653,42 @@ export function openVideoNote(raw: unknown): { ok: true } {
   if (!row) throw new Error("该视频笔记已删除");
   enqueueHandoff({ kind: "video", projectId, itemId, connectionId: connectionIdOf(db) });
   return { ok: true };
+}
+
+export async function getVideoCaptions(raw: unknown): Promise<VideoCaptionsResult | null> {
+  const params = (raw ?? {}) as Partial<VideoCaptionsParams>;
+  const url = requirePageUrl(params.url);
+  if (isDirectVideoUrl(url)) return null;
+  const provider = await matchVideoProvider(url).catch(() => null);
+  if (!provider) return null;
+  const { resolved } = await resolveVideo(provider, url);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), VIDEO_RESOLVE_TIMEOUT_MS);
+  try {
+    const captions = await pluginVideoRelay.call(
+      { kind: "captions", pluginId: provider.id, ref: resolved.ref },
+      controller.signal
+    );
+    if (!captions || !Array.isArray(captions.segments) || captions.segments.length === 0) {
+      return null;
+    }
+    const segments = captions.segments
+      .map(seg => ({
+        start: Math.max(0, Number(seg.start) / 1000),
+        end: Math.max(0, Number(seg.end) / 1000),
+        text: String(seg.text ?? "")
+          .replace(/\s+/g, " ")
+          .trim(),
+      }))
+      .filter(seg => Number.isFinite(seg.start) && Number.isFinite(seg.end) && seg.text.length > 0);
+    if (!segments.length) return null;
+    return {
+      ...(captions.language ? { language: captions.language } : {}),
+      segments,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function openPlugins(raw: unknown): { ok: true } {

@@ -7,6 +7,7 @@
   "menus.media.address": "Web address",
   "menus.media.generateImage": "Generate image with AI",
   "menus.media.tts": "Text to speech",
+  "menus.media.copyPng": "Copy as PNG",
   "menus.media.copyImage": "Copy image",
   "menus.media.imageCopied": "Image copied to clipboard",
   "menus.media.copyImageFailed": "Could not copy image",

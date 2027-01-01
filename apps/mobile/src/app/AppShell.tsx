@@ -61,7 +61,7 @@ import { FirstDatabaseGate } from "./FirstDatabaseGate";
 import { HomeScreen } from "./HomeScreen";
 import { StartupCodeFailure } from "./StartupFailure";
 import { databaseDisplayName } from "../services/database-name";
-import { writeLastSyncTime } from "../features/settings/sync/syncState";
+import { clearLastSyncTime, writeLastSyncTime } from "../features/settings/sync/syncState";
 import { IncomingFileHost } from "../features/markdownImport/IncomingFileHost";
 import { IncomingShareHost } from "../features/shareIntake/IncomingShareHost";
 import { QuickActionHost } from "../features/quickActions/QuickActionHost";
@@ -352,6 +352,20 @@ function AppShellInner() {
     }
   });
 
+  const handleDeleteDatabase = useMemoizedFn(async (name: string, targetId: string) => {
+    if (changingDatabase.current || syncSettings.isSyncing || resourceSync.isResourceSyncing)
+      throw new Error("SYNC_BUSY");
+    changingDatabase.current = true;
+    try {
+      const result = await tauri.deleteDatabase(name, targetId);
+      bootstrap.adoptDatabaseList(result);
+      clearLastSyncTime(result.deletedDatabase || name);
+      return result;
+    } finally {
+      changingDatabase.current = false;
+    }
+  });
+
   const handleRecoverDatabase = useMemoizedFn(async (database: string, detail: string) => {
     if (
       database !== databaseName ||
@@ -505,6 +519,7 @@ function AppShellInner() {
       refreshCardsSafe,
       handleDeleteCard,
       handleCreateDatabase,
+      handleDeleteDatabase,
       handleSwitchDatabase,
       handleRecoverDatabase,
       handleSaveSetting,
@@ -527,6 +542,7 @@ function AppShellInner() {
       refreshCardsSafe,
       handleDeleteCard,
       handleCreateDatabase,
+      handleDeleteDatabase,
       handleSwitchDatabase,
       handleRecoverDatabase,
       handleSaveSetting,

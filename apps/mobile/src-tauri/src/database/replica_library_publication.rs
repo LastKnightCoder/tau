@@ -52,12 +52,35 @@ fn target(root: &Path, publication: &Publication) -> PathBuf {
     namespace(root, &publication.request.name).join(&publication.request.id)
 }
 
+pub(crate) fn publication_record_path(root: &Path, name: &str) -> Result<PathBuf, String> {
+    let name = crate::setting::normalize_database_name(name)?;
+    Ok(records(root).join(format!("{name}.json")))
+}
+
+pub(crate) fn publication_namespace_dir(root: &Path, name: &str) -> Result<PathBuf, String> {
+    let name = crate::setting::normalize_database_name(name)?;
+    Ok(namespace(root, &name))
+}
+
 fn existing_directory(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Ok(info) if info.is_dir() => Ok(true),
         _ => Err("REPLICA_PUBLICATION_DAMAGED: 发布目录无效，原材料保留".into()),
     }
+}
+
+// 托管库可用短文件名保存超长名称，这种名称在部分文件系统上没有对应的平铺发布路径。
+fn missing_name(error: &std::io::Error, name: &str) -> bool {
+    #[cfg(unix)]
+    if name.len() > 255
+        && error.raw_os_error() == Some(rustix::io::Errno::NAMETOOLONG.raw_os_error())
+    {
+        return true;
+    }
+    #[cfg(not(unix))]
+    let _ = name;
+    error.kind() == std::io::ErrorKind::NotFound
 }
 
 pub(crate) fn reservation(root: &Path, name: &str) -> Result<Option<Publication>, String> {
@@ -68,9 +91,10 @@ pub(crate) fn reservation(root: &Path, name: &str) -> Result<Option<Publication>
         Ok(info) if info.is_dir() => {}
         _ => return Err("REPLICA_PUBLICATION_DAMAGED: 发布登记目录无效".into()),
     }
-    let filename = directory.join(format!("{name}.json"));
+    let record = format!("{name}.json");
+    let filename = directory.join(&record);
     match fs::symlink_metadata(&filename) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if missing_name(&error, &record) => return Ok(None),
         Ok(info) if info.is_file() && info.len() <= 32 * 1024 => {}
         _ => return Err("REPLICA_PUBLICATION_DAMAGED: 发布登记文件无效".into()),
     }
@@ -129,7 +153,7 @@ pub(crate) fn resolve(root: &Path, name: &str) -> Result<PathBuf, String> {
     let Some(publication) = reservation(root, &name)? else {
         if existing_directory(&root.join("replica-libraries"))? {
             match fs::symlink_metadata(namespace(root, &name)) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) if missing_name(&error, &name) => {}
                 _ => {
                     return Err(
                         "REPLICA_PUBLICATION_DAMAGED: 正式库仍存在但发布登记缺失，不能补建空库"
@@ -204,7 +228,10 @@ pub(crate) fn validate_existing(root: &Path, name: &str, db: &Connection) -> Res
 }
 
 // 配对发布记录仍负责定位目录。退出后允许覆盖下载换代，不再用原候选身份校验新库。
-fn overwrite_location(db: &Connection, publication: &Publication) -> Result<bool, String> {
+pub(super) fn overwrite_location(
+    db: &Connection,
+    publication: &Publication,
+) -> Result<bool, String> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM schema_meta WHERE key='overwrite_publication' AND value=?1)",
         [&publication.request.id],
@@ -434,6 +461,8 @@ fn publish_registered(
     payload: &PublishRequest,
     after: impl Fn(&str) -> Result<(), String>,
 ) -> Result<PublishedLibrary, String> {
+    let _catalog = super::delete_database::lock_catalog()?;
+    super::delete_database::check_available(root, &payload.candidate.name)?;
     let setting = crate::setting::load_or_init_setting_at(root)?;
     if reservation(root, &payload.candidate.name)?.is_none()
         && crate::setting::get_database_items(&setting)

@@ -14,6 +14,7 @@ export function useBootstrap() {
   const [databases, setDatabases] = useState<DatabaseListResponse | null>(null);
   const [versions, setVersions] = useState<SyncVersionResponse | null>(null);
   const target = useRef({ name: "" });
+  const listRevision = useRef(0);
   const selectDatabase = useMemoizedFn((name: string) => {
     if (target.current.name !== name) {
       target.current = { name };
@@ -25,10 +26,18 @@ export function useBootstrap() {
     selectDatabase(result.activeDatabase);
   });
 
+  const adoptDatabaseList = useMemoizedFn(({ activeDatabase, databases }: DatabaseListResponse) => {
+    // 同一活动库下删除成功后，旧的列表请求也不能再写回。
+    listRevision.current++;
+    selectDatabase(activeDatabase);
+    setDatabases({ activeDatabase, databases });
+  });
+
   const refreshDatabases = useMemoizedFn(async () => {
     const request = target.current;
+    const revision = listRevision.current;
     const result = await tauri.listDatabases();
-    if (request === target.current) {
+    if (request === target.current && revision === listRevision.current) {
       selectDatabase(result.activeDatabase);
       setDatabases(result);
     }
@@ -65,6 +74,7 @@ export function useBootstrap() {
       refreshVersions,
       setVersions,
       adoptDatabase,
+      adoptDatabaseList,
       selectDatabase,
     }),
     [
@@ -76,6 +86,7 @@ export function useBootstrap() {
       refreshVersions,
       setVersions,
       adoptDatabase,
+      adoptDatabaseList,
       selectDatabase,
     ]
   );

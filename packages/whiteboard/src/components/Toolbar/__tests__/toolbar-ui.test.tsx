@@ -771,3 +771,67 @@ it("关闭预览只结算原导图，目标已锁定时丢弃草稿", async () =
   expect(board.children[1]).toMatchObject({ locked: true, layout: original });
   expect(board.mindThemePreviewStore.getState().layouts).toEqual({});
 });
+
+it("收起工具栏会退出创建模式，松开空格也不会恢复创建工具，主动选择的抓手则保留", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  );
+  const extensions = [
+    createGeometryExtension(),
+    createInteractionExtension(),
+    defineWhiteboardExtension({
+      id: "test.capture",
+      create: () => ({
+        layers: [{ id: "test.capture.layer", position: "canvas", component: Capture }],
+      }),
+    }),
+  ];
+  let board!: Board;
+  function Capture() {
+    board = useBoard();
+    return null;
+  }
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  roots.push(root);
+  const render = (showToolbar: boolean) =>
+    root.render(
+      <I18nRuntimeProvider runtime={standaloneWhiteboardI18n}>
+        <Whiteboard
+          extensions={extensions}
+          initData={[]}
+          initViewPort={viewport}
+          showToolbar={showToolbar}
+          showAttributeSetter={false}
+          showStatusBar={false}
+        />
+      </I18nRuntimeProvider>
+    );
+  await act(async () => render(true));
+  await act(async () => board.setActiveTool(GEOMETRY_TOOL_ID));
+  expect(board.activeTool).toBe(GEOMETRY_TOOL_ID);
+
+  await act(async () => render(false));
+  expect(board.activeTool).toBe(SELECT_TOOL_ID);
+
+  await act(async () => render(true));
+  await act(async () => {
+    board.setActiveTool(GEOMETRY_TOOL_ID);
+    board.onKeyDown(new KeyboardEvent("keydown", { key: " " }));
+  });
+  expect(board.activeTool).toBe(HAND_TOOL_ID);
+  await act(async () => render(false));
+  await act(async () => board.onKeyUp(new KeyboardEvent("keyup", { key: " " })));
+  expect(board.activeTool).toBe(SELECT_TOOL_ID);
+
+  await act(async () => render(true));
+  await act(async () => board.setActiveTool(HAND_TOOL_ID));
+  await act(async () => render(false));
+  expect(board.activeTool).toBe(HAND_TOOL_ID);
+});

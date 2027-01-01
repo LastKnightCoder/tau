@@ -3,6 +3,7 @@ import { ArrowUpRight, Copy, Highlighter, Layers, NotebookPen, Trash2 } from "lu
 import { COMPANION_METHODS, HIGHLIGHT_COLORS } from "@tau/shared/browser-companion";
 import { cn, IconButton } from "@tau/ui";
 import { hostSupportsMethod } from "../../shared/compat";
+import { formatTimestamp } from "../../shared/media";
 import { HIGHLIGHT_HEX } from "../page/highlights";
 import { useCompanion } from "../state/store";
 import { useController } from "./context";
@@ -101,6 +102,11 @@ export function AnnotationsTab() {
                   <p className="text-tau-meta text-ink-2 mt-1 whitespace-pre-wrap">{item.note}</p>
                 )}
                 <div className="text-tau-micro text-ink-3 mt-1.5 flex flex-wrap items-center gap-2">
+                  {item.anchor?.videoTime !== undefined && (
+                    <span className="bg-accent-soft text-accent-text font-tau-mono rounded-[5px] px-1.5 py-0.5 font-semibold tabular-nums">
+                      {formatTimestamp(item.anchor.videoTime.start)}
+                    </span>
+                  )}
                   <span>
                     {missing.has(item.id)
                       ? t("annotations.missing")

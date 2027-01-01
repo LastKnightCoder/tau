@@ -1,4 +1,8 @@
 {
+  "imageExport.format": "格式",
+  "imageExport.pages": "依分頁順序匯出全部頁面",
+  "imageExport.pdfSuccess": "PDF 已匯出",
+  "imageExport.pdfPlaceholders": "保留缺失擴充功能的佔位標記",
   "imageExport.background.light": "白色",
   "imageExport.background.dark": "深色",
   "imageExport.background.transparent": "透明",

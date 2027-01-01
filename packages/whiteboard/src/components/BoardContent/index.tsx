@@ -435,15 +435,14 @@ const BoardContent = memo(
         {/* 连接点覆盖层（位于中间层之上，但低于选中箭头层） */}
         <g ref={connectPointOverlayRef} data-layer="connect-point-overlay" />
         {/* 自定义连接点：常驻标记 + 拖拽时吸附反馈，通过 overlay 上下文 portal 到上方覆盖层 */}
-        <ArrowCustomConnectOverlay />
+        {showAssistLayers && <ArrowCustomConnectOverlay />}
         {/* 3. 中心连接且被选中的箭头（最顶层） */}
         <g data-layer="selected-interaction-elements">{visibleCenterConnectAndSelectedArrows}</g>
-        <MindDragOverlay board={board} />
-        <MindRelationOverlay board={board} />
-        {/* 创建手势预览：所有元素之上、选择/辅助层之下，不参与命中 */}
-        <CreationPreview board={board} zoom={zoom} separateInk={separateInk} />
         {showAssistLayers && (
           <>
+            <MindDragOverlay board={board} />
+            <MindRelationOverlay board={board} />
+            <CreationPreview board={board} zoom={zoom} separateInk={separateInk} />
             <WhiteboardPresenceOverlay peers={alignedPeers} zoom={zoom} />
             <g data-export-ignore="true">
               <SelectArea />

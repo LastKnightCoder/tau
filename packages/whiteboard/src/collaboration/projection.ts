@@ -352,22 +352,21 @@ export function refresh(binding: CanvasBinding, edit?: InkEdit): void {
     const targets = [node.id];
     pending.set(key, { entry, targets });
     binding.localEntities.set(node.id, entry);
-    void binding.options
-      .resolveEntity(node.entity)
-      .then(id => {
-        if (binding.closed) return;
-        let changed = false;
-        for (const target of targets) {
-          if (binding.localEntities.get(target) !== entry) continue;
-          binding.localEntities.set(target, { key, id });
-          changed = true;
-        }
-        if (changed) refresh(binding);
-      })
-      .catch(error => {
-        // 解析失败时节点停在未解析形态，界面上只看得到空白或占位
-        console.warn("白板实体投影解析失败", { kind: node.entity?.kind }, error);
-      });
+    const resolving = binding.options.resolveEntity(node.entity).then(id => {
+      if (binding.closed) return;
+      let changed = false;
+      for (const target of targets) {
+        if (binding.localEntities.get(target) !== entry) continue;
+        binding.localEntities.set(target, { key, id });
+        changed = true;
+      }
+      if (changed) refresh(binding);
+    });
+    // 前台可保留未解析形态，导出必须观察原始拒绝，避免把暂时的空卡写入文件。
+    binding.exportEntityReads?.push(resolving);
+    void resolving.catch(error => {
+      console.warn("白板实体投影解析失败", { kind: node.entity?.kind }, error);
+    });
   }
   for (const id of binding.localEntities.keys())
     if (!references.has(id)) binding.localEntities.delete(id);

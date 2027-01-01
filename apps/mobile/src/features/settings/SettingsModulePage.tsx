@@ -1,12 +1,12 @@
-import { settingsShellTranslator, useSettingsShellI18n } from "./shell.i18n";
+import { databaseSyncLabel, settingsShellTranslator, useSettingsShellI18n } from "./shell.i18n";
 // 设置模块页：二级模块以独立路由页呈现（settingsModule，match: "params"）。
 // 返回逐级退栈、滚动位置保持、转场与侧滑返回全部由 router 的 Activity 保活机制提供，
 // 此组件只负责顶栏 chrome 与模块 → section 的映射。
 // 数据域两个主页：「同步」是同步中心（数据库 + 资源文件，服务页见 syncProvider 页），
 // 「图片与附件」管新插入图片的上传位置（服务页见 uploadProvider 页）。
 
-import { useCallback, useRef, useState } from "react";
-import { MoreHorizontal, Plus } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowLeftRight, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import { VideoCacheSection } from "./components/VideoCacheSection";
 import { AboutSection } from "./about/AboutSection";
 import { FeedbackSection } from "./feedback/FeedbackSection";
@@ -16,6 +16,7 @@ import { AppearanceReadingSection } from "./components/AppearanceReadingSection"
 import { CollaborationSection } from "./components/CollaborationSection";
 import { AiVoiceSection } from "@/features/settings/components/overview.ai";
 import { CreateDatabaseSheet } from "./components/CreateDatabaseSheet";
+import { DeleteDatabaseSheet } from "./components/DeleteDatabaseSheet";
 import { OverwriteSection } from "./sync/OverwriteSection";
 import { ResourceFilesSection } from "./sync/ResourceFilesSection";
 import { SyncCenterSection } from "./sync/SyncCenterSection";
@@ -26,20 +27,26 @@ import { AiModelsSection } from "./ai/AiModelsSection";
 import { ImageGenerationSection } from "./images/ImageGenerationSection";
 import { MOBILE_AI_ENABLED } from "../../config/aiFeature";
 import type { SettingModuleKey, SettingsPageProps } from "./components/types";
+import { ActionSheet } from "../../components/ActionSheet";
 import { CheckBubble } from "../../components/CheckBubble";
 import { GroupLabel } from "../../components/GroupLabel";
 import { GroupCard, GroupNote, GroupRow, IconDatabase } from "./components/ui";
 import { PageHeader, PageHeaderButton } from "../../components/PageHeader";
+import { toast } from "../../components/toast";
 import { syncTranslator } from "./sync/i18n";
 import { isOptimizationBusy, useSpaceOptimization } from "@tau/shared/space-optimization";
 import { useEdgeFade } from "../../hooks/useScrollState";
 import { useAppContext } from "../../app/AppContext";
 import { useNavigator } from "../../router";
 import { databaseDisplayName } from "../../services/database-name";
+import { parseInvokeError } from "../../services/errors";
+import * as tauri from "../../services/tauri";
+import type { DatabaseDeleteInfo, DatabaseItem, DatabaseSyncState } from "../../types";
 import {
   DatabaseMaintenanceSection,
   MobileOptimizationBanner,
 } from "./space-optimization/DatabaseMaintenanceSection";
+import { formatSpaceBytes } from "./space-optimization/i18n";
 
 function getTitle(module: SettingModuleKey): string {
   switch (module) {
@@ -86,12 +93,16 @@ type ModuleSectionProps = SettingsPageProps & {
   module: SettingModuleKey;
   onOpenModule: (module: SettingModuleKey) => void;
   onRegisterSyncMore?: (open: (() => void) | null) => void;
+  onOpenDatabaseActions?: (db: DatabaseItem) => void;
+  databaseStates?: ReadonlyMap<string, DatabaseSyncState>;
 };
 
-/** 数据库列表：切换与新建数据库（从同步中心进入） */
+/** 数据库列表：切换、新建与删除非当前数据库（从同步中心进入） */
 function DatabasesView(props: ModuleSectionProps) {
-  const { t, locale } = useSettingsShellI18n();
+  const language = useSettingsShellI18n();
+  const { t } = language;
   const activeName = props.databases?.activeDatabase ?? "";
+  const items = props.databases?.databases ?? [];
   const optimizing = isOptimizationBusy(useSpaceOptimization(activeName));
   const rowDisabled = props.isSyncing || props.isResourceSyncing || optimizing;
   return (
@@ -99,8 +110,9 @@ function DatabasesView(props: ModuleSectionProps) {
       <MobileOptimizationBanner database={activeName} />
       <GroupLabel>{t("database.listLabel")}</GroupLabel>
       <GroupCard>
-        {(props.databases?.databases ?? []).map(db => {
+        {items.map(db => {
           const isCurrent = activeName === db.name;
+          const displayName = databaseDisplayName(db.name);
           return (
             <GroupRow
               key={db.name}
@@ -110,7 +122,7 @@ function DatabasesView(props: ModuleSectionProps) {
               <IconDatabase />
               <span className="min-w-0 flex-1">
                 <span className="text-ink-1 flex items-center gap-1.5 text-[14.5px] font-medium">
-                  <span className="truncate">{databaseDisplayName(db.name)}</span>
+                  <span className="truncate">{displayName}</span>
                   {isCurrent && (
                     <span className="bg-accent-soft text-accent-text shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold">
                       {t("database.currentBadge")}
@@ -118,17 +130,35 @@ function DatabasesView(props: ModuleSectionProps) {
                   )}
                 </span>
                 <span className="text-ink-3 block text-[11.5px] tabular-nums">
-                  {db.version > 0
-                    ? t("database.syncedVersion", { version: db.version.toLocaleString(locale) })
-                    : t("database.localOnly")}
+                  {databaseSyncLabel(props.databaseStates?.get(db.name), language)}
                 </span>
               </span>
-              {isCurrent && <CheckBubble />}
+              {isCurrent ? (
+                <CheckBubble />
+              ) : (
+                <button
+                  type="button"
+                  disabled={rowDisabled}
+                  aria-label={t("database.moreActions", { name: displayName })}
+                  onClick={event => {
+                    event.stopPropagation();
+                    props.onOpenDatabaseActions?.(db);
+                  }}
+                  onKeyDown={event => {
+                    event.stopPropagation();
+                  }}
+                  className="text-ink-2 active:bg-hover -m-1.5 grid size-11 shrink-0 place-items-center rounded-[10px] transition-colors disabled:opacity-40"
+                >
+                  <MoreHorizontal size={17} strokeWidth={2} aria-hidden="true" />
+                </button>
+              )}
             </GroupRow>
           );
         })}
       </GroupCard>
-      <GroupNote>{t("database.switchHint")}</GroupNote>
+      <GroupNote>
+        {items.length <= 1 ? t("database.singleKeepHint") : t("database.switchHint")}
+      </GroupNote>
       <DatabaseMaintenanceSection
         database={activeName}
         disabled={props.isSyncing || props.isResourceSyncing}
@@ -231,16 +261,72 @@ export function SettingsModulePage(props: { module: SettingModuleKey }) {
 }
 
 function SettingsModuleShell(props: { module: SettingModuleKey }) {
-  const { t } = useSettingsShellI18n();
+  const language = useSettingsShellI18n();
+  const { t, locale } = language;
   const navigator = useNavigator();
   const app = useAppContext();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [createDatabaseOpen, setCreateDatabaseOpen] = useState(false);
+  const [actionDb, setActionDb] = useState<DatabaseItem | null>(null);
+  const [deleteDb, setDeleteDb] = useState<DatabaseItem | null>(null);
+  const [deleteInfo, setDeleteInfo] = useState<DatabaseDeleteInfo | null>(null);
+  const [deleteInfoLoading, setDeleteInfoLoading] = useState(false);
+  const [inspectError, setInspectError] = useState<string | null>(null);
+  const [databaseStates, setDatabaseStates] = useState(() => new Map<string, DatabaseSyncState>());
+  const inspectSeqRef = useRef(0);
   const [syncMoreAction, setSyncMoreAction] = useState<(() => void) | null>(null);
   const registerSyncMore = useCallback((open: (() => void) | null) => {
     setSyncMoreAction(() => open);
   }, []);
   useEdgeFade(scrollRef, { bottom: false });
+
+  useEffect(() => {
+    if (props.module !== "databases" || !app.bootstrap.databases) return;
+    let current = true;
+    setDatabaseStates(new Map());
+    void tauri
+      .listDatabaseSyncStates()
+      .then(states => {
+        if (!current) return;
+        // 列表查询可能晚于单库预检返回，保留更近的预检结果。
+        setDatabaseStates(inspected => {
+          const next = new Map(states.map(state => [state.name, state]));
+          for (const [name, state] of inspected) next.set(name, state);
+          return next;
+        });
+      })
+      .catch(() => {
+        if (current) console.warn("[database] 无法读取数据库同步状态");
+      });
+    return () => {
+      current = false;
+    };
+  }, [props.module, app.bootstrap.databases]);
+
+  const openDatabaseActions = useCallback((db: DatabaseItem) => {
+    setActionDb(db);
+    setDeleteInfo(null);
+    setInspectError(null);
+    setDeleteInfoLoading(true);
+    const seq = ++inspectSeqRef.current;
+    void tauri
+      .inspectDatabaseDelete(db.name)
+      .then(result => {
+        if (inspectSeqRef.current !== seq) return;
+        if (result.name !== db.name || !result.targetId) throw new Error("DB_DELETE_CHANGED");
+        setDeleteInfo(result);
+        setDatabaseStates(states => new Map(states).set(db.name, result));
+      })
+      .catch(error => {
+        if (inspectSeqRef.current !== seq) return;
+        setInspectError(parseInvokeError(error).code || "DB_DELETE_UNAVAILABLE");
+      })
+      .finally(() => {
+        if (inspectSeqRef.current === seq) {
+          setDeleteInfoLoading(false);
+        }
+      });
+  }, []);
 
   const openModule = (module: SettingModuleKey) => {
     navigator.push("settingsModule", { module });
@@ -284,6 +370,8 @@ function SettingsModuleShell(props: { module: SettingModuleKey }) {
           module={props.module}
           onOpenModule={openModule}
           onRegisterSyncMore={props.module === "database" ? registerSyncMore : undefined}
+          onOpenDatabaseActions={props.module === "databases" ? openDatabaseActions : undefined}
+          databaseStates={databaseStates}
           safeSetting={app.syncSettings.safeSetting}
           databases={app.bootstrap.databases}
           versions={app.bootstrap.versions}
@@ -307,13 +395,82 @@ function SettingsModuleShell(props: { module: SettingModuleKey }) {
       </div>
 
       {props.module === "databases" && (
-        <CreateDatabaseSheet
-          open={createDatabaseOpen}
-          busy={app.syncSettings.isSyncing || app.resourceSync.isResourceSyncing}
-          existingNames={(app.bootstrap.databases?.databases ?? []).map(db => db.name)}
-          onClose={() => setCreateDatabaseOpen(false)}
-          onCreate={app.handleCreateDatabase}
-        />
+        <>
+          <CreateDatabaseSheet
+            open={createDatabaseOpen}
+            busy={app.syncSettings.isSyncing || app.resourceSync.isResourceSyncing}
+            existingNames={(app.bootstrap.databases?.databases ?? []).map(db => db.name)}
+            onClose={() => setCreateDatabaseOpen(false)}
+            onCreate={app.handleCreateDatabase}
+          />
+          <ActionSheet
+            open={actionDb !== null}
+            kind={t("module.databases")}
+            title={actionDb ? databaseDisplayName(actionDb.name) : undefined}
+            subtitle={
+              actionDb
+                ? (() => {
+                    const matched =
+                      deleteInfo && deleteInfo.name === actionDb.name ? deleteInfo : null;
+                    const syncLabel = databaseSyncLabel(
+                      matched ?? databaseStates.get(actionDb.name),
+                      language
+                    );
+                    if (matched && matched.estimatedBytes > 0) {
+                      return `${syncLabel} · ${t("database.action.sizeApprox", {
+                        size: formatSpaceBytes(matched.estimatedBytes, locale),
+                      })}`;
+                    }
+                    return syncLabel;
+                  })()
+                : undefined
+            }
+            items={
+              actionDb
+                ? [
+                    {
+                      key: "switch",
+                      label: t("database.action.switch"),
+                      desc: t("database.action.switchDesc"),
+                      icon: <ArrowLeftRight size={16} strokeWidth={2} aria-hidden="true" />,
+                      tone: "apricot",
+                      onClick: () => void app.handleSwitchDatabase(actionDb.name),
+                    },
+                    {
+                      key: "delete",
+                      label: t("database.action.delete"),
+                      desc: t("database.action.deleteDesc"),
+                      icon: <Trash2 size={16} strokeWidth={2} aria-hidden="true" />,
+                      danger: true,
+                      onClick: () => setDeleteDb(actionDb),
+                    },
+                  ]
+                : []
+            }
+            onClose={() => setActionDb(null)}
+          />
+          <DeleteDatabaseSheet
+            open={deleteDb !== null}
+            database={deleteDb}
+            info={deleteInfo && deleteDb && deleteInfo.name === deleteDb.name ? deleteInfo : null}
+            infoLoading={deleteInfoLoading}
+            inspectError={inspectError}
+            busy={app.syncSettings.isSyncing || app.resourceSync.isResourceSyncing || optimizing}
+            onClose={() => setDeleteDb(null)}
+            onDelete={app.handleDeleteDatabase}
+            onDeleted={res => {
+              const display = databaseDisplayName(res.deletedDatabase);
+              toast.success(
+                res.freedBytes > 0
+                  ? t("database.deletedWithSize", {
+                      name: display,
+                      size: formatSpaceBytes(res.freedBytes, locale),
+                    })
+                  : t("database.deleted", { name: display })
+              );
+            }}
+          />
+        </>
       )}
     </div>
   );

@@ -24,5 +24,10 @@
   "tagPlaceholderMore": "继续添加…",
   "recentTags": "常用：",
   "removeTag": "移除标签 {{tag}}",
-  "insertTimestampHint": "插入当前视频播放时间戳（Alt+T）"
+  "insertTimestampHint": "插入当前视频播放时间戳（Alt+T）",
+  "insertFrame": "截帧",
+  "insertFrameHint": "截取当前视频画面插入笔记（Alt+S）",
+  "frameAlt": "视频截帧 · {{time}}",
+  "frameTimeout": "截帧超时，请重试。",
+  "frameInserted": "已插入 {{time}} 视频截帧"
 }

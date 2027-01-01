@@ -148,6 +148,13 @@ function Harness({
     bootstrap: { databases: null, versions: null },
     resourceSync: { progress: null, statusFile: null, isResourceSyncing: false },
     handleCreateDatabase: async () => undefined,
+    handleDeleteDatabase: async () => ({
+      deletedDatabase: "",
+      freedBytes: 0,
+      sharedResourcesKept: false,
+      activeDatabase: "",
+      databases: [],
+    }),
     handleSwitchDatabase: async () => undefined,
     handleSaveSetting: async () => undefined,
     handleCheckVersions: async () => ({}),

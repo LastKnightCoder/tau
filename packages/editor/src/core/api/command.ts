@@ -32,6 +32,8 @@ export interface EditorHotkey {
   command: string;
   /** 普通扩展热键未消费时才尝试，仍早于内核通用兜底；同段保持声明顺序。 */
   fallback?: boolean;
+  /** 仅在宿主未消费该键时执行，例如让位给输入框的发送快捷键。 */
+  afterHost?: boolean;
 }
 
 export interface RegisteredCommand {

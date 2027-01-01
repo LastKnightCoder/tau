@@ -5,7 +5,7 @@ import { IEditorSlots } from "@tau/editor/extensions/media/services";
 import { createAssetMedia } from "@/components/CollaborationUI/AssetMedia";
 import type { EditorKit } from "@tau/editor";
 import type { ResourceService } from "@tau/shared/host-services";
-import { createBoardFindSource, useBoard } from "@tau/whiteboard";
+import { ChromeBar, createBoardFindSource, useBoard } from "@tau/whiteboard";
 import { useFindSource } from "@/components/GlobalFindBar/findOwner";
 import { getWhiteboardDocument } from "@tau/whiteboard/collaboration";
 import { toLocalMediaPreviewUrl } from "@/utils/localMediaPath";
@@ -463,7 +463,7 @@ export const DesktopWhiteboard = forwardRef<WhiteboardRef, DesktopWhiteboardProp
       createFileImportExtension(),
       createInteractionExtension(),
       createClipboardExtension(),
-      createExportExtension(captureBlobWithSnapdom, captureRef),
+      createExportExtension(captureBlobWithSnapdom, captureRef, { desktop: true }),
       createPresentationExtension(),
       createImagePreviewExtension({ Image: desktopMediaImage }),
       defineWhiteboardExtension({
@@ -498,6 +498,7 @@ export const DesktopWhiteboard = forwardRef<WhiteboardRef, DesktopWhiteboardProp
       ...desktopContentPlugins.whiteboardExtensions,
     ];
   }, [additionalExtensions, enableFind, services, props.document, captureRef]);
+  const databaseNotice = replaced ? <span role="status">{t("chrome.databaseChanged")}</span> : null;
   return (
     <FindActiveContext value={findContext}>
       <Whiteboard
@@ -510,15 +511,18 @@ export const DesktopWhiteboard = forwardRef<WhiteboardRef, DesktopWhiteboardProp
         onChange={value => {
           if (isCurrent()) props.onChange?.(value);
         }}
-        statusBarEnd={
-          replaced ? <span role="status">{t("chrome.databaseChanged")}</span> : props.statusBarEnd
-        }
+        statusBarEnd={databaseNotice ?? props.statusBarEnd}
         ref={ref}
         extensions={extensions}
         services={services}
         extensionServices={extensionServices}
         outline={props.outline ?? dock}
       />
+      {databaseNotice && props.showStatusBar === false && !presenting && (
+        <ChromeBar className="right-3 bottom-3 max-w-[calc(100%-24px)] px-3 py-2 text-[12px]">
+          {databaseNotice}
+        </ChromeBar>
+      )}
     </FindActiveContext>
   );
 });

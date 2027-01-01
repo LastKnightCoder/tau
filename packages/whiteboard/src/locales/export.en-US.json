@@ -1,4 +1,8 @@
 {
+  "imageExport.format": "Format",
+  "imageExport.pages": "All pages in tab order",
+  "imageExport.pdfSuccess": "PDF exported",
+  "imageExport.pdfPlaceholders": "Include placeholders for missing extensions",
   "imageExport.background.light": "White",
   "imageExport.background.dark": "Dark",
   "imageExport.background.transparent": "Transparent",

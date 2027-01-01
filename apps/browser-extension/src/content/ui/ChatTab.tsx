@@ -4,6 +4,8 @@ import {
   ArrowUp,
   ArrowUpRight,
   BookOpen,
+  Camera,
+  Captions,
   Check,
   ChevronDown,
   Columns2,
@@ -43,10 +45,15 @@ import {
   type MessageViewImage,
 } from "@tau/chat-ui/conversation";
 import { Button, cn, IconButton, Input, Popover, Select } from "@tau/ui";
-import { hostSupportsMethod, isUnsupportedMethodError } from "../../shared/compat";
+import {
+  hostSupportsCapability,
+  hostSupportsMethod,
+  isUnsupportedMethodError,
+} from "../../shared/compat";
+import { formatTimestamp } from "../../shared/media";
 import { pageKeyOf, type OpenPageOption } from "../../shared/messages";
 import { pageAsPrompt } from "../page/extract";
-import { messageText, PAGE_TOOLS, splitQuote } from "../state/chat";
+import { messageText, PAGE_TOOLS, splitQuote, VIDEO_PAGE_TOOLS } from "../state/chat";
 import { stripCites } from "../state/controller";
 import { patchChat, showToast, useCompanion } from "../state/store";
 import { useController } from "./context";
@@ -91,6 +98,24 @@ const SUGGESTIONS = [
   { id: "questions", icon: Search, request: "这篇的论证有哪些可以追问的地方" },
 ] as const;
 
+const VIDEO_SUGGESTIONS = [
+  {
+    id: "videoSummary",
+    icon: Captions,
+    request: "按时间线或章节总结这期视频的核心逻辑，并标出关键时间戳 [mm:ss]。",
+  },
+  {
+    id: "videoPoints",
+    icon: List,
+    request: "提取这期视频最值得记录的核心观点与金句，并附对应时间戳 [mm:ss]。",
+  },
+  {
+    id: "videoQuiz",
+    icon: Search,
+    request: "基于这期视频内容，帮我出 5 道检验理解的复习问题并给简明参考答案。",
+  },
+] as const;
+
 export function ChatTab() {
   const status = useCompanion(state => state.status);
   if (status.state !== "ready") return <ConnectionCard />;
@@ -102,6 +127,7 @@ function Conversation() {
   const { t } = context;
   const controller = useController();
   const chat = useCompanion(state => state.chat);
+  const hasTranscript = useCompanion(state => state.transcript.cues.length > 0);
   const canUseTools = useCompanion(state => state.status.scopes?.includes("tools") ?? false);
   const { containerRef, enableAutoScroll, scrollToBottom } = useChatAutoScroll<HTMLDivElement>({});
 
@@ -131,7 +157,9 @@ function Conversation() {
             <h3 className="text-ink-1 mb-1 text-[18px] font-semibold tracking-[-0.015em]">
               {t("empty.title")}
             </h3>
-            <p className="text-tau-meta text-ink-3 mb-4">{t("empty.hint")}</p>
+            <p className="text-tau-meta text-ink-3 mb-4">
+              {hasTranscript ? t("empty.videoHint") : t("empty.hint")}
+            </p>
             {recent.length > 0 && (
               <div className="mb-2">
                 <p className="text-tau-micro text-ink-3 px-2.5 pb-1">{t("recent")}</p>
@@ -154,11 +182,21 @@ function Conversation() {
                 ))}
               </div>
             )}
-            {SUGGESTIONS.map(({ id, icon: Icon, request }) => (
-              <Suggestion key={id} icon={Icon} onClick={() => send(request)}>
-                {t(`suggest.${id}`)}
-              </Suggestion>
-            ))}
+            {(hasTranscript ? VIDEO_SUGGESTIONS : SUGGESTIONS).map(
+              ({ id, icon: Icon, request }) => (
+                <Suggestion
+                  key={id}
+                  icon={Icon}
+                  onClick={() =>
+                    id === "videoSummary"
+                      ? void controller.chat.ask(request, { transcriptOnly: true })
+                      : send(request)
+                  }
+                >
+                  {t(`suggest.${id}`)}
+                </Suggestion>
+              )
+            )}
             <Suggestion
               icon={Sparkles}
               onClick={() =>
@@ -189,7 +227,9 @@ function Conversation() {
   );
 }
 
-const PAGE_TOOL_NAMES = new Set((PAGE_TOOLS ?? []).map(tool => tool.function.name));
+const PAGE_TOOL_NAMES = new Set(
+  [...(PAGE_TOOLS ?? []), ...(VIDEO_PAGE_TOOLS ?? [])].map(tool => tool.function.name)
+);
 
 /**
  * 一条消息：与桌面对话同一个 MessageView——用户气泡、助手正文、思考与工具行按内容块原序排列，
@@ -325,9 +365,19 @@ function Composer({ onSend }: { onSend: (text: string) => void }) {
   const { t } = useContentChatI18n();
   const controller = useController();
   const chat = useCompanion(state => state.chat);
+  const transcript = useCompanion(state => state.transcript);
+  const status = useCompanion(state => state.status);
+  const canAskImage = status.state !== "ready" || hostSupportsCapability(status, "chat.images");
   const pageUrl = useCompanion(state => state.pageUrl);
   const length = controller.chat.content().length;
-  const [value, setValue] = useState("");
+  const hasTranscript = transcript.cues.length > 0;
+  const videoDurationLabel =
+    transcript.duration > 0
+      ? formatTimestamp(transcript.duration)
+      : transcript.cues.length > 0
+        ? formatTimestamp(transcript.cues[transcript.cues.length - 1].end)
+        : "";
+  const value = chat.draft;
   const [modelMenu, setModelMenu] = useState(false);
   const [compareMenu, setCompareMenu] = useState(false);
   const [openPages, setOpenPages] = useState<OpenPageOption[]>([]);
@@ -372,7 +422,7 @@ function Composer({ onSend }: { onSend: (text: string) => void }) {
     if (chat.runId) return;
     const text = value.trim() || (chat.attachedImage ? t("image.defaultPrompt") : "");
     if (!text) return;
-    setValue("");
+    patchChat({ draft: "" });
     onSend(text);
   };
 
@@ -513,13 +563,17 @@ function Composer({ onSend }: { onSend: (text: string) => void }) {
       <div className="relative mb-2 flex flex-wrap items-center gap-1.5">
         <ContextChip
           active={chat.usePage}
-          icon={BookOpen}
-          title={t("context.pageHint")}
+          icon={hasTranscript ? Captions : BookOpen}
+          title={hasTranscript ? t("context.transcriptHint") : t("context.pageHint")}
           onClick={() => patchChat(current => ({ usePage: !current.usePage }))}
         >
-          {t("context.page", {
-            length: length >= 1000 ? `${(length / 1000).toFixed(1)}k` : length,
-          })}
+          {hasTranscript
+            ? t("context.transcript", {
+                duration: videoDurationLabel || String(transcript.cues.length),
+              })
+            : t("context.page", {
+                length: length >= 1000 ? `${(length / 1000).toFixed(1)}k` : length,
+              })}
         </ContextChip>
         <ContextChip
           active={chat.useAnnotations}
@@ -529,6 +583,16 @@ function Composer({ onSend }: { onSend: (text: string) => void }) {
         >
           {t("context.annotations")}
         </ContextChip>
+        {transcript.hasVideo && canAskImage && (
+          <IconButton
+            aria-label={t("video.captureFrame")}
+            title={t("video.captureFrameHint")}
+            className="border-line-1 text-ink-2 size-[25px] rounded-full border"
+            onClick={() => void controller.askVideoFrame()}
+          >
+            <Camera size={13} strokeWidth={1.8} />
+          </IconButton>
+        )}
         <ContextChip
           active={chat.comparePages.length > 0 || compareMenu}
           ref={compareAnchor}
@@ -735,7 +799,7 @@ function Composer({ onSend }: { onSend: (text: string) => void }) {
           rows={2}
           value={value}
           placeholder={t("composer.placeholder")}
-          onChange={event => setValue(event.target.value)}
+          onChange={event => patchChat({ draft: event.target.value })}
           onKeyDown={event => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();

@@ -26,6 +26,7 @@ import { useController, useEscLayer } from "./context";
 import { ChatTab } from "./ChatTab";
 import { AnnotationsTab } from "./AnnotationsTab";
 import { NoteTab } from "./NoteTab";
+import { TranscriptTab } from "./TranscriptTab";
 import { ClipView } from "./ClipView";
 import { PdfHandoffView, VideoHandoffView } from "./HandoffViews";
 import { SessionNav } from "./SessionNav";
@@ -50,7 +51,8 @@ const STATUS_DOT: Record<string, string> = {
   connecting: "bg-warn",
   launching: "bg-warn",
 };
-const TABS: PanelTab[] = ["chat", "annotations", "note"];
+const BASE_TABS: PanelTab[] = ["chat", "annotations", "note"];
+const VIDEO_TABS: PanelTab[] = ["transcript", "chat", "annotations", "note"];
 
 /** 默认位置：贴着悬浮球那一侧，底边与球对齐 */
 const defaultFrame = (side: "left" | "right", orbRatio: number): Frame => {
@@ -84,6 +86,8 @@ export function Panel() {
   const canVideoHandoff =
     status !== "ready" || hostSupportsMethod(statusObj, COMPANION_METHODS.videoInspect);
   const count = useCompanion(state => state.annotations.length);
+  const hasVideo = useCompanion(state => state.transcript.hasVideo);
+  const tabs = hasVideo ? VIDEO_TABS : BASE_TABS;
   const pageUrl = useCompanion(state => state.pageUrl);
   const hiddenOnSite = useCompanion(state => state.hiddenOnSite);
   const muteSelection = useCompanion(state => state.muteSelection);
@@ -403,10 +407,13 @@ export function Panel() {
             </div>
           )}
           <nav
-            className="border-line-2 relative flex items-center gap-4 border-b px-4"
+            className={cn(
+              "border-line-2 relative flex items-center border-b",
+              tabs.length > 3 ? "gap-3 px-3.5" : "gap-4 px-4"
+            )}
             aria-label={t("panel.tabs")}
           >
-            {TABS.map(item => (
+            {tabs.map(item => (
               <button
                 key={item}
                 type="button"
@@ -431,6 +438,7 @@ export function Panel() {
             {tab === "chat" && status === "ready" && <SessionNav />}
           </nav>
           <div className="flex min-h-0 flex-1 flex-col">
+            {tab === "transcript" && <TranscriptTab />}
             {tab === "chat" && <ChatTab />}
             {tab === "annotations" && <AnnotationsTab />}
             {tab === "note" && <NoteTab />}

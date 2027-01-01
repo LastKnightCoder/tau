@@ -9,7 +9,12 @@ import { withColumnEditing } from "./editing";
 import blockPanelItems from "./blockPanelItems";
 import { columnBehaviors, columnsBehaviors } from "./behaviors";
 import { columnsSideDropHandler, isInsideColumns } from "./operations";
-import { columnsCommands, columnsMenuItems } from "./utils/menu";
+import {
+  columnsCommands,
+  columnsHotkeys,
+  columnsMenuItems,
+  columnsNavigationCommands,
+} from "./utils/menu";
 
 const columnsExtension = defineExtension({
   id: "tau.columns",
@@ -34,10 +39,13 @@ const columnsExtension = defineExtension({
       },
       behaviors: columnsBehaviors,
       copy: ({ fullySelected }) => (fullySelected ? "keep" : "unwrap"),
+      appendParagraphOnBlankClick: true,
     }),
   ],
   blockPanel: blockPanelItems,
   sideDrop: [columnsSideDropHandler],
+  commands: columnsNavigationCommands,
+  hotkeys: columnsHotkeys,
 });
 
 const columnExtension = defineExtension({
@@ -89,4 +97,8 @@ export {
   unwrapColumns,
   resizeAdjacentColumns,
   columnsSideDropHandler,
+  isColumnEmpty,
+  insertParagraphAfterColumns,
+  exitColumnsDown,
+  focusAdjacentColumn,
 } from "./operations";

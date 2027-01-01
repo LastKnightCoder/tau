@@ -53,7 +53,7 @@ fn save(path: &Path, store: &Store) -> Result<(), String> {
     let _ = fs::remove_file(&temporary);
     result
 }
-fn identity(path: &Path) -> Result<String, String> {
+pub(crate) fn identity(path: &Path) -> Result<String, String> {
     let metadata = fs::metadata(path).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {

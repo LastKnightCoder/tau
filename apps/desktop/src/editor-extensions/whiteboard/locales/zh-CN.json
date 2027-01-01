@@ -6,5 +6,7 @@
   "reference.title": "引用白板",
   "reference.description": "引用一个已有的白板",
   "fullscreen.enter": "全屏",
-  "fullscreen.exit": "退出全屏"
+  "fullscreen.exit": "退出全屏",
+  "toolbar.collapse": "收起工具栏",
+  "toolbar.expand": "展开工具栏"
 }

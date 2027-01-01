@@ -85,6 +85,10 @@ export interface BackgroundMethods {
     params: { url: string; maxChars?: number };
     result: { url: string; title: string; text: string };
   };
+  /** 后台跨域拉取字幕 / 页面文本（复用浏览器登录态，严格限 http(s) 与体积上限） */
+  "video.fetchText": { params: { url: string }; result: string };
+  /** 跨域视频截帧兜底：截取当前可见标签页画面，由内容脚本按 <video> 区域裁切 */
+  "video.captureVisibleTab": { params: void; result: string };
 }
 
 export type BackgroundMethod = keyof BackgroundMethods;

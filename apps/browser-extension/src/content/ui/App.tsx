@@ -10,6 +10,7 @@ import { QuickBubble } from "./QuickBubble";
 import { Panel } from "./Panel";
 import { RegionPickerOverlay } from "./RegionPickerOverlay";
 import { ImageOverlay } from "./ImageOverlay";
+import { VideoOverlay } from "./VideoOverlay";
 
 const prefersDark = () => matchMedia("(prefers-color-scheme: dark)").matches;
 
@@ -27,6 +28,7 @@ export function App() {
         {!hidden && <Orb />}
         <MarginMarkers />
         <ImageOverlay />
+        <VideoOverlay />
         <SelectionToolbar />
         <NoteEditor />
         <QuickBubble />

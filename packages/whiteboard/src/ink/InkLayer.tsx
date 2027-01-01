@@ -35,7 +35,15 @@ function exportDraft(input: InkInput[]) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function InkLayer({ readonly }: { readonly: boolean }) {
+export function InkLayer({
+  readonly,
+  showToolbar = true,
+  toolbarRightInset,
+}: {
+  readonly: boolean;
+  showToolbar?: boolean;
+  toolbarRightInset?: number;
+}) {
   const board = useBoard(),
     activeTool = useActiveTool(),
     selection = useSelection();
@@ -46,7 +54,17 @@ export function InkLayer({ readonly }: { readonly: boolean }) {
   return (
     <InkControls
       key={JSON.stringify([ink.model.binding.options.inkDraftScope, ink.model.page])}
-      {...{ ink, board, activeTool, readonly, viewport, children, selection }}
+      {...{
+        ink,
+        board,
+        activeTool,
+        readonly,
+        showToolbar,
+        toolbarRightInset,
+        viewport,
+        children,
+        selection,
+      }}
     />
   );
 }
@@ -55,6 +73,8 @@ function InkControls({
   board,
   activeTool,
   readonly,
+  showToolbar,
+  toolbarRightInset,
   viewport,
   children,
   selection,
@@ -63,6 +83,8 @@ function InkControls({
   board: ReturnType<typeof useBoard>;
   activeTool: string;
   readonly: boolean;
+  showToolbar: boolean;
+  toolbarRightInset?: number;
   viewport: import("../types").ViewPort;
   children: import("../types").BoardElement[];
   selection: ReturnType<typeof useSelection>;
@@ -299,7 +321,7 @@ function InkControls({
     setAppend(false);
     if (active && board.selection.selectedElements.length) board.extensions?.api.select([]);
     if (activeTool === SELECT_TOOL_ID) setMode(current.current.prefs.last);
-  }, [board, active, activeTool, draw]);
+  }, [board, active, activeTool, draw, showToolbar]);
   useEffect(() => {
     if (!panel) return;
     const dismiss = (event: PointerEvent) => {
@@ -412,8 +434,22 @@ function InkControls({
       }}
     >
       {/* 准备期间可以选笔。输入面和选区操作仍等原件就绪并通过逐笔校验。 */}
-      {!readonly && (!invalid || loading) && (
-        <Dock {...{ model, layout, active, mode, prefs, panel, open, change, choose, loading }} />
+      {showToolbar && !readonly && (!invalid || loading) && (
+        <Dock
+          {...{
+            model,
+            layout,
+            active,
+            mode,
+            prefs,
+            panel,
+            open,
+            change,
+            choose,
+            loading,
+            toolbarRightInset,
+          }}
+        />
       )}
       {/* 触屏宿主会提示具体的只读原因，原件异常仍由笔迹层处理。 */}
       {((readonly && !model.binding.touchControls) || invalid) && (

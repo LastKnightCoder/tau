@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { COMPANION_METHODS as methods } from "@tau/shared/browser-companion";
+import {
+  COMPANION_METHODS as methods,
+  type CompanionRunStartParams,
+} from "@tau/shared/browser-companion";
 import { extensionLocaleSource } from "../shared/i18n";
+import { BackgroundBridge } from "../content/bridge";
 import { PageChat } from "../content/state/chat";
-import { getState, patchChat, setState } from "../content/state/store";
+import { getState, initialTranscript, patchChat, setState } from "../content/state/store";
 
 const pageA = "https://example.com/a";
 const pageB = "https://example.com/b";
@@ -25,7 +29,15 @@ const setup = () => {
       return history((params as { session: { id: string } }).session.id);
     return [];
   });
-  const chat = new PageChat({ rpc, call, changeChatSelection: vi.fn() } as never);
+  const bridge = new BackgroundBridge({
+    onStatus: vi.fn(),
+    onNotify: vi.fn(),
+    onPageTool: vi.fn(),
+    onToggle: vi.fn(),
+  });
+  vi.spyOn(bridge, "rpc").mockImplementation(rpc);
+  vi.spyOn(bridge, "call").mockImplementation(call);
+  const chat = new PageChat(bridge);
   chat.setPage(pageA);
   return { chat, rpc, call };
 };
@@ -46,12 +58,54 @@ beforeEach(() => {
       },
     },
   });
-  setState({ status: { state: "ready" } });
+  setState({ status: { state: "ready" }, transcript: initialTranscript(), annotations: [] });
 });
 afterEach(() => vi.unstubAllGlobals());
 
 describe("扩展会话管理", () => {
   const comparePage = { url: pageB, title: "B", host: "example.com", lastActive: 1 };
+
+  it.each(["成功", "失败"])("总结全片只附当前字幕，请求%s后仍保留待发内容", async result => {
+    const { chat, rpc } = setup();
+    const draft = {
+      quote: { text: "待发引用", block: 1 },
+      attachedImage: {
+        dataUrl: "data:image/jpeg;base64,YQ==",
+        mimeType: "image/jpeg",
+        alt: "待发图片",
+        url: pageA,
+        bytes: 1,
+      },
+      comparePages: [comparePage],
+      usePage: false,
+      useAnnotations: true,
+    };
+    setState({
+      status: { state: "ready", capabilities: ["chat.images"] },
+      annotations: [
+        { id: "a", color: "blue", text: "个人标注", note: "", anchor: null, createdAt: 0 },
+      ],
+      transcript: {
+        ...initialTranscript(),
+        hasVideo: true,
+        status: "ready",
+        cues: [{ start: 1, end: 3, text: "本期字幕" }],
+      },
+    });
+    patchChat({ loaded: true, ...draft });
+    if (result === "失败") rpc.mockRejectedValueOnce(new Error("offline"));
+    else rpc.mockResolvedValueOnce({ runId: "accepted" });
+
+    const runId = await chat.ask("总结本期", { transcriptOnly: true });
+    expect(runId === null).toBe(result === "失败");
+    const request = rpc.mock.calls.find(
+      ([method]) => method === methods.runStart
+    )?.[1] as CompanionRunStartParams;
+    expect(request.messages).toEqual([{ role: "user", content: "总结本期" }]);
+    expect(request.systemPrompt).toContain("本期字幕");
+    expect(request.systemPrompt).not.toMatch(/个人标注|待发引用|参考正文/);
+    expect(getState().chat).toMatchObject(draft);
+  });
 
   it("等待对比摘录时拒绝重复发送和切换会话", async () => {
     const { chat, rpc, call } = setup();

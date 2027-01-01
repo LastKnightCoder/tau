@@ -44,6 +44,9 @@ interface Props {
   standalone?: boolean;
   /** 外部强制只读（如只读正文里的嵌入式白板）。 */
   readonly?: boolean;
+  showToolbar?: boolean;
+  showStatusBar?: boolean;
+  toolbarRightInset?: number;
   /** 读取失败或页不存在时的自定义占位。 */
   errorFallback?: ReactNode;
   /** 显式注册为活跃白板工具宿主时的优先级（如右侧 WhiteboardDock 高于背景白板页） */
@@ -78,6 +81,9 @@ function ResolvedCanvas({
   extensions,
   standalone,
   readonly,
+  showToolbar,
+  showStatusBar,
+  toolbarRightInset,
   hostPriority,
   hostActive = true,
   ref,
@@ -127,6 +133,9 @@ function ResolvedCanvas({
           extensions={extensions}
           standalone={standalone}
           readonly={readonly}
+          showToolbar={showToolbar}
+          showStatusBar={showStatusBar}
+          toolbarRightInset={toolbarRightInset}
           hostPriority={hostPriority}
           hostActive={hostActive}
           onPresentationModeChange={onPresentationModeChange}

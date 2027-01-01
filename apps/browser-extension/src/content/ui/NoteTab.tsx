@@ -88,6 +88,31 @@ export function NoteTab() {
         pushState();
       } else if (data?.type === "tau:video-ping") {
         pushState();
+      } else if (data?.type === "tau:video-capture-frame" && typeof data.id === "string") {
+        const requestId = data.id;
+        void controller
+          .captureVideoFrame(960)
+          .then(frame => {
+            iframeRef.current?.contentWindow?.postMessage(
+              {
+                type: "tau:video-frame-captured",
+                id: requestId,
+                dataUrl: frame.dataUrl,
+                seconds: frame.currentTime,
+              },
+              targetOrigin
+            );
+          })
+          .catch(error => {
+            controller.reportFrameError(error);
+            iframeRef.current?.contentWindow?.postMessage(
+              {
+                type: "tau:video-frame-captured",
+                id: requestId,
+              },
+              targetOrigin
+            );
+          });
       }
     };
 

@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>白板内容怎样进入剪贴板或文件</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f5f5f5;   /* white-smoke */
+      --color-ink:     #2d3142;   /* jet-black */
+      --color-muted:   #4f5d75;   /* blue-slate */
+      --color-accent:  #eb6c36;   /* burnt-tangerine */
+      --font-sans:     'Geist', 'PingFang SC', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', 'Songti SC', serif;
+      --font-mono:     'Geist Mono', ui-monospace, monospace;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+
+    .frame { max-width: 1200px; width: 100%; }
+    /* The SVG holds its readable width (min-width == the viewBox width, so the
+       type ramp is never silently scaled down). This wrapper lets a narrow
+       screen scroll the diagram instead of the whole page. */
+    .diagram-container { width: 100%; overflow-x: auto; }
+
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--color-ink);
+      margin-bottom: 1.5rem;
+    }
+
+    svg { width: 100%; min-width: 960px; display: block; }
+    /* Paper has no scrollbar, so the local scroller would clip instead of
+       scroll. Let the diagram scale down to the sheet: smaller but whole
+       beats sharp but cut off. Must come after the svg rule above - a media
+       query adds no specificity, so a later plain rule would win. */
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      svg { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">白板 · 导出流程</p>
+    <h1>白板内容怎样进入剪贴板或文件</h1>
+
+    <div class="diagram-container">
+      <svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="board-export-title board-export-desc">
+        <title id="board-export-title">白板内容怎样进入剪贴板或文件</title>
+        <desc id="board-export-desc">离屏渲染后核对结果和来源。复制写入剪贴板，文件一次下载，失败时释放资源并提示。</desc>
+        <defs>
+          <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+          <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#eb6c36"/></marker>
+          <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+
+          <!-- OPTIONAL: dot-pattern background. Uncomment the <pattern> and the second <rect> below if you want the dotted paper look. -->
+          <!--
+          <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+            <circle cx="1" cy="1" r="0.9" fill="rgba(45,49,66,0.10)"/>
+          </pattern>
+          -->
+        </defs>
+
+        <rect width="100%" height="100%" fill="#f5f5f5"/>
+        <!-- <rect width="100%" height="100%" fill="url(#dots)" opacity="0.55"/> -->
+
+        <g fill="none" stroke="#4f5d75" stroke-width="1.2" marker-end="url(#arrow)">
+          <path d="M480 72 V120"/><path d="M480 184 V240"/>
+          <path d="M348 304 H192 Q184 304 184 312 V400"/>
+          <path d="M480 368 V424"/><path d="M612 304 H768 Q776 304 776 312 V400"/>
+          <path d="M184 456 V504"/><path d="M776 456 V504"/>
+        </g>
+        <g text-anchor="middle" font-family="Geist, PingFang SC, sans-serif" font-size="16" font-weight="600" fill="#2d3142">
+        <rect x="356" y="24" width="248" height="48" rx="20" fill="#fff" stroke="#2d3142"/><text x="480" y="54">复制选区或确认导出</text>
+        <rect x="304" y="120" width="352" height="64" rx="6" fill="#fff" stroke="#2d3142"/><text x="480" y="158">离屏渲染，PDF 按页签逐页合成</text>
+        <rect x="72" y="400" width="224" height="56" rx="6" fill="#fff" stroke="#2d3142"/><text x="184" y="434">写入 PNG 剪贴板</text>
+        <rect x="664" y="400" width="224" height="56" rx="6" fill="#fff" stroke="#2d3142"/><text x="776" y="434">下载完整文件</text>
+        <rect x="72" y="504" width="224" height="48" rx="20" fill="#fff" stroke="#2d3142"/><text x="184" y="534">反馈复制结果</text>
+        <rect x="664" y="504" width="224" height="48" rx="20" fill="#fff" stroke="#2d3142"/><text x="776" y="534">释放临时资源</text>
+        <rect x="368" y="424" width="224" height="56" rx="6" fill="#fff" stroke="#2d3142"/><text x="480" y="458">停止输出并提示重试</text>
+        <path d="M480 240 L612 304 L480 368 L348 304 Z" fill="#eb6c36" fill-opacity="0.08" stroke="#eb6c36" stroke-width="1.2"/>
+          <text x="480" y="300">结果完整且</text><text x="480" y="324">来源仍有效？</text></g>
+        <g fill="#4f5d75" font-size="14" text-anchor="middle">
+        <rect x="224" y="272" width="88" height="24" fill="#f5f5f5"/><text x="268" y="288">是 · 复制</text>
+        <rect x="648" y="272" width="88" height="24" fill="#f5f5f5"/><text x="692" y="288">是 · 导出</text>
+        <rect x="492" y="384" width="40" height="24" fill="#f5f5f5"/><text x="512" y="400">否</text>
+        </g>
+
+      </svg>
+    </div>
+  </div>
+</body>
+</html>

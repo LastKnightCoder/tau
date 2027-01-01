@@ -77,6 +77,9 @@ interface Props {
   standalone?: boolean;
   /** 外部强制只读（如只读正文里的嵌入式白板）。 */
   readonly?: boolean;
+  showToolbar?: boolean;
+  showStatusBar?: boolean;
+  toolbarRightInset?: number;
   /** 显式注册为活跃白板工具宿主时的优先级（如右侧 WhiteboardDock 高于背景白板页） */
   hostPriority?: number;
   hostActive?: boolean;
@@ -190,6 +193,9 @@ function BoundDocumentCanvas({
   documentId,
   standalone,
   readonly: externalReadonlyProp,
+  showToolbar,
+  showStatusBar,
+  toolbarRightInset,
   hostPriority,
   hostActive = true,
   background,
@@ -393,7 +399,11 @@ function BoundDocumentCanvas({
           viewportMemory={viewportMemory}
           {...(background
             ? { showToolbar: false, showAttributeSetter: false, showStatusBar: false }
-            : {})}
+            : {
+                ...(showToolbar !== undefined ? { showToolbar } : {}),
+                ...(showStatusBar !== undefined ? { showStatusBar } : {}),
+                ...(toolbarRightInset !== undefined ? { toolbarRightInset } : {}),
+              })}
           presence={!background && remoteSync ? { pageId, channel: remoteSync } : undefined}
           documentResources={{
             upload: (file, options) =>

@@ -7,10 +7,11 @@ import React, {
   memo,
 } from "react";
 import { useReadOnly } from "slate-react";
-import { MdFullscreen, MdFullscreenExit } from "react-icons/md";
+import { Maximize2, Minimize2, PanelTopClose, PanelTopOpen } from "lucide-react";
 import { createPortal } from "react-dom";
 import { ReactEditor, useSlateStatic } from "slate-react";
 import { Transforms } from "slate";
+import { ChromeBar, ChromeButton } from "@tau/whiteboard";
 import { AddParagraph, useIsLastElement, type ElementRenderProps } from "@tau/editor/api";
 import { useMemoizedFn } from "ahooks";
 import { BoardCanvas } from "@/features/whiteboards/components/BoardCanvas";
@@ -22,10 +23,6 @@ import { useWhiteboardEmbedI18n } from "../../i18n";
 
 type IWhiteboardProps = ElementRenderProps<WhiteboardElement>;
 
-/** 右上角全屏 / 退出全屏按钮 */
-const FLOATING_BUTTON_CLASS =
-  "absolute right-[0.625em] top-[0.625em] z-10 flex cursor-pointer items-center justify-center rounded-[0.25em] bg-[rgba(38,38,38,0.6)] p-[0.25em] text-white transition-all duration-200";
-
 const Whiteboard: React.FC<React.PropsWithChildren<IWhiteboardProps>> = memo(props => {
   const { attributes, children, element } = props;
   const readOnly = useReadOnly();
@@ -35,6 +32,7 @@ const Whiteboard: React.FC<React.PropsWithChildren<IWhiteboardProps>> = memo(pro
   const isLast = useIsLastElement(element);
 
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPresenting, setIsPresenting] = useState(false);
   const [canvasHost] = useState(() => {
     const host = document.createElement("div");
     host.className = "h-full w-full";
@@ -43,6 +41,7 @@ const Whiteboard: React.FC<React.PropsWithChildren<IWhiteboardProps>> = memo(pro
   const inlineRef = useRef<HTMLDivElement>(null);
   const fullscreenRef = useRef<HTMLDivElement>(null);
   const { height } = element;
+  const toolbarCollapsed = Boolean(element.toolbarCollapsed);
   const rawPageId = whiteboardEmbedPageId(element);
   const embeddedPageId =
     typeof rawPageId === "number" && Number.isSafeInteger(rawPageId) && rawPageId > 0
@@ -64,6 +63,17 @@ const Whiteboard: React.FC<React.PropsWithChildren<IWhiteboardProps>> = memo(pro
 
   const exitFullscreen = useMemoizedFn(() => {
     setIsFullscreen(false);
+  });
+
+  const toggleToolbar = useMemoizedFn(() => {
+    if (readOnly) return;
+
+    try {
+      const path = ReactEditor.findPath(editor, element);
+      Transforms.setNodes(editor, { toolbarCollapsed: !toolbarCollapsed }, { at: path });
+    } catch (error) {
+      console.error("切换白板工具栏状态失败:", error);
+    }
   });
 
   const updateWhiteboardHeight = useMemoizedFn((nextHeight: number) => {
@@ -140,9 +150,13 @@ const Whiteboard: React.FC<React.PropsWithChildren<IWhiteboardProps>> = memo(pro
               id={target}
               standalone={false}
               readonly={readOnly}
+              showToolbar={isFullscreen ? undefined : toolbarCollapsed ? false : undefined}
+              showStatusBar={isFullscreen ? true : !toolbarCollapsed}
+              toolbarRightInset={isFullscreen ? undefined : 92}
+              onPresentationModeChange={setIsPresenting}
               errorFallback={missingFallback}
             />
-            {!readOnly && !isFullscreen && (
+            {!readOnly && !isFullscreen && !isPresenting && (
               <div
                 className="absolute bottom-0 left-0 z-10 flex h-[10px] w-full cursor-row-resize items-center justify-center"
                 onMouseDown={handleResizeStart}
@@ -150,7 +164,15 @@ const Whiteboard: React.FC<React.PropsWithChildren<IWhiteboardProps>> = memo(pro
                 <div className="bg-line-1 h-[0.25em] w-[2em] rounded-[1em]" />
               </div>
             )}
-            <FullscreenControl fullscreen={isFullscreen} onToggle={toggleFullscreen} />
+            {!isPresenting && (
+              <EmbedCornerControls
+                fullscreen={isFullscreen}
+                readOnly={readOnly}
+                toolbarCollapsed={toolbarCollapsed}
+                onToggleToolbar={toggleToolbar}
+                onToggleFullscreen={toggleFullscreen}
+              />
+            )}
           </div>,
           canvasHost
         )}
@@ -180,24 +202,42 @@ function MissingWhiteboard() {
   return t("missing");
 }
 
-function FullscreenControl({
+function EmbedCornerControls({
   fullscreen,
-  onToggle,
+  readOnly,
+  toolbarCollapsed,
+  onToggleToolbar,
+  onToggleFullscreen,
 }: {
   fullscreen: boolean;
-  onToggle: () => void;
+  readOnly: boolean;
+  toolbarCollapsed: boolean;
+  onToggleToolbar: () => void;
+  onToggleFullscreen: () => void;
 }) {
   const { t } = useWhiteboardEmbedI18n();
   return (
-    <button
-      type="button"
-      className={FLOATING_BUTTON_CLASS}
-      onClick={onToggle}
-      aria-label={t(fullscreen ? "fullscreen.exit" : "fullscreen.enter")}
-      title={t(fullscreen ? "fullscreen.exit" : "fullscreen.enter")}
-    >
-      {fullscreen ? <MdFullscreenExit size={20} /> : <MdFullscreen size={20} />}
-    </button>
+    <ChromeBar className="top-3 right-3 z-10">
+      {!fullscreen && !readOnly && (
+        <ChromeButton
+          label={t(toolbarCollapsed ? "toolbar.expand" : "toolbar.collapse")}
+          active={!toolbarCollapsed}
+          onClick={onToggleToolbar}
+        >
+          {toolbarCollapsed ? (
+            <PanelTopOpen strokeWidth={1.75} />
+          ) : (
+            <PanelTopClose strokeWidth={1.75} />
+          )}
+        </ChromeButton>
+      )}
+      <ChromeButton
+        label={t(fullscreen ? "fullscreen.exit" : "fullscreen.enter")}
+        onClick={onToggleFullscreen}
+      >
+        {fullscreen ? <Minimize2 strokeWidth={1.75} /> : <Maximize2 strokeWidth={1.75} />}
+      </ChromeButton>
+    </ChromeBar>
   );
 }
 
