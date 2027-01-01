@@ -9,6 +9,8 @@ import { useMemoizedFn } from "ahooks";
 interface IAddParagraphProps {
   element: Element;
   onAddParagraph?: () => void;
+  /** 可选自定义触发逻辑（如分栏复用紧邻空段）；返回 false 时不触发 onAddParagraph */
+  onTrigger?: () => boolean | void;
 }
 
 export interface AddParagraphRef {
@@ -16,13 +18,17 @@ export interface AddParagraphRef {
 }
 
 const AddParagraph = forwardRef<AddParagraphRef, IAddParagraphProps>((props, ref) => {
-  const { element, onAddParagraph } = props;
+  const { element, onAddParagraph, onTrigger } = props;
   const { t } = useEditorI18n();
   const editor = useSlateStatic();
   const readOnly = useReadOnly();
 
   const addParagraph = useMemoizedFn(() => {
     if (readOnly) return;
+    if (onTrigger) {
+      if (onTrigger() !== false) onAddParagraph?.();
+      return;
+    }
     if (insertParagraphAndFocus(editor, element)) onAddParagraph?.();
   });
 
@@ -39,17 +45,41 @@ const AddParagraph = forwardRef<AddParagraphRef, IAddParagraphProps>((props, ref
     addParagraph();
   });
 
+  if (readOnly) {
+    return (
+      <div
+        contentEditable={false}
+        aria-hidden
+        className="ed-add-paragraph ed-add-paragraph-spacer h-(--block-distance) cursor-default select-none"
+      >
+        {/* 导出的时候无法导出，设置一个零宽字符就可以导出了 */}
+        <span className="pointer-events-none absolute opacity-0">{"\uFEFF"}</span>
+      </div>
+    );
+  }
+
   return (
     <div
       contentEditable={false}
-      title={readOnly ? undefined : t("core.addParagraph")}
-      aria-label={readOnly ? undefined : t("core.addParagraph")}
-      style={{ userSelect: "none" }}
+      suppressContentEditableWarning
+      role="button"
+      tabIndex={-1}
+      title={t("core.addParagraph")}
+      aria-label={t("core.addParagraph")}
+      onMouseDown={e => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
       onClick={handleAddParagraph}
-      className={`h-(--block-distance) select-none ${readOnly ? "cursor-default" : "cursor-pointer"}`}
+      className="ed-add-paragraph h-(--block-distance) select-none"
     >
-      {/* 导出的时候无法导出，设置一个零宽字符字符就可以导出了 */}
-      {"\uFEFF"}
+      <span className="ed-add-paragraph-line" aria-hidden />
+      <span className="ed-add-paragraph-label" aria-hidden data-label={t("core.addParagraph")} />
+      <span className="ed-add-paragraph-line" aria-hidden />
+      {/* 导出的时候无法导出，设置一个零宽字符就可以导出了 */}
+      <span className="pointer-events-none absolute opacity-0" aria-hidden>
+        {"\uFEFF"}
+      </span>
     </div>
   );
 });

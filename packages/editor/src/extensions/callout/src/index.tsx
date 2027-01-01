@@ -33,6 +33,7 @@ const calloutExtension = defineExtension({
       },
       behaviors: calloutBehaviors,
       copy: ({ fullySelected }) => (fullySelected ? "keep" : "unwrap"),
+      appendParagraphOnBlankClick: true,
     }),
   ],
   blockPanel: blockPanelItems,

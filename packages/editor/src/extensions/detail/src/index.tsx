@@ -21,6 +21,7 @@ const detailExtension = defineExtension({
       drag: true,
       behaviors: detailBehaviors,
       copy: ({ fullySelected }) => (fullySelected ? "keep" : "unwrap"),
+      appendParagraphOnBlankClick: true,
     }),
   ],
   blockPanel: blockPanelItems,

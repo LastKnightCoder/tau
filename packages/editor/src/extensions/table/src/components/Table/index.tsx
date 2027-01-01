@@ -131,6 +131,7 @@ const Table: React.FC<React.PropsWithChildren<ITableProps>> = props => {
   const tableRef = useRef<HTMLTableElement | null>(null);
   const suppressClickRef = useRef(false);
   const [hover, setHover] = useState<{ row: number; col: number } | null>(null);
+  const [hoveringRowGrip, setHoveringRowGrip] = useState(false);
   const [menu, setMenu] = useState<Range2 | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [tintPreview, setTintPreview] = useState<TableTintPreview | null>(null);
@@ -165,6 +166,17 @@ const Table: React.FC<React.PropsWithChildren<ITableProps>> = props => {
   const rowAnchor = anchorOf("row");
   const colAnchor = anchorOf("col");
   const chromeVisible = !readOnly && (rowAnchor !== undefined || colAnchor !== undefined);
+  const rowGripEngaged =
+    !readOnly &&
+    (hoveringRowGrip ||
+      menu?.kind === "row" ||
+      drag?.kind === "row" ||
+      handleSelection?.kind === "row");
+  const rowGripLocked = !readOnly && (menu?.kind === "row" || drag?.kind === "row");
+
+  useEffect(() => {
+    if (readOnly || rowAnchor === undefined) setHoveringRowGrip(false);
+  }, [readOnly, rowAnchor]);
 
   const measure = useCallback(
     () => measureTable(boxRef.current, tableRef.current, cover.map),
@@ -440,10 +452,13 @@ const Table: React.FC<React.PropsWithChildren<ITableProps>> = props => {
               kind === "col" ? t("editorCommon.colActions") : t("editorCommon.rowActions")
             }
             title={t("editorCommon.columnMenuHint")}
+            data-table-grip={kind}
             data-on={on}
             className={cn(GRIP_CLASS, kind === "col" ? "h-[14px] w-[26px]" : "h-[26px] w-[14px]")}
             style={style}
             onMouseDown={preventMouseDown}
+            onMouseEnter={kind === "row" ? () => setHoveringRowGrip(true) : undefined}
+            onMouseLeave={kind === "row" ? () => setHoveringRowGrip(false) : undefined}
             onPointerDown={event => startDrag(kind, event)}
             onClick={event => {
               if (suppressClickRef.current) event.preventDefault();
@@ -564,11 +579,19 @@ const Table: React.FC<React.PropsWithChildren<ITableProps>> = props => {
   })();
 
   return (
-    <div className="group/table relative">
+    <div
+      className={cn(
+        "relative",
+        !readOnly &&
+          "before:absolute before:top-0 before:-left-[34px] before:h-[36px] before:w-[34px] before:content-['']"
+      )}
+      data-block-handle-muted={rowGripEngaged ? "true" : undefined}
+      data-block-handle-locked={rowGripLocked ? "true" : undefined}
+    >
       <div
         ref={boxRef}
         // 编辑态为底部「添加行」条留位：它透明时仍可点，否则会盖住下方 AddParagraph 的点击区
-        className={cn("relative", !readOnly && "mb-[22px]")}
+        className={cn("group/table relative", !readOnly && "mb-[24px]")}
         onMouseMove={handleMouseMove}
         onMouseLeave={() => setHover(null)}
       >
@@ -607,9 +630,12 @@ const Table: React.FC<React.PropsWithChildren<ITableProps>> = props => {
             {dropLine}
             <button
               type="button"
-              aria-label="添加列"
-              title="添加列"
-              className={cn(ADD_BAR_CLASS, "-right-6 bottom-0 top-0 w-[18px]")}
+              aria-label={t("editorCommon.addCol")}
+              title={t("editorCommon.addCol")}
+              className={cn(
+                ADD_BAR_CLASS,
+                "-right-6 bottom-0 top-0 w-[18px] before:absolute before:inset-y-0 before:-left-[6px] before:w-[6px] before:content-['']"
+              )}
               onMouseDown={preventMouseDown}
               onClick={appendColumn}
             >
@@ -617,13 +643,17 @@ const Table: React.FC<React.PropsWithChildren<ITableProps>> = props => {
             </button>
             <button
               type="button"
-              aria-label="添加行"
-              title="添加行"
-              className={cn(ADD_BAR_CLASS, "left-0 right-0 top-[calc(100%+3px)] h-[16px]")}
+              aria-label={t("editorCommon.addRow")}
+              title={t("editorCommon.addRow")}
+              className={cn(
+                ADD_BAR_CLASS,
+                "group/add-row left-0 right-0 top-[calc(100%+3px)] h-[18px] gap-1 text-[12px] leading-none before:absolute before:-top-[4px] before:inset-x-0 before:h-[4px] before:content-['']"
+              )}
               onMouseDown={preventMouseDown}
               onClick={appendRow}
             >
-              <Plus size={14} />
+              <Plus size={13} />
+              <span className="hidden group-hover/add-row:inline">{t("editorCommon.addRow")}</span>
             </button>
             <OverlayBackDismiss open={!!menu} onDismiss={closeMenu} />
           </div>

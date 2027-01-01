@@ -16,6 +16,8 @@
   "editorCommon.mergedCellsMoveBlocked": "不能拆开合并单元格移动{{kind}}，请先拆分",
   "editorCommon.colActions": "列操作",
   "editorCommon.rowActions": "行操作",
+  "editorCommon.addRow": "添加行",
+  "editorCommon.addCol": "添加列",
   "editorCommon.columnMenuHint": "点击打开菜单 · 拖动排序",
   "editorCommon.rowColor": "行颜色",
   "editorCommon.colColor": "列颜色",

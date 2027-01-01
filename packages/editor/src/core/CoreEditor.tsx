@@ -37,6 +37,7 @@ import { useCreation, useMemoizedFn } from "ahooks";
 
 import { EditorKitScope, useKitWithExtensions } from "./kit/context";
 import type { EditorKit } from "./kit/EditorKit";
+import type { ExtensionAssembly } from "./kit/ExtensionAssembly";
 import type { EditorDocument, EditorDocumentBinding } from "./document/EditorDocument";
 import { useResolvedKit } from "./kit/context";
 import type { ServiceIdentifier } from "./services/tokens";
@@ -173,6 +174,16 @@ const EMPTY_EDITOR_CONTENT: Descendant[] = [
 const DEFAULT_EDITABLE_STYLE: CSSProperties = { minHeight: undefined };
 
 let editorInstanceCounter = 0;
+
+function shouldAppendParagraphOnBlankClick(
+  editor: Editor,
+  assembly: ExtensionAssembly,
+  element: Element
+): boolean {
+  const configured = assembly.getElementSpec(element.type)?.appendParagraphOnBlankClick;
+  if (configured !== undefined) return configured;
+  return editor.isVoid(element);
+}
 
 /** 订阅文档源自身状态（只读、在线状态等）的变化，触发重渲染 */
 function useDocumentRevision(document: EditorDocument | undefined): void {
@@ -609,7 +620,7 @@ const Index = memo(
             const lastNode = editor.children.at(-1);
             if (
               Element.isElement(lastNode) &&
-              assembly.getElementSpec(lastNode.type)?.appendParagraphOnBlankClick &&
+              shouldAppendParagraphOnBlankClick(editor, assembly, lastNode) &&
               insertParagraphAndFocus(editor, lastNode) !== null
             ) {
               return;
@@ -774,7 +785,7 @@ const Index = memo(
                     }
                     const lastNode = editor.children.at(-1);
                     if (!Element.isElement(lastNode)) return;
-                    if (!assembly.getElementSpec(lastNode.type)?.appendParagraphOnBlankClick) {
+                    if (!shouldAppendParagraphOnBlankClick(editor, assembly, lastNode)) {
                       return;
                     }
                     try {

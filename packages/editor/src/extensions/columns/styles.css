@@ -161,67 +161,6 @@ body:has(.ed-column-gutter[data-resizing="true"]) {
   color: var(--ed-accent);
 }
 
-/* 底缘「+ 添加段落」触发条：固定槽位避免布局跳动，末块编辑/含空列时淡显，悬停显影 */
-.ed-columns-after {
-  height: var(--block-distance, 1.25em);
-  margin-top: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  user-select: none;
-  opacity: 0;
-  transition: opacity var(--tau-dur-fast, 160ms) var(--tau-ease-out, ease);
-}
-
-.ed-columns-block[data-columns-last="true"] > .ed-columns-after:not(.ed-columns-after-spacer) {
-  height: auto;
-  min-height: max(22px, var(--block-distance, 1.25em));
-  margin-top: 6px;
-}
-
-.ed-columns-after-spacer {
-  pointer-events: none;
-  cursor: default;
-  opacity: 0;
-}
-
-:where([data-columns-last]):where([data-columns-focused], [data-columns-empty])
-  > .ed-columns-after {
-  opacity: 0.65;
-}
-
-.ed-columns-after:hover {
-  opacity: 1;
-}
-
-.ed-columns-after-line {
-  flex: 1;
-  height: 1px;
-  background-color: var(--ed-border-soft);
-  transition: background-color var(--tau-dur-fast, 160ms) var(--tau-ease-out, ease);
-}
-
-.ed-columns-after-label::before {
-  content: "+ " attr(data-label);
-}
-
-.ed-columns-after-label {
-  font-size: 12px;
-  line-height: 1;
-  color: var(--ed-text-tertiary);
-  white-space: nowrap;
-  transition: color var(--tau-dur-fast, 160ms) var(--tau-ease-out, ease);
-}
-
-.ed-columns-after:hover > .ed-columns-after-line {
-  background-color: color-mix(in srgb, var(--ed-accent) 45%, transparent);
-}
-
-.ed-columns-after:hover > .ed-columns-after-label {
-  color: var(--ed-accent);
-}
-
 /* 触屏端与窄屏视口自动纵向堆叠，不修改底层列宽权重 */
 .ed-columns[data-touch="true"] {
   flex-direction: column;

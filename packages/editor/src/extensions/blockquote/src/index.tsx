@@ -32,6 +32,7 @@ const blockquoteExtension = defineExtension({
       },
       behaviors: blockquoteBehaviors,
       copy: ({ fullySelected }) => (fullySelected ? "keep" : "unwrap"),
+      appendParagraphOnBlankClick: true,
     }),
   ],
   blockPanel: blockPanelItems,

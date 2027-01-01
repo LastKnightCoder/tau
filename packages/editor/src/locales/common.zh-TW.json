@@ -16,6 +16,8 @@
   "editorCommon.mergedCellsMoveBlocked": "無法拆開合併儲存格移動{{kind}}，請先拆分",
   "editorCommon.colActions": "欄操作",
   "editorCommon.rowActions": "列操作",
+  "editorCommon.addRow": "新增列",
+  "editorCommon.addCol": "新增欄",
   "editorCommon.columnMenuHint": "點擊開啟選單 · 拖曳排序",
   "editorCommon.rowColor": "列顏色",
   "editorCommon.colColor": "欄顏色",

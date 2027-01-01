@@ -109,8 +109,72 @@
   }
 }
 
-/* 块拖拽进行中隐藏其他块的悬停手柄，避免拖拽经过时手柄闪烁 */
-.tau-editor[data-block-dragging="true"] [data-drag-handle] {
+/* 块内子手柄（如表格行手柄）悬停或激活时，块级手柄退隐避让；主动移入块手柄时恢复可见 */
+.ed-block:has(> [data-block-handle-muted="true"]) > [data-drag-handle]:not(:hover) {
+  opacity: 0;
+}
+
+.ed-block:has(> [data-block-handle-locked="true"]) > [data-drag-handle] {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+
+/* 悬停块级手柄时隐藏内部子手柄，聚焦整块操作 */
+.ed-block:has(> [data-drag-handle]:hover) [data-table-grip] {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+
+/* 块底缘「+ 添加段落」触发条：固定槽位避免布局跳动，仅悬停条本身显影 */
+.ed-add-paragraph {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--tau-dur-fast, 160ms) var(--tau-ease-out, ease);
+}
+
+.ed-add-paragraph-spacer {
+  pointer-events: none;
+  cursor: default;
+}
+
+.ed-add-paragraph:not(.ed-add-paragraph-spacer):hover {
+  opacity: 1;
+}
+
+.ed-add-paragraph-line {
+  flex: 1;
+  height: 1px;
+  background-color: var(--ed-border-soft);
+  transition: background-color var(--tau-dur-fast, 160ms) var(--tau-ease-out, ease);
+}
+
+.ed-add-paragraph-label {
+  font-size: 12px;
+  line-height: 1;
+  color: var(--ed-text-tertiary);
+  white-space: nowrap;
+  transition: color var(--tau-dur-fast, 160ms) var(--tau-ease-out, ease);
+}
+
+.ed-add-paragraph-label::before {
+  content: "+ " attr(data-label);
+}
+
+.ed-add-paragraph:not(.ed-add-paragraph-spacer):hover > .ed-add-paragraph-line {
+  background-color: color-mix(in srgb, var(--ed-accent) 45%, transparent);
+}
+
+.ed-add-paragraph:not(.ed-add-paragraph-spacer):hover > .ed-add-paragraph-label {
+  color: var(--ed-accent);
+}
+
+/* 块拖拽进行中隐藏其他块的悬停手柄与底部添加段落条，避免拖拽经过时闪烁 */
+.tau-editor[data-block-dragging="true"] [data-drag-handle],
+.tau-editor[data-block-dragging="true"] .ed-add-paragraph {
   opacity: 0 !important;
   pointer-events: none;
 }

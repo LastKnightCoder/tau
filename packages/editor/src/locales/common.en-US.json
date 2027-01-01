@@ -16,6 +16,8 @@
   "editorCommon.mergedCellsMoveBlocked": "Merged cells can't be moved as {{kind}}. Split them first.",
   "editorCommon.colActions": "Column actions",
   "editorCommon.rowActions": "Row actions",
+  "editorCommon.addRow": "Add row",
+  "editorCommon.addCol": "Add column",
   "editorCommon.columnMenuHint": "Click to open the menu · drag to reorder",
   "editorCommon.rowColor": "Row color",
   "editorCommon.colColor": "Column color",

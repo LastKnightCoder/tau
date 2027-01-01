@@ -26,6 +26,7 @@ const tabsExtension = defineExtension({
       ),
       drag: true,
       behaviors: tabsBehaviors,
+      appendParagraphOnBlankClick: true,
     }),
   ],
   blockPanel: blockPanelItems,

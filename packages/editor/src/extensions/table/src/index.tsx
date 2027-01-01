@@ -33,9 +33,11 @@ export const tableExtension = defineExtension({
         (element.children.length > 0 && element.children.every(child => child.type === "table-row"))
           ? "keep"
           : "unwrap",
+      appendParagraphOnBlankClick: true,
       drag: {
         self: true,
         children: true,
+        handleClassName: "-left-[34px] top-[4px]",
         preview: (element, editor) => {
           const rows = element.children.length;
           const cols = element.children[0]?.children.length ?? 0;

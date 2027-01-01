@@ -32,6 +32,7 @@ const highlightBlockExtension = defineExtension({
       },
       behaviors: highlightBlockBehaviors,
       copy: ({ fullySelected }) => (fullySelected ? "keep" : "unwrap"),
+      appendParagraphOnBlankClick: true,
     }),
   ],
   blockPanel: blockPanelItems,
