@@ -1,4 +1,5 @@
 import { projectArrowTree } from "../utils/ArrowProjection";
+import { BoardUtil } from "../utils/BoardUtil";
 import { matchesCanvasContract } from "./types";
 import { canvasFields } from "./builtins";
 import { buildHandwriteElement } from "../extensions/creators/handwrite";
@@ -336,6 +337,12 @@ export function refresh(binding: CanvasBinding, edit?: InkEdit): void {
         ["content", "video-note"].includes(node.entity.kind) ||
         (node.type === "document" && DOCUMENT_ENTITY_KINDS.has(node.entity.kind))
       )
+    )
+      continue;
+    // 离屏 PDF 只等待实际绘制的引用，隐藏子树里的失效引用不影响可见页。
+    if (
+      binding.exportEntityReads &&
+      BoardUtil.isLayerHidden({ children }, binding.projections.get(node.id) ?? null)
     )
       continue;
     const key = JSON.stringify(node.entity);

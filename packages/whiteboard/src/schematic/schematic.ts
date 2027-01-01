@@ -287,7 +287,7 @@ function mindTree(ctx: Ctx, root: AnyElement) {
     });
 
     for (const child of (node.children ?? []) as AnyElement[]) {
-      if (child?.type !== "mind-node" || !hasBox(child)) continue;
+      if (child?.type !== "mind-node" || child.hidden === true || !hasBox(child)) continue;
       // 折叠的一侧整棵子树不画（它们还留着旧坐标，画出来会把示意图撑散）
       if (isHiddenChild(node as MindNodeElement, child as MindNodeElement)) continue;
       const range = (child as MindNodeElement).summaryRange;
@@ -430,7 +430,7 @@ function inkBlock(ctx: Ctx, element: BoardElement) {
 }
 
 function element(ctx: Ctx, e: AnyElement) {
-  if (!e || typeof e !== "object") return;
+  if (!e || typeof e !== "object" || e.hidden === true) return;
   if (typeof e.contractId === "string" && ctx.isBuiltin?.(e) !== true) {
     if (!hasBox(e)) return;
     grow(ctx, e.x, e.y, e.width, e.height);

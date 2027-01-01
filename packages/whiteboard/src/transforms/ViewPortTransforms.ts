@@ -108,7 +108,7 @@ export class ViewPortTransforms {
     if (!container) return null;
 
     // 使用指定的元素或所有元素
-    const targetElements = elements || board.children;
+    const targetElements = elements ?? board.children.filter(element => element.hidden !== true);
 
     if (targetElements.length === 0) return null;
 

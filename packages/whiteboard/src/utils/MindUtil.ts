@@ -99,7 +99,7 @@ export class MindUtil {
 
   /** 可见且不是概要的子节点：兄弟导航、拖拽插入位置只在这一组里算 */
   static stackChildren(node: MindNodeElement) {
-    return stackChildren(node);
+    return stackChildren(node).filter(child => child.hidden !== true);
   }
 
   static isSummary(node: MindNodeElement) {
@@ -714,11 +714,12 @@ export class MindUtil {
     });
 
     const collectVisibleNodes = (node: MindNodeElement, layout: MindLayout) => {
+      if (node.hidden === true) return;
       visibleMindNodes.push({ node, layout });
       visibleChildren(node).forEach(child => collectVisibleNodes(child, layout));
     };
     roots
-      .filter(root => !root.locked)
+      .filter(root => !root.locked && !BoardUtil.isLayerHidden(board, root))
       .forEach(root => collectVisibleNodes(root, getMindLayout(root)));
 
     let nearestTarget: MindDragTarget | null = null;

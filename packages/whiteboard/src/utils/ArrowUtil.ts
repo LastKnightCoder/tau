@@ -209,6 +209,7 @@ export class ArrowUtil {
     const richtext = hasCommonBounds(plugins.getPlugin?.("richtext"));
     const visit = (nodes: readonly BoardElement[]) => {
       for (const node of nodes) {
+        if (node.hidden === true) continue;
         if (Array.isArray(node.children) && node.children.length > 0) {
           const visibleChildren = board.capabilityService.getVisibleChildren(node, node.children);
           if (visibleChildren.length > 0) visit(visibleChildren);

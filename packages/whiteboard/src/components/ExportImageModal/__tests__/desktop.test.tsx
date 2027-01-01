@@ -13,6 +13,7 @@ import {
   createDocumentExtension,
   createImageExtension,
   createExportExtension,
+  createFrameExtension,
   createGeometryExtension,
 } from "../../../extensions/builtins";
 import { imageExportMessages } from "../../../export-i18n";
@@ -147,6 +148,7 @@ async function setup(pageId = "wide", onCapture?: (model: WhiteboardModel, step:
         document={binding}
         extensions={[
           createGeometryExtension(),
+          createFrameExtension(),
           createDocumentExtension({ Body: () => null }),
           createImageExtension({ Image: DelayedImage }),
           createExportExtension(capture, undefined, { desktop: true }),
@@ -159,7 +161,7 @@ async function setup(pageId = "wide", onCapture?: (model: WhiteboardModel, step:
   );
   const board = binding.board;
   if (!board?.extensions) throw new Error("画布未挂载");
-  const open = async (format: "pdf" | "svg", ids?: string[]) => {
+  const open = async (format: "pdf" | "svg" | "png", ids?: string[]) => {
     await act(async () =>
       board.emit("tau.modal.open", {
         type: "export-image",
@@ -275,6 +277,85 @@ it("导出选区 SVG 仅包含目标，整板 PDF 选项不进入选区", async 
   const svg = new DOMParser().parseFromString(await downloads[0].blob.text(), "image/svg+xml");
   expect(svg.documentElement.localName).toBe("svg");
   expect(ids(svg)).toEqual(["neighbor"]);
+});
+
+it.each(["png", "svg"] as const)("导出 %s 时画框内隐藏的底图不绘制也不扩大取景", async format => {
+  const { board, open, captures, downloads } = await setup("blank");
+  const shape = {
+    type: "geometry",
+    geometryType: "rectangle",
+    paths: [],
+    y: 30,
+    width: 60,
+    height: 40,
+  };
+  await act(async () =>
+    board.apply({
+      type: "insert_node",
+      path: [0],
+      node: {
+        id: "frame",
+        type: "frame",
+        title: "线稿",
+        titlePosition: "inline",
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 100,
+        autoResize: false,
+        children: [
+          { ...shape, id: "reference", x: 1000, hidden: true },
+          { ...shape, id: "line", x: 20 },
+        ],
+      },
+    })
+  );
+  await open(format, format === "svg" ? ["frame"] : undefined);
+  await submit();
+  expect(captures.map(capture => capture.ids)).toEqual([["frame", "line"]]);
+  const [left, , width] = captures[0].viewBox;
+  expect(left + width / 2).toBe(100);
+  expect(downloads.map(file => file.blob.type)).toEqual([
+    format === "svg" ? "image/svg+xml" : "image/png",
+  ]);
+});
+
+it("PDF 逐页排除隐藏项，全隐藏页保留空页且无需解析隐藏画框里的文档", async () => {
+  const { binding, open, captures, downloads } = await setup("blank");
+  binding.options.resolveEntity = async () => {
+    throw new Error("资料库不可用");
+  };
+  const geometry = { x: 0, y: 0, width: 100, height: 80, rotation: 0 };
+  await act(async () => {
+    binding.submit([
+      { type: "set_data", id: "base", patch: { hidden: true } },
+      { type: "set_data", id: "vertical", patch: { hidden: true } },
+      {
+        type: "create",
+        id: "reference",
+        contractId: binding.options.types.frame.contractId,
+        parent: { kind: "page", id: "tall" },
+        geometry,
+        data: { hidden: true },
+      },
+      {
+        type: "create",
+        contractId: binding.options.types.document.contractId,
+        parent: { kind: "element", id: "reference" },
+        geometry,
+        data: { title: "参考文档" },
+        entity: { kind: "article", sourceId: "source", entityId: "article" },
+      },
+    ]);
+  });
+  await open("pdf");
+  await submit();
+  expect(captures.map(capture => capture.ids)).toEqual([["neighbor", "front"]]);
+  expect(downloads.map(file => file.blob.type)).toEqual(["application/pdf"]);
+  const pdf = await PDFDocument.load(await downloads[0].blob.arrayBuffer());
+  expect(
+    pdf.getPages().map(page => page.node.normalizedEntries().XObject.keys().length > 0)
+  ).toEqual([true, false, false]);
 });
 
 it("从空页导出 PDF 仍按移动后的页签顺序保留横页、空页和竖页，前台状态与文档不变", async () => {

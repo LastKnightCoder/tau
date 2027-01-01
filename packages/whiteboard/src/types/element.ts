@@ -16,6 +16,8 @@ export interface BoardElement {
   groupId?: string;
   /** 锁定：防误操作，不能移动、缩放与删除；受控 API 与 AI 仍可修改 */
   locked?: boolean;
+  /** 只记录自身的隐藏设置，祖先隐藏时整棵子树不可见。 */
+  hidden?: boolean;
   flipX?: boolean;
   flipY?: boolean;
   children?: BoardElement[];

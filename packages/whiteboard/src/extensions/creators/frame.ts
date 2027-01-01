@@ -34,6 +34,7 @@ export function collectFrameChildren(
 ): BoardElement[] {
   return rootChildren.filter(
     element =>
+      element.hidden !== true &&
       element.type !== "frame" &&
       element.type !== "arrow" &&
       FrameUtil.isElementInFrame(

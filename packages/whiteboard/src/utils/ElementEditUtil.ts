@@ -185,7 +185,27 @@ const withField = (element: BoardElement, key: string, value: unknown): BoardEle
   return rest as BoardElement;
 };
 
-// ───────── 锁定 ─────────
+// ───────── 图层显隐与锁定 ─────────
+
+export function toggleElementVisibility(board: Board, element: BoardElement) {
+  const current = BoardUtil.getElementById(board, element.id);
+  if (!current || current.type !== element.type || !board.captureSubmission(current)()) return;
+  if (current.hidden !== true && !canLockElement(current)) return;
+  if (BoardUtil.isLayerHidden(board, BoardUtil.getParent(board, current))) return;
+  const path = PathUtil.getPathByElement(board, current);
+  if (!path) return;
+  // 每次切换独立撤销，避免和刚完成的绘制合并。
+  board.apply(
+    {
+      type: "set_node",
+      path,
+      properties: { hidden: current.hidden },
+      newProperties: { hidden: current.hidden === true ? undefined : true },
+    },
+    true,
+    getUuid()
+  );
+}
 
 /** 导图只在中心主题上锁定整张图 */
 export const canLockElement = (element: BoardElement) =>

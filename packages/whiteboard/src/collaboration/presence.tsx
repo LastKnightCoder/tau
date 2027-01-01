@@ -173,6 +173,7 @@ export function alignPeerSelections(
   const byId = new Map<string, BoardElement>();
   const collect = (items: readonly BoardElement[]) =>
     items.forEach(element => {
+      if (element.hidden === true) return;
       byId.set(element.id, element);
       if (element.children) collect(element.children);
     });

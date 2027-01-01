@@ -144,7 +144,12 @@ export const deleteEmptyRichText = (board: Board, element: BoardElement): boolea
   if (!isRichTextContentEmpty(richText.content)) return false;
 
   const latest = BoardUtil.getElementById(board, richText.id) as RichTextElement | null;
-  if (!latest || latest.entity?.kind === "content" || !isRichTextContentEmpty(latest.content))
+  if (
+    !latest ||
+    BoardUtil.isLayerHidden(board, latest) ||
+    latest.entity?.kind === "content" ||
+    !isRichTextContentEmpty(latest.content)
+  )
     return false;
   const path = PathUtil.getPathByElement(board, latest);
   if (!path) return false;

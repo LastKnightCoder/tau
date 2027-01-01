@@ -571,7 +571,7 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
         zoomTo: (zoomValue: number) => handleZoomTo(zoomValue),
         revealElement: (id: string) => {
           const element = BoardUtil.getElementById(board, id);
-          if (!element) return false;
+          if (!element || BoardUtil.isLayerHidden(board, element)) return false;
           board.apply(
             {
               type: "set_selection",

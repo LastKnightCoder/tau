@@ -108,10 +108,11 @@ export class InkSpace {
     if (node.type !== "handwrite") return;
     if (this.lastStyle !== node.style) {
       const flags = whiteboardEditingFields(node.style);
-      this.styleExcluded = !!(flags.locked || flags.groupId);
+      this.styleExcluded = !!(flags.locked || flags.hidden || flags.groupId);
       this.lastStyle = node.style;
     }
-    if (node.data.locked || node.data.groupId || this.styleExcluded) return;
+    if (node.data.locked || node.data.hidden === true || node.data.groupId || this.styleExcluded)
+      return;
     const g = node.geometry;
     // 这里只合并连续笔序，保留真实外框。长笔和旋转笔仍用逐笔空间索引。
     if (!g.rotation && g.width <= regionSpan && g.height <= regionSpan) {

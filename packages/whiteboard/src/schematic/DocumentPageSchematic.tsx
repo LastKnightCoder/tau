@@ -1,5 +1,5 @@
 import { memo, useMemo, type ComponentProps } from "react";
-import type { WhiteboardElementSnapshot } from "@tau/collaboration";
+import { whiteboardEditingFields, type WhiteboardElementSnapshot } from "@tau/collaboration";
 import type { WhiteboardBindingOptions } from "../collaboration/binding";
 import { canvasFields } from "../collaboration/builtins";
 import { matchesCanvasContract } from "../collaboration/types";
@@ -29,6 +29,7 @@ export const DocumentPageSchematic = memo(function DocumentPageSchematic({
             types?.[node.type]
           )
         : {}),
+      ...(node.style ? whiteboardEditingFields(node.style) : {}),
       children: node.children?.map(project),
     });
     return elements?.map(project);

@@ -220,6 +220,7 @@ export class PresentationManager {
 
     while (stack.length > 0) {
       const currentElement = stack.pop() as BoardElement;
+      if (currentElement.hidden === true) continue;
       if (elementIds.has(currentElement.id)) {
         matchedElements.push(currentElement);
       }

@@ -239,6 +239,7 @@ export class DraggingState implements InteractionState {
     const containers: BoardElement[] = [];
     const visit = (elements: BoardElement[]) => {
       for (const element of elements) {
+        if (element.hidden === true) continue;
         const caps = capService.getContainmentCapability(element.type);
         if (typeof caps.isElementInContainer === "function") containers.push(element);
         visit(capService.getVisibleChildren(element, element.children ?? []));

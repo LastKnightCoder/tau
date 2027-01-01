@@ -13,6 +13,7 @@ import {
 import { createRemovalFixture } from "../collaboration/__tests__/removal-fixture";
 import { FrameUtil } from "../utils/FrameUtil";
 import { BoardUtil } from "../utils/BoardUtil";
+import { toggleElementVisibility } from "../utils/ElementEditUtil";
 import { ColumnUtil } from "../utils/ColumnUtil";
 import { DocumentPlugin } from "../plugins/DocumentPlugin";
 import { MindUtil } from "../utils/MindUtil";
@@ -299,6 +300,53 @@ it("在锁定元素上拖动是框选：锁定元素不动，只选中框里未�
 
   press([20, 20]);
   expect(selectedIds()).toEqual(["base"]);
+});
+
+it("隐藏画框会移出已选子项并允许点透，撤销只恢复原本可见的子项", async () => {
+  const frame = {
+    ...FrameUtil.createFrame(100, 100, 400, 250),
+    id: "frame",
+    children: [card("front", 150, 160), card("hidden", 300, 160, { hidden: true })],
+  };
+  const { board, press, selectedIds, byId } = setup([card("back", 150, 160), frame]);
+  const runtime = extensionsOf(board);
+  const hits = () => BoardUtil.getHitElements(board, 170, 180).map(node => node.id);
+  expect(hits().at(-1)).toBe("front");
+  runtime.api.select(["back", "front"]);
+  toggleElementVisibility(board, frame);
+  expect(selectedIds()).toEqual(["back"]);
+  expect(hits()).toEqual(["back"]);
+
+  board.undo();
+  expect(byId("frame")?.children).toEqual(frame.children);
+  expect(hits().at(-1)).toBe("front");
+  expect(BoardUtil.getHitElements(board, 320, 180).map(node => node.id)).toEqual(["frame"]);
+  runtime.api.select(["front"]);
+  board.redo();
+  expect(selectedIds()).toEqual([]);
+  runtime.api.select(["front", "back"]);
+  expect(selectedIds()).toEqual(["back"]);
+  runtime.api.select([]);
+  press([170, 180]);
+  expect(selectedIds()).toEqual(["back"]);
+  runtime.api.select([]);
+  press([50, 50], [600, 400]);
+  expect(selectedIds()).toEqual(["back"]);
+  runtime.api.select([]);
+  await runtime.execute("tau.selection.select-all");
+  expect(selectedIds()).toEqual(["back"]);
+});
+
+it("点选和拖动可见组员时，不会重新选中或移动隐藏组员", () => {
+  const { press, selectedIds, byId } = setup([
+    card("base", 100, 100, { groupId: "g", hidden: true }),
+    card("drawing", 300, 100, { groupId: "g" }),
+  ]);
+  press([320, 120]);
+  expect(selectedIds()).toEqual(["drawing"]);
+  press([320, 120], [400, 200], {}, { ctrlKey: true });
+  expect(byId("drawing")).toMatchObject({ x: 380, y: 180 });
+  expect(byId("base")).toMatchObject({ x: 100, y: 100, hidden: true });
 });
 
 it("双击组内元素进入组只选中它，组内点选不再扩成整组；Esc 退出并选回整组", () => {

@@ -111,6 +111,7 @@ export class BoardUtil {
     const walk = (nodes: BoardElement[] | undefined) => {
       if (!nodes) return;
       for (let i = 0; i < nodes.length; i++) {
+        if (nodes[i].hidden === true) continue;
         visit(nodes[i]);
         walk(getHitTestChildren(board, nodes[i]));
       }
@@ -844,7 +845,7 @@ export class BoardUtil {
     return inverse;
   };
 
-  static getParent(board: Board, element: BoardElement): BoardElement | null {
+  static getParent(board: Pick<Board, "children">, element: BoardElement): BoardElement | null {
     const roots = board.children;
     let parents = this.parentIndexCache.get(roots);
     if (!parents) {
@@ -864,6 +865,13 @@ export class BoardUtil {
     return parents.get(element.id) ?? null;
   }
 
+  static isLayerHidden(board: Pick<Board, "children">, element: BoardElement | null): boolean {
+    for (let node = element; node; node = this.getParent(board, node)) {
+      if (node.hidden === true) return true;
+    }
+    return false;
+  }
+
   static resolveSelection(
     children: BoardElement[],
     selected: BoardElement[],
@@ -873,7 +881,7 @@ export class BoardUtil {
     if (selected.length === 1 && !this.elementIndexCache.has(children)) {
       const id = selected[0]?.id;
       const root = children.find(node => node.id === id);
-      if (root) return [root];
+      if (root) return root.hidden === true ? [] : [root];
     }
     let resolved = reuseIndex ? this.elementIndex(children) : this.elementIndexCache.get(children);
     if (!resolved) {
@@ -890,7 +898,7 @@ export class BoardUtil {
     const result: BoardElement[] = [];
     for (const element of selected) {
       const current = resolved.get(element?.id);
-      if (current) result.push(current);
+      if (current && !this.isLayerHidden({ children }, current)) result.push(current);
     }
     return result;
   }

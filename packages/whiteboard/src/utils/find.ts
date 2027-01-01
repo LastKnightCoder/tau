@@ -122,6 +122,7 @@ export function collectBoardSearchMatches(
 
   const visit = (nodes: BoardElement[], ancestors: string[]) => {
     for (const element of nodes) {
+      if (element.hidden === true) continue;
       const texts = board.capabilityService
         .getElementSearchTexts(element, context)
         .flatMap(text => text.split("\n"))

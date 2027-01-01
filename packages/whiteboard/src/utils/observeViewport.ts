@@ -7,6 +7,7 @@ import ViewportUtil from "./ViewportUtil";
 
 function hasVisibleContent(board: Board, viewport: ViewPort) {
   const visible = (element: BoardElement): boolean => {
+    if (element.hidden === true) return false;
     // 导图的整棵子树包围盒可能包含大片空白，只算未折叠的节点。
     if (element.type === "mind-node") {
       const { x, y, width, height } = element;

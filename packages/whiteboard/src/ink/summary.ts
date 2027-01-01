@@ -1,3 +1,4 @@
+import { WHITEBOARD_EDITING_STYLE_KEYS } from "@tau/collaboration";
 import type { ElementBounds } from "../types";
 import { tiltedBounds } from "../utils/tilt";
 
@@ -44,6 +45,7 @@ export function summarizeInkBlock(data: Readonly<Record<string, unknown>>) {
   for (const key of strokes) {
     if (removed.has(key)) continue;
     strokeCount++;
+    if (data["e/" + key + "/style-" + WHITEBOARD_EDITING_STYLE_KEYS.hidden] === "true") continue;
     const edit = data["e/" + key + "/geometry"];
     const raw = edit ?? data["s/" + key];
     if (typeof raw !== "string") continue;

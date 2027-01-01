@@ -7,7 +7,14 @@ import { missingExportElements } from "../../utils/visualExport";
  * 真正的导出仍走 useBoardCapture 离屏截图。
  */
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from "react";
 import { Download } from "lucide-react";
 import { useMemoizedFn } from "ahooks";
 import { Button, Dialog, DialogBody, cn, toast } from "@tau/ui";
@@ -89,18 +96,18 @@ const ExportImageModal = (props: ExportImageModalProps) => {
     setAllowPlaceholders(false);
   }, [open, isDark]);
 
-  // 预览用的元素快照：打开时取一次（导出时仍重新解析，保持原有逻辑）
-  // 关闭后沿用上一次快照，退场动画期间预览不闪成空态
+  // 预览跟随协作中的显隐变化，退场动画保留最后一帧。
+  const previewSource = useSyncExternalStore(board.subscribe, () => (open ? board.children : null));
   const lastPreviewRef = useRef<BoardElement[]>([]);
   const previewElements = useMemo(() => {
-    if (!open) return lastPreviewRef.current;
+    if (!previewSource) return lastPreviewRef.current;
     lastPreviewRef.current = resolveExportElements({
-      board,
+      board: { children: previewSource },
       action: exportAction,
       selectedElementIds,
     });
     return lastPreviewRef.current;
-  }, [open, board, exportAction, selectedElementIds]);
+  }, [previewSource, exportAction, selectedElementIds]);
 
   const format = exportAction === "selection" && selectedFormat === "pdf" ? "png" : selectedFormat;
   const pdf = format === "pdf";

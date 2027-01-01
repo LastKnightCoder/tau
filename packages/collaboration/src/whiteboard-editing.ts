@@ -4,6 +4,7 @@ import type { WhiteboardData } from "./whiteboard-types";
 export const WHITEBOARD_EDITING_STYLE_KEYS: Readonly<Record<string, string>> = {
   groupId: "host.whiteboard.groupId",
   locked: "host.whiteboard.locked",
+  hidden: "host.whiteboard.hidden",
   flipX: "host.whiteboard.flipX",
   flipY: "host.whiteboard.flipY",
 };
@@ -11,11 +12,13 @@ export const WHITEBOARD_EDITING_STYLE_KEYS: Readonly<Record<string, string>> = {
 export function whiteboardEditingFields(style: WhiteboardData) {
   const groupId = style[WHITEBOARD_EDITING_STYLE_KEYS.groupId];
   const locked = style[WHITEBOARD_EDITING_STYLE_KEYS.locked];
+  const hidden = style[WHITEBOARD_EDITING_STYLE_KEYS.hidden];
   const flipX = style[WHITEBOARD_EDITING_STYLE_KEYS.flipX];
   const flipY = style[WHITEBOARD_EDITING_STYLE_KEYS.flipY];
   return {
     ...(typeof groupId === "string" ? { groupId } : {}),
     ...(typeof locked === "boolean" ? { locked } : {}),
+    ...(typeof hidden === "boolean" ? { hidden } : {}),
     ...(typeof flipX === "boolean" ? { flipX } : {}),
     ...(typeof flipY === "boolean" ? { flipY } : {}),
   };

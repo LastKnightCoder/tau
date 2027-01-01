@@ -1237,6 +1237,9 @@ export class ExtensionRuntime {
     const owner = this.toolOwners.get(id);
     return owner && this.authorOwners.get(owner);
   }
+  hasCommand(id: string): boolean {
+    return !!this.findCommand(id);
+  }
   /** 命令当前是否可用（菜单据此置灰）；未注册的命令视为不可用 */
   isCommandEnabled(id: string, payload?: unknown): boolean {
     const found = this.findCommand(id);

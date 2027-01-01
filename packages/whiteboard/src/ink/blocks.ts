@@ -930,7 +930,13 @@ export class InkBlocks {
     // 普通命令会截断块补丁合并，同一批的后续改色仍须以此前的样式为准。
     let styles: Map<Entry, WhiteboardData> | undefined;
     const edit = (entry: Entry, field: string, value: string) => {
-      if (this.waiting(entry.node.id)) throw invalid();
+      // 隐藏或屏外的笔迹不一定已加载原件，显隐与锁定只改独立标记。
+      if (
+        this.waiting(entry.node.id) &&
+        field !== editingField("hidden") &&
+        field !== editingField("locked")
+      )
+        throw invalid();
       const key = "e/" + entry.key + "/" + field;
       // 受限的 ASCII 字段名无需逐键构造临时对象，值仍按 JSON 转义后的字节计费。
       const text = value === "1" ? '"1"' : JSON.stringify(value);

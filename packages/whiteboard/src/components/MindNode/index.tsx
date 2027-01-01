@@ -467,10 +467,9 @@ const MindNode = (props: MindNodeProps) => {
   const ranges = useMindRanges(shown, layout);
   const foldHandles = layout.sides
     .map(side => {
-      const kids =
-        layout.sides.length > 1
-          ? element.children.filter(child => child.direction === side)
-          : element.children;
+      const kids = element.children.filter(
+        child => child.hidden !== true && (layout.sides.length === 1 || child.direction === side)
+      );
       if (!kids.length) return null;
       const folded = MindUtil.isFolded(layout, element, side);
       const count = kids.reduce(

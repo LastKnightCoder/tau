@@ -131,7 +131,7 @@ function retainTextCards(
   let index = 0;
   for (const element of roots) {
     if (element === visible[index]?.element) index++;
-    else if (keep.delete(element)) {
+    else if (element.hidden !== true && keep.delete(element)) {
       visible.splice(index++, 0, { element, children: [] });
       recent.add(element);
       if (!keep.size) break;
@@ -196,6 +196,7 @@ function useVisibleLayer(
         board.filterElementsInViewport([tail], CULL_CELL_PX, viewport).length === 1;
       const nodes =
         (appended || previous.inkBounds === inkBounds) &&
+        !elements.some(element => element.hidden === true) &&
         board.document?.ink?.sheet(elements, viewport);
       if (nodes) {
         let ids = previous.current;

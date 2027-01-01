@@ -24,6 +24,7 @@ export function getElementDropDestinations(
   const containers: BoardElement[] = [];
   const visit = (nodes: BoardElement[]) =>
     nodes.forEach(node => {
+      if (node.hidden === true) return;
       if (cap.getContainmentCapability(node.type).isElementInContainer) containers.push(node);
       visit(cap.getVisibleChildren(node, node.children ?? []));
     });

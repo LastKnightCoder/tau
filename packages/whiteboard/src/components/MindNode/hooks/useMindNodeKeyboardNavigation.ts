@@ -134,26 +134,11 @@ const handleDeleteNode: KeyHandler = ({ board, element }) => {
     const oldRoot = MindUtil.getRoot(board, element);
     if (!oldRoot) return;
 
-    // 获取父节点和当前节点在父节点中的索引，用于删除后选择合适的节点
     const parent = MindUtil.getParent(oldRoot, element);
     if (!parent) return;
-    const currentIndex = parent.children.findIndex(child => child.id === element.id);
-
-    // 确定删除后要选择的节点
-    let nodeToSelect: MindNodeElement | null = null;
-
-    // 优先选择下一个兄弟节点
-    if (currentIndex < parent.children.length - 1) {
-      nodeToSelect = parent.children[currentIndex + 1];
-    }
-    // 其次选择上一个兄弟节点
-    else if (currentIndex > 0) {
-      nodeToSelect = parent.children[currentIndex - 1];
-    }
-    // 最后选择父节点
-    else {
-      nodeToSelect = parent;
-    }
+    const siblings = parent.children.filter(child => child.hidden !== true);
+    const currentIndex = siblings.findIndex(child => child.id === element.id);
+    const nodeToSelect = siblings[currentIndex + 1] ?? siblings[currentIndex - 1] ?? parent;
 
     const newRoot = MindUtil.deleteNode(oldRoot, element);
     if (!newRoot) return;
@@ -168,7 +153,7 @@ const handleDeleteNode: KeyHandler = ({ board, element }) => {
         properties: board.selection,
         newProperties: {
           selectArea: null,
-          selectedElements: nodeToSelect ? [nodeToSelect] : [],
+          selectedElements: [nodeToSelect],
         },
       },
     ];
@@ -188,7 +173,7 @@ const select = (board: Board, node: MindNodeElement) =>
 const siblingGroup = (layout: MindLayout, parent: MindNodeElement, node: MindNodeElement) => {
   // 概要不参与兄弟排布，在概要之间切换
   const pool = parent.children.filter(
-    child => MindUtil.isSummary(child) === MindUtil.isSummary(node)
+    child => child.hidden !== true && MindUtil.isSummary(child) === MindUtil.isSummary(node)
   );
   return layout.sides.length > 1 && parent.level === 1
     ? pool.filter(child => child.direction === node.direction)

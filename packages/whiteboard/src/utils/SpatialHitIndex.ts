@@ -158,6 +158,7 @@ export class SpatialHitIndex {
 
     for (let i = 0; i < elements.length; i++) {
       const element = elements[i];
+      if (element.hidden === true) continue;
       visit(element);
       this.traverseElements(board, getHitTestChildren(board, element), visit);
     }

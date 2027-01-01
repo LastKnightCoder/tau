@@ -226,7 +226,12 @@ export class SnapManager {
 
     const candidates: SnapBounds[] = [];
     BoardUtil.dfs(this.board, element => {
-      if (BoardUtil.isBoard(element) || excluded.has(element.id)) return;
+      if (
+        BoardUtil.isBoard(element) ||
+        excluded.has(element.id) ||
+        BoardUtil.isLayerHidden(this.board, element)
+      )
+        return;
       if (!capabilityService.shouldParticipateInRefLines(element)) return;
       const bounds = this.board.getBounds(element);
       if (!bounds) return;

@@ -15,8 +15,9 @@ import {
   useResize,
   useIsLowZoom,
 } from "../../hooks";
-import { ElementLockedContext } from "../../context";
-import { PathUtil, ColumnUtil } from "../../utils";
+import { ElementLockedContext, StaticSelectionContext } from "../../context";
+import { useEditingElementCleanup } from "../../hooks/useEditingElementCleanup";
+import { BoardUtil, PathUtil, ColumnUtil } from "../../utils";
 import ArrowConnectPointGroup from "../ArrowConnectPointGroup";
 import ArrowDropConnectPoint from "../ArrowDropConnectPoint";
 import SketchRect from "../SketchPaths/SketchRect";
@@ -49,8 +50,14 @@ interface ColumnProps {
 }
 
 const Column = memo(
-  ({ element, board, children, onResize, onResizeStart, onResizeEnd }: ColumnProps) => {
+  ({ element: projected, board, children, onResize, onResizeStart, onResizeEnd }: ColumnProps) => {
     const { t } = useNodeI18n();
+    // 离屏树已剔除隐藏项，分栏仍按完整布局定位，避免后面的卡片上移。
+    const source = useContext(StaticSelectionContext)
+      ? BoardUtil.getElementById(board, projected.id)
+      : null;
+    const element = source?.type === "column" ? (source as ColumnElement) : projected;
+    useEditingElementCleanup(element.id);
     const [isEditingTitle, setIsEditingTitle] = useState(false);
     const titleRef = useRef<EditTextHandle>(null);
     const columnRef = useRef<SVGGElement>(null);
@@ -231,6 +238,12 @@ const Column = memo(
       prevCollapsedRef.current = !!collapsed;
 
       prevOffsetsRef.current = nextOffsets;
+    });
+
+    // 隐藏和视口裁剪都会令渲染列表与存储下标错开。
+    const rendered = new Map<string, React.ReactElement>();
+    React.Children.forEach(children, child => {
+      if (React.isValidElement(child) && child.key !== null) rendered.set(child.key, child);
     });
 
     return (
@@ -465,15 +478,10 @@ const Column = memo(
         {/* 子元素：外观由子元素自己负责，列只管位置。
             外层 g 把存储坐标平移到视觉位置，内层 g 承载 FLIP 动画；被拖拽的子元素最后渲染以浮在最上 */}
         <g>
-          {React.Children.toArray(children)
-            .map((child, index) => ({ child, childElement: element.children[index] }))
-            .filter(({ childElement }) => !!childElement)
-            .sort(
-              (a, b) =>
-                Number(a.childElement.id === draggingChildId) -
-                Number(b.childElement.id === draggingChildId)
-            )
-            .map(({ child, childElement }) => {
+          {element.children
+            .filter(child => rendered.has(child.id))
+            .sort((a, b) => Number(a.id === draggingChildId) - Number(b.id === draggingChildId))
+            .map(childElement => {
               const isDragging = childElement.id === draggingChildId && !!draggingPosition;
               const offset = getVisualOffset(childElement);
               const dx = offset.x - (childElement.x - x);
@@ -493,7 +501,7 @@ const Column = memo(
                         : undefined
                     }
                   >
-                    {child}
+                    {rendered.get(childElement.id)}
                   </g>
                 </g>
               );

@@ -114,7 +114,7 @@ Board（数据内核：Operation / undo / 事件总线；阶段 A 未改动，�
 
 #### 手写块与逐笔投影
 
-块内笔的组合、锁定与翻转使用白板既有的宿主编辑键，逐笔写在样式覆盖字段中，展开时映射为内置元素的编辑属性。整页复制复用同批组身份映射。单笔没有独立的文档几何记录，包含这类目标的移动手势通过整批命令转换提交。
+块内笔的组合、显隐、锁定与翻转使用白板既有的宿主编辑键，逐笔写在样式覆盖字段中，展开时映射为内置元素的编辑属性。整页复制复用同批组身份映射。单笔没有独立的文档几何记录，包含这类目标的移动手势通过整批命令转换提交。
 
 新笔只追加独立内容，启动时以 `captureWriteSession` 记录可写会话，交付时另核对页和笔身份。已有数据的移动、擦除、选区和异步命令仍由 `captureSubmission` 核对投影版本。撤权、演示和离开画布使此前的两种许可都失效。
 
@@ -192,8 +192,9 @@ Board（数据内核：Operation / undo / 事件总线；阶段 A 未改动，�
 
 ### 3.1 BoardElement 与能力
 
-- `types/board.ts` 定义 `BoardElement` 通用字段：`id/type/name/groupId/children`、能力控制 `resizable/autoHeight`，以及通用编辑字段 `locked/flipX/flipY`。这些字段登记在协作公共字段表（`collaboration/builtins.ts` 的 `common`），数据字段名单不参与契约摘要，新增字段不改变 contractId 与 dataVersion；旧版本客户端照常打开，只是不解释新字段。
-- 作者元素的公共编辑字段通过外壳 `style` 的 `host.whiteboard.groupId/locked/flipX/flipY` 保留键持久化，不进入插件 `data/schema`。每个键独立合并；空值清除对应画布投影字段，撤销恢复原值。传输对该命名空间的分组与内置 `data.groupId` 统一重映射，不解释作者私有数据。
+- `types/element.ts` 定义 `BoardElement` 的通用字段 `id/type/name/groupId/children`、能力控制 `resizable/autoHeight` 和通用编辑字段 `hidden/locked/flipX/flipY`。编辑字段登记在协作公共字段表（`collaboration/builtins.ts` 的 `common`）。字段名单不参与契约摘要，新增字段不改变 contractId 与 dataVersion。旧版客户端可以打开白板，但不解释新字段。
+- 作者元素的公共编辑字段通过外壳 `style` 的 `host.whiteboard.groupId/hidden/locked/flipX/flipY` 保留键持久化，不进入插件 `data/schema`。每个键独立合并，空值清除对应画布投影字段，撤销恢复原值。传输对该命名空间的分组与内置 `data.groupId` 统一重映射，不解释作者私有数据。
+- `hidden: true` 隐藏元素及其子树，缺省显示。显隐独立于锁定与折叠，只写目标自身，导图由中心主题控制。画布渲染、命中、选区、缩略图和视觉导出跳过隐藏子树。元素树、布局、编辑路径和可编辑导出保留完整结构。
 - 旋转与翻转：内置元素复用几何字段 `rotation`（度，绕中心），可旋转类型见 `utils/tilt.ts` 的 `ROTATABLE_TYPES`（画框、分栏、导图节点、连线不旋转），读取统一经 `builtinRotation`。`Board.renderPluginElement` 给旋转元素外包一层绕中心旋转的 `<g>`，元素自己画的选中框、缩放手柄与连接点随之转动；`CommonPlugin` 的 `getRotation`、`getBounds`（外接矩形）、`isHit`（指针转回局部坐标）、`getArrowBindPoint`（局部连接点再转出）与框选按角度换算，作者元素的倾斜沿用自己的同套算法。缩放在元素自身方向上计算（`CommonPlugin.rotatedResizeBox`，对角锚点在画布上不动），旋转时不做轴对齐吸附。翻转写 `flipX` / `flipY`，只对 `FLIPPABLE_TYPES`（形状、图片、手写）生效：形状只镜像轮廓、文字不镜像，图片镜像画面，手写镜像笔迹并在命中时镜像回去。示意图在内部图元上附加 `transform`，作者图元类型不变。
 - 旋转手柄 `components/SelectionRotateHandle` 画在选区上方：单选沿元素自身方向，多选与整组画外接框；拖动复用 `startResize` 手势（预览写 `x/y/rotation`，松手合成一步撤销），⇧ 按 15° 步进，否则在直角附近 4° 内吸附。可旋转时浮动属性条多让出一段位置给手柄。有序容器的成员只支持单个原地旋转或翻转，不参与多选位置变换。
 - `groupId` 对所有可组合元素通用：点选组内任一元素由 `expandSelectionByGroup` 扩成整组；连线、画框、分栏与导图节点不参与组合，组成员须同一父级，组合时已有组合并成新组、不嵌套。`locked` 是防误操作标记：删除、剪切、全选与排列命令跳过锁定元素，选中全部锁定元素时属性条只显示解锁；受控 API 与 AI 写入不受限。

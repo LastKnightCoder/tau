@@ -1,4 +1,6 @@
 import { Board, BoardElement, ElementBounds, FrameElement, Selection, ViewPort } from "../types";
+import { visibleExportElements } from "./visualExport";
+import { BoardUtil } from "./BoardUtil";
 import {
   getFramePresentationBounds,
   mergePresentationElementBounds,
@@ -17,14 +19,13 @@ const DARK_BACKGROUND = "#0f172a";
 const LIGHT_BACKGROUND = "#ffffff";
 
 export const resolveExportElements = (params: {
-  board: Board;
+  board: Pick<Board, "children">;
   action: ExportImageAction;
   selectedElementIds?: string[];
 }): BoardElement[] => {
   const { board, action, selectedElementIds } = params;
-  if (action === "board") {
-    return board.children;
-  }
+  const visible = visibleExportElements(board.children);
+  if (action === "board") return visible;
 
   const ids = new Set(selectedElementIds);
   const resolved: BoardElement[] = [];
@@ -36,7 +37,7 @@ export const resolveExportElements = (params: {
       else if (element.children?.length) collect(element.children);
     }
   };
-  collect(board.children);
+  collect(visible);
   return resolved;
 };
 
@@ -45,10 +46,11 @@ const collectBoundsRecursive = (
   element: BoardElement,
   collector: ElementBounds[]
 ): void => {
+  const source = element.type === "column" ? BoardUtil.getElementById(board, element.id) : null;
   const bounds =
     element.type === "frame"
       ? getFramePresentationBounds(element as FrameElement)
-      : board.getBounds(element);
+      : board.getBounds(source ?? element);
   if (bounds) {
     collector.push(bounds);
   }
@@ -120,6 +122,7 @@ export function resolveCaptureFrame(board: Board, target: CaptureTarget) {
     const matched: BoardElement[] = [];
     const visit = (elements: BoardElement[]) => {
       for (const element of elements) {
+        if (element.hidden === true) continue;
         if (missing.delete(element.id)) matched.push(element);
         if (!missing.size) break;
         if (element.children?.length)

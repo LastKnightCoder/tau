@@ -20,6 +20,7 @@ const walkElements = (
 ) => {
   if (!elements || elements.length === 0) return;
   for (const element of elements) {
+    if (element.hidden === true) continue;
     visitor(element);
     if (Array.isArray(element.children) && element.children.length > 0) {
       walkElements(element.children, visitor);

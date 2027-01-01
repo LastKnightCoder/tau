@@ -7,12 +7,17 @@ import {
   ArrowUpToLine,
   ChevronDown,
   Ellipsis,
+  Eye,
+  EyeOff,
+  Lock,
+  LockOpen,
   PencilLine,
   Trash2,
 } from "lucide-react";
 import { Input, ContextMenu, Menu, cn } from "@tau/ui";
 import { Board, BoardElement, MindNodeElement, Operation } from "../../../types";
-import { useBoard } from "../../../hooks";
+import { useBoard, useReadonly } from "../../../hooks";
+import { BOARD_TO_CONTAINER } from "../../../constants/map";
 import { useElementDnD, DragPosition } from "./useElementDnD";
 import {
   PathUtil,
@@ -21,8 +26,11 @@ import {
   deleteBoardElements,
   getLayerOrderActionState,
   executeLayerOrderAction,
+  canLockElement,
   isLockedOnBoard,
+  toggleElementVisibility,
 } from "../../../utils";
+import { notifyWhiteboardBudgetError } from "../../../utils/budgetError";
 import { ViewPortTransforms } from "../../../transforms/ViewPortTransforms";
 import { elementLabel, elementTypeMeta } from "./typeMeta";
 import {
@@ -47,6 +55,9 @@ const TOP_DROP_INDICATOR_CLASS =
 const BOTTOM_DROP_INDICATOR_CLASS =
   "before:absolute before:inset-x-1 before:-bottom-px before:h-0.5 before:rounded-full before:bg-accent before:content-['']";
 const INSIDE_DROP_INDICATOR_CLASS = "ring-1 ring-inset ring-accent bg-accent-soft";
+const TOGGLE_CLASS =
+  "text-ink-3 enabled:hover:bg-press enabled:hover:text-ink-1 aria-pressed:text-ink-1 grid size-[22px] cursor-pointer place-items-center rounded-[6px] disabled:cursor-default disabled:opacity-50";
+const LOCK_COMMAND = "tau.selection.toggle-lock";
 
 const Node: React.FC<NodeProps> = ({ element, depth, selectedIds, flat, siblingIndex }) => {
   const { t } = useTreeI18n();
@@ -79,7 +90,11 @@ const Node: React.FC<NodeProps> = ({ element, depth, selectedIds, flat, siblingI
   );
   // 使用能力查询判断是否是容器
   const isContainer = capService.isContainer(element);
-  const lockedOrReadonly = board.readonly || isLockedOnBoard(board, element);
+  const readonly = useReadonly();
+  const locked = isLockedOnBoard(board, element);
+  const inheritedHidden = BoardUtil.isLayerHidden(board, BoardUtil.getParent(board, element));
+  const hidden = inheritedHidden || element.hidden === true;
+  const lockedOrReadonly = readonly || locked;
   const { drag, drop, dropContainerRef, isOver, canDrop, dragPosition } = useElementDnD(
     { elementId: element.id, path: elementPath, parentPath },
     {
@@ -353,6 +368,7 @@ const Node: React.FC<NodeProps> = ({ element, depth, selectedIds, flat, siblingI
   const onClick = useCallback(
     (e: React.MouseEvent) => {
       e.stopPropagation();
+      if (hidden) return;
       // 设置画布选中
       board.apply(
         {
@@ -365,7 +381,7 @@ const Node: React.FC<NodeProps> = ({ element, depth, selectedIds, flat, siblingI
       // 居中显示
       ViewPortTransforms.centerElementsIfNotInViewPort(board, [element]);
     },
-    [board, element]
+    [board, element, hidden]
   );
 
   const startRename = useCallback(() => {
@@ -455,6 +471,11 @@ const Node: React.FC<NodeProps> = ({ element, depth, selectedIds, flat, siblingI
   const [menuUsed, setMenuUsed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const TypeIcon = meta.icon;
+  const VisibilityIcon = hidden ? EyeOff : Eye;
+  const LockIcon = locked ? Lock : LockOpen;
+  const visibilityLabel = t(hidden ? "tree.show" : "tree.hide");
+  const lockLabel = t(locked ? "tree.unlock" : "tree.lock");
+  const controlsLayer = canLockElement(element);
 
   return (
     <div className="relative">
@@ -477,7 +498,7 @@ const Node: React.FC<NodeProps> = ({ element, depth, selectedIds, flat, siblingI
               isContainer &&
               INSIDE_DROP_INDICATOR_CLASS
           )}
-          style={{ paddingLeft: 6 + depth * 16 }}
+          style={{ paddingLeft: `clamp(6px, 100% - 164px, ${6 + depth * 16}px)` }}
           ref={el => {
             if (!el) return;
             // 组合连接器：先 drop 再 drag，避免覆盖；搜索结果的平铺行不作 drop 目标（排序语义未定义）
@@ -535,10 +556,64 @@ const Node: React.FC<NodeProps> = ({ element, depth, selectedIds, flat, siblingI
               className="bg-surface text-tau-body border-accent text-ink-1 h-6 min-w-0 flex-1 rounded-[6px] border px-1.5 outline-none focus-visible:shadow-[var(--tau-focus-ring)]"
             />
           ) : (
-            <span className="min-w-0 flex-1 truncate" onDoubleClick={startRename}>
+            <span
+              className={cn("min-w-0 flex-1 truncate", hidden && "text-ink-3")}
+              onDoubleClick={startRename}
+              title={displayName}
+            >
               {displayName}
             </span>
           )}
+          <span
+            className="-mr-2 flex flex-none"
+            draggable
+            onDragStartCapture={event => {
+              event.preventDefault();
+              event.stopPropagation();
+            }}
+            onPointerDown={event => event.stopPropagation()}
+            onKeyDown={event => event.stopPropagation()}
+            onClick={event => {
+              event.stopPropagation();
+              // 鼠标操作后让画布继续接收撤销，键盘操作保留按钮焦点。
+              if (event.detail > 0) BOARD_TO_CONTAINER.get(board)?.focus({ preventScroll: true });
+            }}
+          >
+            <button
+              type="button"
+              className={TOGGLE_CLASS}
+              aria-label={visibilityLabel}
+              title={visibilityLabel}
+              aria-pressed={hidden}
+              disabled={readonly || inheritedHidden || (!controlsLayer && !hidden)}
+              onClick={() => {
+                try {
+                  toggleElementVisibility(board, element);
+                } catch (error) {
+                  if (!notifyWhiteboardBudgetError(board, error)) throw error;
+                }
+              }}
+            >
+              <VisibilityIcon size={14} strokeWidth={1.75} />
+            </button>
+            <button
+              type="button"
+              className={TOGGLE_CLASS}
+              aria-label={lockLabel}
+              title={lockLabel}
+              aria-pressed={locked}
+              disabled={readonly || !controlsLayer || !board.extensions?.hasCommand(LOCK_COMMAND)}
+              onClick={() => {
+                void board.extensions
+                  ?.execute(LOCK_COMMAND, { elementIds: [element.id] })
+                  .catch(error => {
+                    notifyWhiteboardBudgetError(board, error);
+                  });
+              }}
+            >
+              <LockIcon size={14} strokeWidth={1.75} />
+            </button>
+          </span>
           {/* 子元素数与「更多」共用一个固定槽位：悬停 / 菜单打开时原位交叉淡入（只改透明度，不改尺寸） */}
           <span className="relative grid size-[22px] flex-none place-items-center">
             {childCount > 0 && (

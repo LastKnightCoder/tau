@@ -21,7 +21,12 @@ import { createServiceRegistry } from "@tau/shared/service-registry";
 import { IWhiteboardAuthorPermission } from "../extensions/authorAccess";
 import { prepareWhiteboardContract } from "@tau/db-schema/content-contracts";
 import Board from "../Board";
-import { groupElements, ungroupElements, toggleElementsLock } from "../utils/ElementEditUtil";
+import {
+  groupElements,
+  ungroupElements,
+  toggleElementVisibility,
+  toggleElementsLock,
+} from "../utils/ElementEditUtil";
 import { CopyPastePlugin } from "../plugins/CopyPastePlugin";
 const cleanup: (() => void)[] = [];
 afterEach(() =>
@@ -912,6 +917,19 @@ it.skipIf(process.env.WHITEBOARD_PREVIEW_BENCH !== "1")(
   },
   120000
 );
+
+it("作者元素重开后仍隐藏，恢复显示不改插件自己的同名字段", async () => {
+  const f = await fixture();
+  const data = { source: "原始内容", hidden: false };
+  const id = f.create(data);
+  toggleElementVisibility(f.board, f.board.children[0]);
+  const reopened = await fixture(v1(), Y.encodeStateAsUpdate(f.doc));
+  expect(reopened.board.children[0]).toMatchObject({ id, hidden: true });
+  expect(reopened.api.getElement(id)?.data).toEqual(data);
+  toggleElementVisibility(reopened.board, reopened.board.children[0]);
+  expect(reopened.board.children[0].hidden).not.toBe(true);
+  expect(reopened.api.getElement(id)?.data).toEqual(data);
+});
 
 it("作者元素组合与锁定独立于私有数据，可撤销、重开与复制", async () => {
   const definition = defineElement<unknown>({

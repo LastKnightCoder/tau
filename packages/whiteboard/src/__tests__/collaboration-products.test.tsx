@@ -58,6 +58,7 @@ import { useMindNodeKeyboardNavigation } from "../components/MindNode/hooks/useM
 import type { MindNodeElement } from "../types/mind";
 import { markdownLineToText, textToMarkdownLine } from "../utils/mind-markdown";
 import { deleteBoardElements } from "../utils/SelectionActionUtil";
+import { toggleElementVisibility } from "../utils/ElementEditUtil";
 const cleanup: (() => void)[] = [];
 beforeEach(() => vi.stubGlobal("Blob", NodeBlob));
 afterEach(() => {
@@ -178,6 +179,39 @@ it("区域摘录的图片资源与来源在协同往返、撤销重做和导出�
   expect(local.board.children).toEqual([]);
   local.binding.redo();
   expect(local.board.children).toMatchObject([{ imageUrl, source }]);
+});
+
+it("隐藏锁定底图会清理远端选区，撤销重做和可编辑备份都保留原图与锁", async () => {
+  const local = await setup();
+  const src = "https://example.com/reference.png";
+  const image = base("image", { src, locked: true });
+  const line = base("geometry", { geometryType: "rectangle", paths: [] });
+  local.insert(image);
+  local.insert(line);
+  const peer = await setup(Y.encodeStateAsUpdate(local.doc));
+  peer.board.extensions?.api.select([image.id, line.id]);
+  expect(peer.board.selection.selectedElements.map(node => node.id)).toEqual([image.id, line.id]);
+
+  toggleElementVisibility(local.board, local.board.children[0]);
+  await peer.model.receive(Y.encodeStateAsUpdate(local.doc));
+  expect(peer.board.children[0]).toMatchObject({ id: image.id, hidden: true, locked: true, src });
+  expect(peer.board.selection.selectedElements.map(node => node.id)).toEqual([line.id]);
+  local.board.undo();
+  expect(local.board.children[0]).toMatchObject({ id: image.id, locked: true, src });
+  expect(local.board.children[0].hidden).not.toBe(true);
+  local.board.redo();
+
+  const restored = await setup();
+  await restored.binding.importFile(await local.binding.exportFile());
+  expect(restored.board.children[0]).toMatchObject({
+    type: "image",
+    hidden: true,
+    locked: true,
+    src,
+  });
+  toggleElementVisibility(restored.board, restored.board.children[0]);
+  expect(restored.board.children[0].hidden).not.toBe(true);
+  expect(restored.board.children[0]).toMatchObject({ locked: true, src });
 });
 
 it("旧摘录在新画布中保留原契约和编辑能力", async () => {

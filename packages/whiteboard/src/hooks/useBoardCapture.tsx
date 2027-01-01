@@ -1,4 +1,4 @@
-import { assertVisualExport } from "../utils/visualExport";
+import { assertVisualExport, visibleExportElements } from "../utils/visualExport";
 /**
  * 画布离屏截图（导出图片 / 列表缩略图共用）：把指定元素按导出视口渲染进一块屏外容器，
  * 等异步媒体就绪后用 snapdom 截成图片。截图层是独立 DOM，不改动画布本身。
@@ -495,9 +495,9 @@ export function useCaptureLayer(
       const { viewPort, pixelWidth, pixelHeight } = frame;
       const { minX: x, minY: y, width, height } = viewPort;
       // ID 只决定镜头，按画布原有顺序渲染框内的连线、容器和相邻元素。
-      const elements = board
-        .filterElementsInViewport(board.children, 32, viewPort)
-        .map(item => item.element);
+      const elements = visibleExportElements(
+        board.filterElementsInViewport(board.children, 32, viewPort).map(item => item.element)
+      );
       const themeMode = isDark ? "dark" : "light";
       const blob = await capture({
         frame,

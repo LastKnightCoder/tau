@@ -440,6 +440,11 @@ class Board {
     this.children = children;
     this.viewPort = viewPort;
     this.selection = selection;
+    if (selection.selectedElements.length) {
+      const selectedElements = BoardUtil.resolveSelection(children, selection.selectedElements);
+      if (selectedElements.length !== selection.selectedElements.length)
+        this.selection = { ...selection, selectedElements };
+    }
     this.sketch = sketch;
     this.undos = [];
     this.redos = [];
@@ -1286,6 +1291,7 @@ class Board {
   }
 
   renderElement(element: BoardElement): React.ReactElement | null | undefined {
+    if (element.hidden === true) return null;
     const { children } = element;
     const plugin = this.plugins.find(plugin => plugin.name === element.type);
     if (!plugin) {
@@ -1546,6 +1552,7 @@ class Board {
       const previous = nodes === elements ? retention?.sameViewport : undefined;
       for (let index = 0; index < nodes.length; index++) {
         const element = nodes[index];
+        if (element.hidden === true) continue;
         // 同一视口下，普通图形、手写和文本叶节点的边界只依赖自身，插件自定义边界与连线仍要重算。
         if (
           previous &&

@@ -138,6 +138,7 @@ export const getNearestCustomConnectCandidate = (
 
   const visit = (items: BoardElement[]) => {
     for (const element of items) {
+      if (element.hidden === true) continue;
       if (element.type !== "arrow" && hasBBox(element)) {
         const candidate = getCustomConnectCandidate(element, mousePoint, zoom, rotationOf(element));
         if (candidate && (!nearest || candidate.distance < nearest.distance)) {

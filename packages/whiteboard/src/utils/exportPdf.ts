@@ -2,6 +2,7 @@ import Board from "../Board";
 import { CaptureLayoutChanged, type BoardCaptureOptions } from "../hooks/useBoardCapture";
 import { bindWhiteboardI18n, whiteboardRuntime } from "../i18n-runtime";
 import { calculateExportBounds, createExportViewPort } from "./ExportImageUtil";
+import { visibleExportElements } from "./visualExport";
 
 type PageOptions = Pick<
   BoardCaptureOptions,
@@ -42,8 +43,8 @@ export async function exportBoardPdf(
     for (const id of session?.pageIds ?? [""]) {
       await session?.showPage(id);
       check();
-      const elements = board.children;
-      if (!elements.length) {
+      const captured = await capturePage(board, capture, options, check, !!session);
+      if (!captured) {
         const page = pdf.addPage(PageSizes.A4);
         if (options.backgroundColor) {
           const color = parseInt(options.backgroundColor.slice(1), 16);
@@ -54,13 +55,7 @@ export async function exportBoardPdf(
         }
         continue;
       }
-      const { blob, width, height, longest } = await capturePage(
-        board,
-        capture,
-        options,
-        check,
-        !!session
-      );
+      const { blob, width, height, longest } = captured;
       const image = await pdf.embedPng(await blob.arrayBuffer());
       await image.embed();
       const points = Math.min(72 / 96, 14400 / longest);
@@ -85,7 +80,9 @@ async function capturePage(
 ) {
   for (let attempt = 0; ; attempt++) {
     try {
-      const bounds = calculateExportBounds(board, board.children);
+      const elements = visibleExportElements(board.children);
+      if (!elements.length) return null;
+      const bounds = calculateExportBounds(board, elements);
       if (!bounds) throw new Error("无法计算白板页范围");
       const viewPort = createExportViewPort(bounds, options.padding);
       const { width, height } = viewPort;
@@ -95,7 +92,7 @@ async function capturePage(
       const blob = await capture({
         ...options,
         sourceBoard: board,
-        elements: board.children,
+        elements,
         frame: {
           viewPort,
           pixelWidth: Math.max(1, Math.round(width * scale)),
